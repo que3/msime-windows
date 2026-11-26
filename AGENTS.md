@@ -71,9 +71,20 @@ cmake -S ui      -B ui/build -A x64                # GUI 框架
 
   `--style=file` 会就近找每个子树自己的 `.clang-format`（`server/`、`engine/voice/` 等各有一份，列宽等规则不同），别用固定 `--style` 覆盖。
 
+## 本 fork（que3/msime-windows）的发布约定
+
+这一节的几条和上游不同，改打包、更新或清单相关的代码前先读：
+
+- **TSF DLL 不在本地编译，安装包原样带上游官方已签名的那两份。** 游戏反作弊和 Trusted Mode 宿主只加载带公网受信任签名的输入法 DLL，本 fork 没有这样的证书。`scripts/fetch-official-tsf.py` 按 `scripts/official-tsf.lock.json` 下载官方安装包、从 Inno Setup 的固实流里切出两个 DLL 并核对 SHA256，输出到仓根的 `official-tsf/`；`installer/Prepare-PackageFiles.ps1` 从那里取，摘要或签名对不上就拒绝打包。因此 **`windows/` 和 DLL↔Server 的线上协议不许改**（DLL 换不了），任何签名脚本也不许碰 `installer/tsf_dll/`。换官方 DLL 版本就是改那份锁文件，要当成一次评审过的变更。
+- **Server 默认不带 `uiAccess`。** 没有受信任签名的 `uiAccess` 程序 Windows 不让启动，见 [server/AGENTS.md](server/AGENTS.md) 的 uiAccess 一节。
+- **更新检查读本 fork 的 GitHub Releases**（`releases/latest`），仓库只写在 `server/src/settings/update_channel.h` 的 `kReleaseRepositorySlug` 一处；没有官网清单和下载镜像。发版时 tag 用 `v<版本>`，安装包资产名用 `MetasequoiaIME_Setup_v<版本>.exe`，自动下载靠 GitHub 给资产算的 SHA256 `digest`。
+- **版本号真源仍是根目录的 `version.txt`**，Server 侧的二进制在 configure 时读它；安装包版本由 `Compile-Installer.ps1 -TargetVersion` 传入。`scripts/apply_version.py` 只改 `windows/` 的版本资源，本 fork 不跑它。
+- **安装器不联网**，向导里也没有「联网功能」页。
+- 下面「正式发布（CI）」一节和 `.github/workflows/` 描述的是上游的发布流水线（编译并签名自己的 TSF DLL），本 fork 没有照它改过，不能直接用。
+
 ## 产品输入清单
 
-`product-lock.json` 只记录仍来自仓外的东西，现在只剩一项：词库 Release 的 tag、source commit 和每个产物的 SHA256。**引擎、Server、GUI 框架和安装器都不在清单里**——它们是本仓的目录，本仓的一个 commit 就已经把它们钉住了。辅助码在 `engine/helpcode/`，同理。
+`product-lock.json` 只记录仍来自仓外的东西，现在只剩一项：词库 Release 的 tag、source commit 和每个产物的 SHA256。**引擎、Server、GUI 框架和安装器都不在清单里**——它们是本仓的目录，本仓的一个 commit 就已经把它们钉住了。辅助码在 `engine/helpcode/`，同理。词库仍取上游 `metasequoiaime/MSIME-Engine` 的 `dict-*` release，但只锁三个数据库、清单和校验和：日语整句模型 `dict_japanese.dat` 与 Mozc 声明随日语输入一起移除，不再下载也不再打包。`fetch-dictionaries` 直接从 release 的公开资产地址走 HTTPS 下载再按锁核对，不需要登录 `gh`。另一份仓外输入是上面说的官方 TSF DLL，由 `scripts/official-tsf.lock.json` 钉住。
 
 - 引擎没有 `repositories` 条目，这是有意的。它不再有 gitlink，锁里写一个上游 commit 就等于声称这棵树仍等于上游——第一个 Windows 专门化的改动落地时这句话就假了，而且没有任何 CI 能发现。来源改记在 [engine/UPSTREAM.md](engine/UPSTREAM.md)。
 - `refresh` 不解析任何浮动源码引用，词库取自指定 tag。词库清单里记录了构建它的 commit 和当时工作树是否干净，`verify-assets` 一并校验——摘要只能证明字节是评审过的字节，证明不了它来自一个能重建的源。
@@ -126,13 +137,13 @@ release workflow 里的每一段 shell 都抽在 `scripts/ci/` 下，workflow �
 | `verify-commit-on-main.sh` | 拒绝构建不在 main 历史里的 commit |
 | `install-boost.ps1` | 装 Server 链接但未声明的 Boost，triplet 必须是 static-md |
 | `check-server-binaries.ps1` | 提前拦住 Server 产物缺文件 |
-| `embed-server-manifest.ps1` | 在上传和签名之前把 `uiAccess=true` manifest 注入 Server PE，并读回验证 |
+| `embed-server-manifest.ps1` | 在打包和签名之前把清单注入 Server PE，并读回验证。默认是不带 `uiAccess` 的那份（未签名的 Server 带了它起不来），`-UiAccess` 才注入 `uiAccess=true` |
 | `check-tsf-dll.ps1` | 确认 TSF DLL 产出 |
 | `download-dictionaries.sh` | 从产品锁指定仓库的 `dict-*` release 拉词库并校验 SHA256 |
 | `detect-release-signing.ps1` | 判定签名模式（`WINDOWS_SIGNING_PROVIDER=signpath` 走 SignPath，未设置走证书），决定产物后缀 |
 | `sign-binaries.ps1` | 用仓库 secret 里的真证书签名 uiAccess Server 和最终安装包 |
 | `signpath-files.ps1` | SignPath 路径用：只把本项目自己的 EXE/DLL 暂存成签名请求的 artifact，签完校验签名后放回；清单与 `installer/signpath/` 下的 artifact configuration 保持一致 |
-| `install-inno-language.ps1` | 补 runner 上缺失的 `ChineseSimplified.isl`，按 commit + SHA256 固定。装到真正的 Inno Setup 安装目录，不是 Chocolatey shim 旁边 |
+| `install-inno-language.ps1` | 补 runner 上缺失的 `ChineseSimplified.isl`，按 commit + SHA256 固定。装到真正的 Inno Setup 安装目录，不是 Chocolatey shim 旁边；加 `-Destination <路径>` 则只下载校验到指定位置，不动 Inno Setup 的安装目录，配合 `Compile-Installer.ps1 -ChineseLanguageFile` 使用 |
 | `check-inno-language.ps1` | CI 用：编译一个只含 `[Languages]` 的探针脚本，让 ISCC 自己回答语言文件放对没有 |
 | `name-installer-asset.ps1` | 定最终产物名、算校验和、写 step summary |
 | `revalidate-draft-release.sh` | 发布前复查 draft 仍指向被构建的那个 commit |

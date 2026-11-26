@@ -1,5 +1,17 @@
 # Metasequoia IME Installer
 
+> **本 fork（que3/msime-windows）与下文的不同之处。** 下文大部分沿用上游，描述的是「自己编译并签名 TSF DLL」的流程；本 fork 没有公网受信任的代码签名证书，以下几条以这里为准：
+>
+> - **TSF DLL 用上游官方已签名的二进制，不在本地编译。** 先跑 `python scripts\fetch-official-tsf.py`（按 `scripts\official-tsf.lock.json` 下载官方安装包、切出两个 DLL、核对 SHA256，输出到仓根 `official-tsf\`；已有官方安装包时加 `--installer <路径>` 不联网）。`Prepare-PackageFiles.ps1` 用 `-OfficialTsfDirectory`（默认 `official-tsf`）取它，SHA256 与锁不符、或 Authenticode 状态不是 `Valid` 时拒绝打包（离线机器可加 `-SkipTsfSignatureCheck`，摘要仍会核对）。所有签名脚本都只签 `server_exe\`，不碰 `tsf_dll\`。
+> - **版本目录与官方 DLL 的版本无关。** DLL 仍装在 `{sys}\IME\MetasequoiaIME\msime_v<安装包版本>`，DLL 的版本资源是上游的版本号；DLL 注册时按自己的实际路径登记，没有任何地方比较这两个版本。从上游安装升级上来时，新目录里的 DLL 被重新注册，旧版本目录能删的当场删、还被进程占着的留到下次安装清理。
+> - **Server 默认不带 `uiAccess`**（见 `server/AGENTS.md`）：没有受信任签名的 `uiAccess` 程序 Windows 不让启动。代价是在以管理员身份运行的窗口之上候选窗可能不显示。
+> - **安装向导没有「联网功能」页**，安装器自身不发任何网络请求，也不往用户配置里写联网开关；配置迁移逻辑在 `config_migration.iss`。
+> - **不再打包日语整句模型** `dict_japanese.dat` 与 Mozc 声明；升级时安装器会清掉旧版留下的这两个文件。
+> - 词库按 `product-lock.json` 取：`python scripts\product_lock.py fetch-dictionaries --staging-root .`，走 HTTPS，不需要 `gh`。
+> - **路径参数可以是绝对路径。** `Prepare-PackageFiles.ps1` 的各个目录参数（`-DictionaryDirectory`、`-NeuralModelDirectory`、`-OfficialTsfDirectory` 等）既可以相对 `-RepoRoot`，也可以直接给绝对路径；`-ServerBinaryDirectory` 指向仓库外的 Server 构建输出（例如路径很短的 out-of-tree 构建目录的 `bin\Release`）。暂存目录（`server_exe\`、`tsf_dll\`、`app_data\` 等）仍然写在脚本自己所在的目录里，想在仓库外打包就把整个 `installer\` 复制过去再运行。
+> - **简体中文语言文件。** 本机的 Inno Setup 没带 `ChineseSimplified.isl`、又不想往它的安装目录里写文件时：`pwsh scripts\ci\install-inno-language.ps1 -Destination <路径>` 下载并校验一份，再用 `Compile-Installer.ps1 -ChineseLanguageFile <路径>` 传进去。
+> - 下文的「正式发布 / Nightly / Dev build」三条通道和 `package-simplysign*.ps1` 是上游的流程，本 fork 没有照它改过。
+
 本目录的脚本从 Windows 合仓目录收集产物、签名、用 Inno Setup 打成安装包。它服务四条流程：
 
 - **正式发布**：由 `MSIME-Windows` 的 release workflow 驱动，用真实证书签名包内全部 EXE/DLL 和最终安装包；产物是挂在 Release 上的 `MetasequoiaIME_Setup_v<版本>.exe`，并携带与 Release 二进制匹配的 PDB 符号文件。见下面「CI 契约」
@@ -119,33 +131,29 @@ pwsh -File ./Prepare-PackageFiles.ps1 -TargetVersion 1.2.3 -RepoRoot .. `
 
 - 默认值 `%LOCALAPPDATA%\metasequoiaime`；升级安装时默认沿用上次的位置
 - 选择写进 `HKLM\Software\Metasequoia\MetasequoiaIME` 的 `DataDir`。这是运行期唯一的权威来源：Server（`server/src/utils/ime_paths.cpp`）、TSF DLL（`windows/src/Utils/FanyUtils.cpp`）和引擎（`engine/core/data_path.h`）各自按 `METASEQUOIA_IME_DATA_DIR` 环境变量 → 该注册表值 → `%LOCALAPPDATA%\metasequoiaime` 的顺序解析，三处必须保持一致。32 位 TSF DLL 用 `KEY_WOW64_64KEY` 读，所以这个值必须写在 64 位视图里
-- 升级时改了位置，安装器会把用户词库（`msime_user.db` 及其 WAL/SHM）、输入统计库（`stats.db` 及其 WAL/SHM）、`config.toml`、`config.base.toml`、`custom_translations.txt`，以及 `skins\`、`helpcodes\custom\`、`shuangpin\`、`models\` 搬到新目录，再删掉旧目录。`config.toml` 或 `custom_translations.txt` 在新旧目录里各有一份且内容不同时，安装器拒绝这个目录，不覆盖任何一份；`custom_translations.txt` 没搬成会中止安装；词库和设置窗口的图片资源由本次安装重新写入，不搬
+- 升级时改了位置，安装器会把用户词库（`msime_user.db` 及其 WAL/SHM）、输入统计库（`stats.db` 及其 WAL/SHM）、`config.toml`、`config.base.toml`，以及 `skins\`、`helpcodes\custom\`、`shuangpin\`、`models\` 搬到新目录，再删掉旧目录。`config.toml` 在新旧目录里各有一份且内容不同时，安装器拒绝这个目录，不覆盖任何一份；词库和设置窗口的图片资源由本次安装重新写入，不搬。上游版本留下的 `custom_translations.txt`（候选翻译覆盖表，本版本不再读它）是用户手写的文件，覆盖安装不删、换目录时一并搬走，但安装器不再为它检查冲突或中止安装
 - **数据目录必须整个归输入法**（[#537](https://github.com/metasequoiaime/MSIME-Windows/issues/537)）。用户选的目录里已经有别的文件、或者选了驱动器根目录时，安装器改用其中的 `metasequoiaime` 子目录，并在向导里把实际位置告诉用户；连那个子目录也不空就拒绝。输入法用过的目录（有标记，或历史默认位置）原样沿用
 - 安装器在数据目录里放一个 `.metasequoiaime-data` 标记文件。只有标记里带 `exclusive: adopted empty by the installer` 这一行（安装时目录是空的），或目录就是历史默认位置，覆盖安装才整目录清理、卸载才整目录删除
 - 旧版安装器不管目录里原来有什么都写标记，所以只有旧标记（没有那一行）的目录不能再信：覆盖安装、换目录和卸载都只按 `IsShippedAppDataItem` / `IsRuntimeAppDataItem` / `IsPreservedAppDataItem` 名单删输入法自己的条目，`assets`、`logs`、`skins` 这种通用目录名（以及已退役的 `html`）只删输入法写进去的部分，最后目录空了才删目录。包里新增顶层文件要同步 `IsShippedAppDataItem`，`tests/package-files.ps1` 会拿真实打出的 `app_data` 核对；Server 在数据目录根下新写文件要同步 `IsRuntimeAppDataItem`
 - 仓库 `skins\` 下的外部皮肤（除 `default\` 和素材授权为 `UNVERIFIED*` 的）随包装到 `skins\<id>`，完整包和轻量包都带，卸载不删。`Prepare-PackageFiles.ps1` 同时写出 `bundled_skins.manifest`（每行 `id|相对路径|sha256`），安装器在 `PrepareToInstall` 里拿它核对用户机器上的同名目录：文件集合和内容完全一致就直接覆盖，否则先改名成 `<id>.bak`（已有就 `<id>.2.bak`……，不覆盖旧备份）再装。Server 扫描皮肤时跳过 `*.bak` 目录。`tests/bundled-skins.ps1` 把这段 Pascal 编进探针安装器真跑一遍
 - 静默安装用 `/DATADIR="D:\MetasequoiaIME"` 指定；该值在 `PrepareToInstall` 里和向导页走同一套换子目录和校验
 
-### 云候选安装矩阵
+### 换数据目录时的配置迁移
 
-在一次性 Windows 测试机上运行完整安装包。每个场景使用独立的数据目录。
-安装后读取注册表 `DataDir`，再检查该目录的 `config.toml`。
+升级时改了数据目录，用户的 `config.toml` 必须跟着搬过去，任何情况下都不能被出厂配置顶掉。
 
-| 场景 | 安装前配置 | 向导选择 | 安装后检查 |
-|---|---|---|---|
-| 首次安装 | 默认目录无配置 | 取消云候选 | 最终目录为 `false` |
-| 首次安装并改目录 | 默认目录无配置，新目录为空 | 改目录并取消云候选 | 新目录为 `false` |
-| 目标目录已有配置 | 新目录有安装标记，`cloud_candidates = true` | 改到该目录 | 网络页跳过，配置保持 `true` |
-| 原目录已有配置 | 原目录的 `cloud_candidates = true`，新目录为空 | 升级时改目录 | 网络页跳过，新目录保持 `true` |
-| 原目录已有配置 | 原目录的 `cloud_candidates = false` | 原目录升级 | 网络页跳过，配置保持 `false` |
-| 两处都有配置 | 原目录和新目录都有内容不同的 `config.toml` | 升级时改目录 | 数据目录页直接拦下；静默安装在停进程前停止，两份配置保持原样 |
-| 上次迁移只复制未删除 | 两处 `config.toml` 内容相同 | 重试升级 | 视为同一份，删掉原目录副本后继续 |
-| 配置搬不动 | 原目录 `config.toml` 被占用 | 升级时改目录 | 安装停止，原配置保持原样，不会装上出厂配置 |
+| 场景 | 安装前 | 结果 |
+|---|---|---|
+| 首次安装（改不改目录都一样） | 两处都没有配置 | 装上出厂配置 |
+| 目标目录已有配置 | 新目录有 `config.toml`，原目录没有 | 保持新目录那份 |
+| 升级时改目录 | 原目录有 `config.toml`，新目录为空 | 搬到新目录，原目录那份删除 |
+| 原目录升级 | 原目录有 `config.toml` | 原样保留 |
+| 上次迁移只复制未删除 | 两处 `config.toml` 内容相同 | 视为同一份，删掉原目录副本后继续 |
+| 两处都有配置 | 两处 `config.toml` 内容不同 | 数据目录页直接拦下；静默安装在停进程前停止，两份配置保持原样 |
+| 配置搬不动 | 原目录 `config.toml` 被占用 | 安装停止，原配置保持原样，不会装上出厂配置 |
 
-写回「不启用云候选」失败时不中止安装（此时文件已落盘，中止只会留下半成品），而是在其他安装后步骤完成后提示用户到设置页手动关闭。
-
-运行 `python installer/tests/test_cloud_choice.py` 检查生产安装器的时序：先查冲突再停进程，数据目录页也查冲突，写回选择排在必需的安装后步骤之后。
-Windows CI 运行 `installer/tests/cloud-choice.ps1`，用 Inno Setup 跑八个隔离场景。探针复用 `cloud_choice.iss` 里的判断、冲突、去重和失败函数，并按生产顺序用同样的 `robocopy /MOVE` 搬 `config.toml`；`MigrateUserDataDir` 里搬词库、皮肤和清理旧目录的部分不在探针里，完整安装包仍按上表在测试机检查。
+运行 `python installer/tests/test_config_migration.py` 检查生产安装器的时序：先查冲突再停进程，数据目录页也查冲突。
+`installer/tests/config-migration.ps1` 用 Inno Setup 把上表跑成八个隔离场景。探针复用 `config_migration.iss` 里的冲突、去重和失败函数，并按生产顺序用同样的 `robocopy /MOVE` 搬 `config.toml`；`MigrateUserDataDir` 里搬词库、皮肤和清理旧目录的部分不在探针里，完整安装包仍要在测试机上检查。
 
 ## 运行时依赖检查
 
@@ -182,9 +190,9 @@ pwsh -File .\test.ps1
 
 `test.ps1` 会按顺序做这些事：
 
-1. 编译本仓 TSF、Server，并构建设置页；缺少组件入口则失败
-2. `Prepare-PackageFiles.ps1` — 收集 `server_exe\`、`tsf_dll\`、`app_data\`，并提前校验版本号
-3. `Sign-PackageBinaries-Local.ps1` — 本机自签名包内 EXE/DLL
+1. 编译本仓 Server，并构建设置页；缺少组件入口则失败。然后 `python scripts\fetch-official-tsf.py` 取官方已签名的 TSF DLL（已就绪时直接返回）
+2. `Prepare-PackageFiles.ps1` — 收集 `server_exe\`、`tsf_dll\`（官方 DLL，核对摘要与签名）、`app_data\`，并提前校验版本号
+3. `Sign-PackageBinaries-Local.ps1` — 本机自签名 `server_exe\` 里的 EXE/DLL（不碰 `tsf_dll\`）
 4. `Compile-Installer.ps1 -TargetVersion <版本>` — 编译出 `Output\MetasequoiaIME_Setup_v<版本>.exe`，并把产物记进 `Output\last-build.json`
 5. `Sign-Installer-Local.ps1` — 本机自签名 `last-build.json` 记录的安装包
 6. `Install.ps1` — 启动同一个安装包
@@ -250,7 +258,7 @@ pwsh -File .\package-simplysign-light.ps1 1.2.4
   下载页和自动更新清单仍应指向完整包。
 - **hotfix 不能新增配置项。** 升级时 Server 以用户数据目录里的 `config.default.toml` 为骨架合并配置，
   轻量包不替换这份模板，新键会被丢弃。需要新配置项、新词库或新模型时发完整包。
-- 轻量包不显示联网功能页，也不回放用户词库。
+- 轻量包不回放用户词库。
 
 ### 三个入口的区别
 
@@ -268,8 +276,8 @@ pwsh -File .\package-simplysign-light.ps1 1.2.4
 
 `Invoke-LocalTest.ps1` 调用的 `lcompile-release*.ps1` 是增量的：
 
-- `build-release` / `build{32,64}-release` 已有 CMake 缓存时不再重跑 configure。Visual Studio 生成器把 ZERO_CHECK 接进了每个目标，`CMakeLists.txt` 变化时构建会自己重新生成。改了 preset 或换了工具链，用 `-Reconfigure` 强制重跑
-- 只构建打包用的目标（`MetasequoiaImeServer` / `MetasequoiaImeTsf`），不构建那些打完包又被删掉的测试可执行文件。要连测试一起构建（比如为了跑 ctest）传 `-Target ALL_BUILD`
+- `build-release` 已有 CMake 缓存时不再重跑 configure。Visual Studio 生成器把 ZERO_CHECK 接进了每个目标，`CMakeLists.txt` 变化时构建会自己重新生成。改了 preset 或换了工具链，用 `-Reconfigure` 强制重跑
+- 只构建打包用的目标（`MetasequoiaImeServer`），不构建那些打完包又被删掉的测试可执行文件。要连测试一起构建（比如为了跑 ctest）传 `-Target ALL_BUILD`
 - `cmake --build` 带 `--parallel`
 
 没有改动时整轮编译约 15 秒；如果比这慢很多，慢的多半是打包而不是编译。

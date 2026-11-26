@@ -142,21 +142,22 @@ cmake -S ui      -B ui/build        -A x64        # 自研 GUI 框架 msimeui
 从仓库根开始，严格按顺序。任一步失败先修，不要拿旧产物继续打包：
 
 ```powershell
-Set-Location .\windows
-.\scripts\lcompile-release-both.ps1
+# 官方已签名的 TSF DLL（不在本地编译 windows/），按 scripts\official-tsf.lock.json 下载并核对
+python .\scripts\fetch-official-tsf.py
+# 词库（按 product-lock.json，不需要 gh）和随包的神经整句模型
+python .\scripts\product_lock.py fetch-dictionaries --staging-root .
+.\scripts\download-neural-model.ps1
 
-Set-Location ..\server
-.\scripts\lcompile-release.ps1
+Set-Location .\server
+.\scripts\lcompile-release.ps1          # 默认嵌入不带 uiAccess 的清单
 
 Set-Location ..\installer
-$version = (Get-Content ..\version.txt -Raw).Trim() + '-local'
+$version = (Get-Content ..\version.txt -Raw).Trim()
 .\Prepare-PackageFiles.ps1 -RepoRoot .. -TsfDirectory windows -ServerDirectory server -NoticesDirectory . -TargetVersion $version
-.\Sign-PackageBinaries-Local.ps1
 .\Compile-Installer.ps1 -TargetVersion $version
-.\Sign-Installer-Local.ps1
 ```
 
-`Sign-PackageBinaries-Local.ps1` 和 `Sign-Installer-Local.ps1` 用的是本机测试证书，只用于内部安装验证；不要把本机证书指纹或私钥提交进仓库。
+安装包里的 TSF DLL 是上游官方已签名的二进制，`Prepare-PackageFiles.ps1` 会核对它的 SHA256 与签名；不要用任何脚本给 `tsf_dll\` 重新签名。Server 侧没有受信任签名，所以默认清单不带 `uiAccess`。想在本机用测试证书给 Server 侧和安装包签名，可以在 `Prepare-PackageFiles.ps1` 之后跑 `Sign-PackageBinaries-Local.ps1`、在 `Compile-Installer.ps1` 之后跑 `Sign-Installer-Local.ps1`：它们会在本机生成测试证书并尝试写入受信任存储，只用于内部安装验证；不要把本机证书指纹或私钥提交进仓库。
 
 只想要包、不想启动安装程序时，可以直接用 `.\test.ps1 -NoInstall`；版本默认从 `version.txt` 派生 `<版本>-local`，用 `-TargetVersion` 覆盖。
 
