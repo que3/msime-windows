@@ -84,6 +84,22 @@ std::string ErrorMessage(const nlohmann::json &root)
     return {};
 }
 
+// 提示词和用户文本是自由文本，上文还可能在多字节字符中间被截断。请求体在没有 try 的工作线程里
+// 构造，非法 UTF-8 替换成 U+FFFD，而不是让 dump 抛异常。
+std::string Dump(const nlohmann::json &body)
+{
+    return body.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+constexpr char kTruncatedBeforeText[] = "输出上限用完了还没有正文，模型可能把额度花在了思考上";
+
+std::string StringField(const nlohmann::json &object, const char *key)
+{
+    if (object.is_object() && object.contains(key) && object.at(key).is_string())
+        return object.at(key).get<std::string>();
+    return {};
+}
+
 void SetError(std::string *error, std::string text)
 {
     if (error != nullptr)
@@ -164,7 +180,7 @@ std::string ModelsEndpoint(Kind kind, std::string_view endpoint)
         return {};
     const std::string lower = Lower(url);
     for (const std::string_view leaf : {std::string_view("/chat/completions"), std::string_view("/messages"),
-                                         std::string_view("/completions"), std::string_view("/responses")})
+                                        std::string_view("/completions"), std::string_view("/responses")})
     {
         if (EndsWith(lower, leaf))
             return url.substr(0, url.size() - leaf.size()) + "/models";
@@ -172,19 +188,31 @@ std::string ModelsEndpoint(Kind kind, std::string_view endpoint)
     return {};
 }
 
-std::vector<std::string> RequestHeaders(Kind kind, std::string_view token)
+std::string UsableToken(std::string_view token)
 {
     const std::string_view secret = Trim(token);
+    if (secret.empty())
+        return {};
+    if (secret.front() == '<' && secret.back() == '>')
+        return {};
+    if (secret.substr(0, 11) == "FAKESECRET_")
+        return {};
+    return std::string(secret);
+}
+
+std::vector<std::string> RequestHeaders(Kind kind, std::string_view token)
+{
+    const std::string secret = UsableToken(token);
     std::vector<std::string> headers;
     if (kind == Kind::Claude)
     {
         if (!secret.empty())
-            headers.push_back("x-api-key: " + std::string(secret));
+            headers.push_back("x-api-key: " + secret);
         headers.push_back(std::string("anthropic-version: ") + kAnthropicVersion);
         return headers;
     }
     if (!secret.empty())
-        headers.push_back("Authorization: Bearer " + std::string(secret));
+        headers.push_back("Authorization: Bearer " + secret);
     return headers;
 }
 
@@ -199,7 +227,7 @@ std::string BuildBody(Kind kind, const Request &request)
         if (!request.system.empty())
             body["system"] = request.system;
         body["messages"] = nlohmann::json::array({{{"role", "user"}, {"content", request.user}}});
-        return body.dump();
+        return Dump(body);
     }
 
     nlohmann::json messages = nlohmann::json::array();
@@ -211,7 +239,7 @@ std::string BuildBody(Kind kind, const Request &request)
         body[UsesCompletionTokenLimit(request.model) ? "max_completion_tokens" : "max_tokens"] = request.max_tokens;
     if (request.json_object)
         body["response_format"] = {{"type", "json_object"}};
-    return body.dump();
+    return Dump(body);
 }
 
 std::optional<std::string> ParseReply(Kind kind, std::string_view body, std::string *error)
@@ -241,6 +269,18 @@ std::optional<std::string> ParseReply(Kind kind, std::string_view body, std::str
                 if (auto text = TextOfContent(root.at("content")))
                     return text;
             }
+            // 没有正文时先看停止原因：这两种都是 200 响应，光说「没有 content」用户无从下手。
+            const std::string stop_reason = StringField(root, "stop_reason");
+            if (stop_reason == "max_tokens")
+            {
+                SetError(error, kTruncatedBeforeText);
+                return std::nullopt;
+            }
+            if (stop_reason == "refusal")
+            {
+                SetError(error, "模型拒绝了这次请求");
+                return std::nullopt;
+            }
             const std::string message = ErrorMessage(root);
             SetError(error, message.empty() ? "响应里没有 content[].text" : message);
             return std::nullopt;
@@ -249,12 +289,20 @@ std::optional<std::string> ParseReply(Kind kind, std::string_view body, std::str
         if (root.contains("choices") && root.at("choices").is_array() && !root.at("choices").empty())
         {
             const auto &choice = root.at("choices").at(0);
+            std::optional<std::string> text;
             if (choice.is_object() && choice.contains("message") && choice.at("message").is_object() &&
                 choice.at("message").contains("content"))
             {
-                if (auto text = TextOfContent(choice.at("message").at("content")))
-                    return text;
+                text = TextOfContent(choice.at("message").at("content"));
             }
+            // 推理模型的思考也算在输出上限里：额度用完时 content 是空串或 null，finish_reason 是 length。
+            if ((!text || text->empty()) && choice.is_object() && StringField(choice, "finish_reason") == "length")
+            {
+                SetError(error, kTruncatedBeforeText);
+                return std::nullopt;
+            }
+            if (text)
+                return text;
             SetError(error, "响应里没有 choices[0].message.content");
             return std::nullopt;
         }
@@ -265,6 +313,12 @@ std::optional<std::string> ParseReply(Kind kind, std::string_view body, std::str
     const std::string message = ErrorMessage(root);
     SetError(error, message.empty() ? "响应里没有 choices" : message);
     return std::nullopt;
+}
+
+std::string ParseErrorMessage(std::string_view body)
+{
+    const nlohmann::json root = nlohmann::json::parse(body, nullptr, false);
+    return root.is_discarded() ? std::string() : ErrorMessage(root);
 }
 
 std::vector<std::string> ParseModelIds(std::string_view body)

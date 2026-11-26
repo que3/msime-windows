@@ -6,6 +6,7 @@
 #include <Windows.h>
 #include <algorithm>
 #include <exception>
+#include <utility>
 
 namespace
 {
@@ -271,6 +272,35 @@ Result FetchContent(ChatProtocol::Kind kind, const std::string &endpoint, const 
     return result;
 }
 
+Result Send(std::string_view provider, std::string_view endpoint, std::string_view token,
+            const ChatProtocol::Request &request, long timeout_ms, const std::function<bool()> &cancelled)
+{
+    const ChatProtocol::Kind kind = ChatProtocol::KindOfProvider(provider);
+    const std::string url = ChatProtocol::NormalizeEndpoint(kind, endpoint);
+    if (url.empty())
+    {
+        Result result;
+        result.failure = Failure::Request;
+        result.detail = "接口地址未填写，或不是 http:// / https:// 开头的地址";
+        return result;
+    }
+    Result result = FetchContent(kind, url, ChatProtocol::UsableToken(token), ChatProtocol::BuildBody(kind, request),
+                                 timeout_ms, cancelled);
+    if (!result.content)
+        return result;
+    // 推理模型会把 <think>…</think> 混在正文里；剥掉之后什么都不剩，说明输出上限全花在了思考上。
+    std::string text = ChatProtocol::StripReasoning(*result.content);
+    if (text.empty())
+    {
+        result.content.reset();
+        result.failure = Failure::EmptyContent;
+        result.detail = "回复只有思考内容，没有正文";
+        return result;
+    }
+    result.content = std::move(text);
+    return result;
+}
+
 std::string DescribeFailure(Failure failure, const std::string &detail)
 {
     std::string text;
@@ -279,7 +309,7 @@ std::string DescribeFailure(Failure failure, const std::string &detail)
     case Failure::None:
         return {};
     case Failure::Request:
-        text = "请求构造失败";
+        text = "请求没有发出";
         break;
     case Failure::Network:
         text = "无法连接到接口";
