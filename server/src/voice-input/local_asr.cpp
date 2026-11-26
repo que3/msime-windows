@@ -20,6 +20,7 @@
 #include <set>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #pragma comment(lib, "bcrypt.lib")
@@ -250,18 +251,32 @@ struct LoadedRecognizer
     }
 };
 
-std::string FilePath(const ModelEntry &model, const char *key)
+// 一次识别用到的磁盘位置。模型目录可以在设置里换（local_asr::SetRootOverride），所以先取一份快照：
+// 缓存的键和建识别器时读的文件都出自同一份，不会一半来自旧目录、一半来自新目录。
+struct ModelPaths
+{
+    fs::path directory; // 模型文件所在目录
+    fs::path vad;       // silero_vad.onnx；流式模型不用
+};
+
+ModelPaths ResolvePaths(const ModelEntry &model)
+{
+    return {ModelDirectory(model), NeedsVad(model) ? VadFile() : fs::path()};
+}
+
+std::string FilePath(const ModelEntry &model, const ModelPaths &paths, const char *key)
 {
     for (const ModelFileEntry &file : model.files)
     {
         if (std::string_view(file.key) == key)
-            return (ModelDirectory(model) / file.path).u8string();
+            return (paths.directory / file.path).u8string();
     }
     return {};
 }
 
 std::shared_ptr<LoadedRecognizer> CreateRecognizer(const SherpaApi &api, const ModelEntry &model,
-                                                   const std::string &language, std::string &error)
+                                                   const ModelPaths &paths, const std::string &language,
+                                                   std::string &error)
 {
     auto loaded = std::make_shared<LoadedRecognizer>();
     loaded->api = &api;
@@ -269,10 +284,10 @@ std::shared_ptr<LoadedRecognizer> CreateRecognizer(const SherpaApi &api, const M
     const int threads = ThreadCount();
     if (model.kind == ModelKind::OnlineTransducer)
     {
-        const std::string encoder = FilePath(model, "encoder");
-        const std::string decoder = FilePath(model, "decoder");
-        const std::string joiner = FilePath(model, "joiner");
-        const std::string tokens = FilePath(model, "tokens");
+        const std::string encoder = FilePath(model, paths, "encoder");
+        const std::string decoder = FilePath(model, paths, "decoder");
+        const std::string joiner = FilePath(model, paths, "joiner");
+        const std::string tokens = FilePath(model, paths, "tokens");
         SherpaOnnxOnlineRecognizerConfig config{};
         config.feat_config.sample_rate = kSampleRate;
         config.feat_config.feature_dim = 80;
@@ -299,7 +314,7 @@ std::shared_ptr<LoadedRecognizer> CreateRecognizer(const SherpaApi &api, const M
         return loaded;
     }
 
-    loaded->vad_model = VadFile().u8string();
+    loaded->vad_model = paths.vad.u8string();
     SherpaOnnxOfflineRecognizerConfig config{};
     config.feat_config.sample_rate = kSampleRate;
     config.feat_config.feature_dim = 80;
@@ -309,12 +324,13 @@ std::shared_ptr<LoadedRecognizer> CreateRecognizer(const SherpaApi &api, const M
     if (*model.model_type)
         config.model_config.model_type = model.model_type;
     std::string tokens, sense_voice, sense_language, adaptor, llm, embedding, tokenizer, encoder, decoder, joiner;
+    std::string paraformer;
     if (model.kind == ModelKind::OfflineTransducer)
     {
-        encoder = FilePath(model, "encoder");
-        decoder = FilePath(model, "decoder");
-        joiner = FilePath(model, "joiner");
-        tokens = FilePath(model, "tokens");
+        encoder = FilePath(model, paths, "encoder");
+        decoder = FilePath(model, paths, "decoder");
+        joiner = FilePath(model, paths, "joiner");
+        tokens = FilePath(model, paths, "tokens");
         config.model_config.transducer.encoder = encoder.c_str();
         config.model_config.transducer.decoder = decoder.c_str();
         config.model_config.transducer.joiner = joiner.c_str();
@@ -325,20 +341,28 @@ std::shared_ptr<LoadedRecognizer> CreateRecognizer(const SherpaApi &api, const M
     }
     else if (model.kind == ModelKind::OfflineSenseVoice)
     {
-        tokens = FilePath(model, "tokens");
-        sense_voice = FilePath(model, "model");
+        tokens = FilePath(model, paths, "tokens");
+        sense_voice = FilePath(model, paths, "model");
         sense_language = SenseVoiceLanguage(language);
         config.model_config.tokens = tokens.c_str();
         config.model_config.sense_voice.model = sense_voice.c_str();
         config.model_config.sense_voice.language = sense_language.c_str();
         config.model_config.sense_voice.use_itn = 1;
     }
+    else if (model.kind == ModelKind::OfflineParaformer)
+    {
+        // 非自回归，一段音频一次出完，解码方式用默认的贪心即可；模型不带标点，也没有 ITN 开关。
+        tokens = FilePath(model, paths, "tokens");
+        paraformer = FilePath(model, paths, "model");
+        config.model_config.tokens = tokens.c_str();
+        config.model_config.paraformer.model = paraformer.c_str();
+    }
     else
     {
-        adaptor = FilePath(model, "encoder_adaptor");
-        llm = FilePath(model, "llm");
-        embedding = FilePath(model, "embedding");
-        tokenizer = FilePath(model, "tokenizer");
+        adaptor = FilePath(model, paths, "encoder_adaptor");
+        llm = FilePath(model, paths, "llm");
+        embedding = FilePath(model, paths, "embedding");
+        tokenizer = FilePath(model, paths, "tokenizer");
         config.model_config.funasr_nano.encoder_adaptor = adaptor.c_str();
         config.model_config.funasr_nano.llm = llm.c_str();
         config.model_config.funasr_nano.embedding = embedding.c_str();
@@ -356,10 +380,23 @@ std::shared_ptr<LoadedRecognizer> CreateRecognizer(const SherpaApi &api, const M
 }
 
 std::mutex g_cache_mutex;
-// 键：模型 id + SenseVoice 的语言（建识别器时就定了）。故意不析构：进程退出时 onnxruntime 自己的
-// 静态对象可能已经没了，那时再销毁识别器会在死锁上崩溃，内存交给系统回收。
-std::map<std::pair<std::string, std::string>, std::shared_ptr<LoadedRecognizer>> &g_cache =
-    *new std::map<std::pair<std::string, std::string>, std::shared_ptr<LoadedRecognizer>>();
+// 键：模型 id、SenseVoice 的语言（建识别器时就定了）、模型文件与 VAD 所在的位置。位置也进键：用户把
+// 模型目录换到别处之后，不能继续用从旧目录载入的那份模型，旧的一份照常按「只驻留一个」被换掉。
+// 故意不析构：进程退出时 onnxruntime 自己的静态对象可能已经没了，那时再销毁识别器会在死锁上崩溃，
+// 内存交给系统回收。
+struct CacheKey
+{
+    std::string model;
+    std::string language;
+    std::string location;
+
+    bool operator<(const CacheKey &other) const
+    {
+        return std::tie(model, language, location) < std::tie(other.model, other.language, other.location);
+    }
+};
+std::map<CacheKey, std::shared_ptr<LoadedRecognizer>> &g_cache =
+    *new std::map<CacheKey, std::shared_ptr<LoadedRecognizer>>();
 std::once_flag g_reaper_started;
 
 void ReleaseIdle()
@@ -393,7 +430,8 @@ std::shared_ptr<LoadedRecognizer> Acquire(const SherpaApi &api, const ModelEntry
                                           std::string &error)
 {
     const std::string language_key = model.kind == ModelKind::OfflineSenseVoice ? SenseVoiceLanguage(language) : "";
-    const auto key = std::make_pair(std::string(model.id), language_key);
+    const ModelPaths paths = ResolvePaths(model);
+    const CacheKey key{model.id, language_key, paths.directory.u8string() + "\n" + paths.vad.u8string()};
     std::lock_guard<std::mutex> lock(g_cache_mutex);
     auto found = g_cache.find(key);
     if (found == g_cache.end())
@@ -406,7 +444,7 @@ std::shared_ptr<LoadedRecognizer> Acquire(const SherpaApi &api, const ModelEntry
             else
                 ++it;
         }
-        auto created = CreateRecognizer(api, model, language, error);
+        auto created = CreateRecognizer(api, model, paths, language, error);
         if (!created)
             return nullptr;
         found = g_cache.emplace(key, std::move(created)).first;
@@ -821,7 +859,7 @@ bool SupportsStreaming(const std::string &model_id)
 {
     const ModelEntry *model = FindModel(model_id);
     return model && (model->kind == ModelKind::OnlineTransducer || model->kind == ModelKind::OfflineSenseVoice ||
-                     model->kind == ModelKind::OfflineTransducer);
+                     model->kind == ModelKind::OfflineTransducer || model->kind == ModelKind::OfflineParaformer);
 }
 
 StreamingSession::StreamingSession(std::string model_id, std::string language, PartialCallback on_partial)

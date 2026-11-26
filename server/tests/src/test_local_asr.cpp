@@ -31,6 +31,17 @@ namespace
             throw std::runtime_error("CHECK failed: " #expr);                                                          \
     } while (false)
 
+std::size_t CodePoints(const std::string &text)
+{
+    std::size_t count = 0;
+    for (const char c : text)
+    {
+        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80)
+            ++count;
+    }
+    return count;
+}
+
 bool IsLowerHex64(const std::string &value)
 {
     if (value.size() != 64)
@@ -56,7 +67,30 @@ void TestCatalog()
         CHECK(local_asr::SourceUrl(model.archive).rfind("https://github.com/", 0) == 0);
         CHECK(local_asr::FindModel(model.id) == &model);
     }
-    CHECK(ids.size() == 4);
+    CHECK(ids.size() == 5);
+    for (const local_asr::ModelEntry &model : local_asr::Catalog())
+    {
+        // 设置页「?」提示里的一句话：给普通人看，不超过 30 个字。
+        CHECK(CodePoints(model.advantage) > 0);
+        CHECK(CodePoints(model.advantage) <= 30);
+        CHECK(*model.size_hint && *model.memory_hint && *model.license && *model.notice);
+    }
+    // 轻量模型：压缩包与成员文件名是实际下载核对过的。
+    const local_asr::ModelEntry &paraformer = *local_asr::FindModel("paraformer-zh-small");
+    CHECK(paraformer.kind == local_asr::ModelKind::OfflineParaformer);
+    CHECK(std::string(paraformer.model_type) == "paraformer");
+    CHECK(std::string(paraformer.archive.name) == "sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2");
+    CHECK(std::string(paraformer.root) == "sherpa-onnx-paraformer-zh-small-2024-03-09");
+    CHECK(paraformer.archive.size == 77920048);
+    CHECK(std::string(paraformer.archive.sha256) == "da92b3db5218c5be53aad53e57d1b6e63e7fc98a0e054fbdd6dbe18e9c6b1450");
+    CHECK(local_asr::SourceUrl(paraformer.archive) ==
+          "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+          "sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2");
+    CHECK(paraformer.files.size() == 2);
+    CHECK(std::string(paraformer.files[0].key) == "model" &&
+          std::string(paraformer.files[0].path) == "model.int8.onnx");
+    CHECK(std::string(paraformer.files[1].key) == "tokens" && std::string(paraformer.files[1].path) == "tokens.txt");
+    CHECK(local_asr::NeedsVad(paraformer));
     CHECK(!local_asr::NeedsVad(*local_asr::FindModel("x-asr-zh-en-streaming")));
     CHECK(local_asr::NeedsVad(*local_asr::FindModel("sense-voice-small")));
     CHECK(local_asr::FindModel("missing") == nullptr);
@@ -88,10 +122,38 @@ struct DataDir
     std::filesystem::path path;
 };
 
-void Touch(const std::filesystem::path &directory)
+// 造一个指定大小的文件（内容全零）。运行库 DLL 有十几 MB，用 resize_file 不必真的写那么多字节。
+void MakeFile(const std::filesystem::path &path, std::uintmax_t size)
 {
-    std::filesystem::create_directories(directory);
-    std::ofstream(directory / local_asr::kInstalledMarker) << "x\n";
+    std::filesystem::create_directories(path.parent_path());
+    {
+        std::ofstream create(path, std::ios::binary | std::ios::trunc);
+    }
+    std::filesystem::resize_file(path, size);
+}
+
+// 按目录的磁盘布局摆出「装好了」的样子：文件名和大小对，内容是假的。
+void FakeRuntime()
+{
+    for (const local_asr::RuntimeLibrary &library : local_asr::RuntimeLibraries())
+        MakeFile(local_asr::RuntimeDirectory() / library.name, static_cast<std::uintmax_t>(library.size));
+}
+
+void FakeVad()
+{
+    MakeFile(local_asr::VadFile(), static_cast<std::uintmax_t>(local_asr::VadModel().size));
+}
+
+void FakeModel(const local_asr::ModelEntry &model)
+{
+    for (const local_asr::ModelFileEntry &file : model.files)
+    {
+        const std::filesystem::path path = local_asr::ModelDirectory(model) / file.path;
+        if (std::string(file.key) == "tokenizer")
+            std::filesystem::create_directories(path);
+        else
+            MakeFile(path, 16);
+    }
 }
 
 void TestReadiness()
@@ -100,37 +162,117 @@ void TestReadiness()
     GetTempPathW(MAX_PATH, temp);
     DataDir data(std::filesystem::path(temp) / L"msime-local-asr-test");
     CHECK(local_asr::Root() == data.path / "models" / "voice-asr");
+    CHECK(local_asr::DefaultRoot() == local_asr::Root());
     CHECK(!local_asr::ReadinessError("").empty());
     CHECK(!local_asr::ReadinessError("sense-voice-small").empty());
 
     const local_asr::ModelEntry &streaming = *local_asr::FindModel("x-asr-zh-en-streaming");
     const local_asr::ModelEntry &sense = *local_asr::FindModel("sense-voice-small");
-    Touch(local_asr::ModelDirectory(streaming));
+    const local_asr::ModelEntry &nano = *local_asr::FindModel("fun-asr-nano");
+
+    // 只有 .installed 标记不算装好：判断依据是磁盘上的实际文件。
+    std::filesystem::create_directories(local_asr::ModelDirectory(streaming));
+    std::ofstream(local_asr::ModelDirectory(streaming) / local_asr::kInstalledMarker) << "x\n";
+    std::filesystem::create_directories(local_asr::RuntimeDirectory());
+    std::ofstream(local_asr::RuntimeDirectory() / local_asr::kInstalledMarker) << "x\n";
+    CHECK(!local_asr::ModelFilesInstalled(streaming));
+    CHECK(!local_asr::RuntimeInstalled());
+
+    // 手动拷进去的文件（没有标记）能被认出来。
+    std::filesystem::remove_all(local_asr::ModelDirectory(streaming));
+    std::filesystem::remove_all(local_asr::RuntimeDirectory());
+    FakeModel(streaming);
+    CHECK(local_asr::ModelFilesInstalled(streaming));
     CHECK(!local_asr::ReadinessError(streaming.id).empty()); // 缺运行库
-    Touch(local_asr::RuntimeDirectory());
+    FakeRuntime();
+    CHECK(local_asr::RuntimeInstalled());
     CHECK(local_asr::ReadinessError(streaming.id).empty()); // 流式模型不需要 VAD
     CHECK(local_asr::ModelReady(streaming));
 
-    Touch(local_asr::ModelDirectory(sense));
+    FakeModel(sense);
     CHECK(!local_asr::ReadinessError(sense.id).empty()); // 整句模型缺 VAD
-    Touch(local_asr::VadDirectory());
+    FakeVad();
+    CHECK(local_asr::VadInstalled());
     CHECK(local_asr::ReadinessError(sense.id).empty());
 
-    // 运行库目录有标记但 DLL 不对：识别要报错，而不是载入来路不明的文件。
-    std::ofstream(local_asr::RuntimeDirectory() / "onnxruntime_providers_shared.dll") << "not a dll";
+    // 目录项（Fun-ASR-Nano 的 tokenizer）存在即可；少一项就不算装好。
+    FakeModel(nano);
+    CHECK(local_asr::ModelFilesInstalled(nano));
+    std::filesystem::remove_all(local_asr::ModelDirectory(nano) / "Qwen3-0.6B");
+    CHECK(!local_asr::ModelFilesInstalled(nano));
+
+    // 文件被删掉、被清空、大小不对，都立刻回到「未安装」。
+    std::filesystem::remove(local_asr::ModelDirectory(sense) / "tokens.txt");
+    CHECK(!local_asr::ModelFilesInstalled(sense));
+    CHECK(!local_asr::ReadinessError(sense.id).empty());
+    MakeFile(local_asr::ModelDirectory(sense) / "tokens.txt", 0);
+    CHECK(!local_asr::ModelFilesInstalled(sense));
+    MakeFile(local_asr::ModelDirectory(sense) / "tokens.txt", 16);
+    CHECK(local_asr::ModelFilesInstalled(sense));
+    MakeFile(local_asr::VadFile(), static_cast<std::uintmax_t>(local_asr::VadModel().size) - 1);
+    CHECK(!local_asr::VadInstalled());
+    FakeVad();
+    MakeFile(local_asr::RuntimeDirectory() / "onnxruntime.dll", 4096);
+    CHECK(!local_asr::RuntimeInstalled());
+    FakeRuntime();
+    CHECK(local_asr::ReadinessError(sense.id).empty());
+
+    // 运行库的文件名和大小都对、内容不对：识别要报错，而不是载入来路不明的文件。
     const local_asr::RecognitionResult result =
         local_asr::Recognize(std::vector<float>(16000, 0.0f), sense.id, "zh-cn");
     CHECK(result.text.empty());
     CHECK(!result.error.empty());
 }
 
+// 模型目录可以换：覆盖之后所有路径和安装状态都跟着走，取消覆盖回到默认目录，原目录里的文件不动。
+void TestRootOverride()
+{
+    wchar_t temp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    DataDir data(std::filesystem::path(temp) / L"msime-local-asr-root-test");
+    const std::filesystem::path custom = data.path / L"自定义 模型目录";
+    const local_asr::ModelEntry &paraformer = *local_asr::FindModel("paraformer-zh-small");
+
+    FakeModel(paraformer);
+    CHECK(local_asr::ModelFilesInstalled(paraformer));
+
+    local_asr::SetRootOverride(custom);
+    CHECK(local_asr::RootOverride() == custom);
+    CHECK(local_asr::Root() == custom);
+    CHECK(local_asr::DefaultRoot() == data.path / "models" / "voice-asr");
+    CHECK(local_asr::RuntimeDirectory() == custom / "runtime");
+    CHECK(local_asr::VadFile() == custom / "vad" / "silero_vad.onnx");
+    CHECK(local_asr::ModelDirectory(paraformer) == custom / "paraformer-zh-small");
+    // 新目录里没有这个模型：按未安装处理，默认目录里的那份原封不动。
+    CHECK(!local_asr::ModelFilesInstalled(paraformer));
+    CHECK(!local_asr::ReadinessError(paraformer.id).empty());
+    CHECK(std::filesystem::exists(data.path / "models" / "voice-asr" / "paraformer-zh-small" / "model.int8.onnx"));
+    FakeModel(paraformer);
+    FakeRuntime();
+    FakeVad();
+    CHECK(local_asr::ModelReady(paraformer));
+
+    // 相对路径在两个进程里会解析到不同的地方，不接受。
+    local_asr::SetRootOverride(L"relative\\models");
+    CHECK(local_asr::RootOverride().empty());
+    CHECK(local_asr::Root() == local_asr::DefaultRoot());
+
+    local_asr::SetRootOverride(custom);
+    CHECK(local_asr::Root() == custom);
+    local_asr::SetRootOverride({});
+    CHECK(local_asr::Root() == local_asr::DefaultRoot());
+    CHECK(local_asr::ModelFilesInstalled(paraformer));
+    CHECK(!local_asr::ModelReady(paraformer)); // 默认目录里没有运行库和 VAD
+}
+
 // 流式会话：只有流式模型能开；没下载就不开；运行库载不进来时 Finish 报错而不是挂住或崩溃。
 void TestStreamingSession()
 {
     CHECK(local_asr::SupportsStreaming("x-asr-zh-en-streaming"));
-    // 整句模型里快的两个做伪流式（逐句定稿 + 草稿），Fun-ASR-Nano 太慢不做。
+    // 整句模型里解码快的几个做伪流式（逐句定稿 + 草稿），Fun-ASR-Nano 太慢不做。
     CHECK(local_asr::SupportsStreaming("x-asr-zh-en-offline"));
     CHECK(local_asr::SupportsStreaming("sense-voice-small"));
+    CHECK(local_asr::SupportsStreaming("paraformer-zh-small"));
     CHECK(!local_asr::SupportsStreaming("fun-asr-nano"));
     CHECK(!local_asr::SupportsStreaming(""));
 
@@ -147,9 +289,8 @@ void TestStreamingSession()
         CHECK(!session.Start());
     }
 
-    Touch(local_asr::ModelDirectory(*local_asr::FindModel("x-asr-zh-en-streaming")));
-    Touch(local_asr::RuntimeDirectory());
-    std::ofstream(local_asr::RuntimeDirectory() / "onnxruntime_providers_shared.dll") << "not a dll";
+    FakeModel(*local_asr::FindModel("x-asr-zh-en-streaming"));
+    FakeRuntime(); // 文件名和大小对、内容不对：载入前的 SHA256 校验会拒绝
     bool partial = false;
     local_asr::StreamingSession session("x-asr-zh-en-streaming", "zh-cn", [&](const std::string &) { partial = true; });
     CHECK(session.Start());
@@ -329,6 +470,7 @@ int main()
     {
         TestCatalog();
         TestReadiness();
+        TestRootOverride();
         TestStreamingSession();
         TestTidy();
         TestVadSegmentStart();

@@ -1,16 +1,13 @@
 #include <msime/voice/audio_capture.h>
-#include <msime/voice/provider_protocol.h>
-#include <msime/voice/stt_service.h>
-#include <limits>
 
 #include "voice_input_service.h"
 #include "voice_input_gesture.h"
+#include "ai/chat_completions.h"
 #include "config/ime_config.h"
-#include "doubao_asr_client.h"
 #include "local_asr.h"
 #include "log/candidate_diag_log.h"
+#include "voice_corrections.h"
 #include "voice_providers.h"
-#include "voice_batch_protocol.h"
 #include "ipc/ipc.h"
 #include "system_audio_muter.h"
 #include "utils/common_utils.h"
@@ -23,9 +20,7 @@
 #include "voice_control_policy.h"
 #include "voice_input_delivery.h"
 
-#include "utils/network_proxy.h"
 #include <curl/curl.h>
-#include <nlohmann/json.hpp>
 #include <windows.h>
 
 #include <algorithm>
@@ -44,22 +39,25 @@
 #include <vector>
 
 #ifdef MSIME_VOICE_CONTROL_TEST
+// 测试接缝：测试进程不装真的全局钩子、也不向系统注入按键，这几样由测试自己提供。
 namespace VoiceInput::Detail
 {
 void ControlQueueCheckpoint(bool idle);
-}
+HHOOK InstallLowLevelHook(int id, HOOKPROC procedure);
+void RemoveLowLevelHook(HHOOK hook);
+void InjectKeyUp(WORD virtual_key);
+} // namespace VoiceInput::Detail
 #endif
 
 namespace
 {
 constexpr unsigned kSampleRate = 16000;
-constexpr long kPolishTimeoutMs = 3000L;
-// DeepSeek thinking spends seconds reasoning before it answers; the user opted into that wait.
-constexpr long kPolishThinkingTimeoutMs = 30000L;
+// 润色是可选的一步：等不到就上屏识别原文。8 秒够一个本机或内网模型答完一段口述。
+constexpr long kPolishTimeoutMs = 8000L;
 metasequoia::voice::AudioCapture g_capture;
 std::mutex g_mutex;
 std::vector<float> g_samples;
-// 录音期间边收边识别的会话（豆包，或本地流式模型）；整句识别时为空，音频攒在 g_samples。
+// 录音期间边收边识别的会话（能边录边出字的本地模型）；录完才识别的模型为空，音频攒在 g_samples。
 std::unique_ptr<StreamingAsr> g_stream_asr;
 std::atomic<std::size_t> g_recorded_frames{0};
 std::atomic<std::uint64_t> g_voice_session{0};
@@ -95,7 +93,12 @@ WaveOverlay g_overlay;
 VoiceResultCard g_result_card;
 CuePlayer g_cue_player;
 HHOOK g_keyboard_hook = nullptr;
+// 只在两种鼠标中键方式下安装。
+HHOOK g_mouse_hook = nullptr;
 HWND g_message_window = nullptr;
+// 当前的录音触发方式。两个低级钩子对系统里每一次按键、每一次鼠标事件都会被调用，所以方式放在
+// atomic 里由 ApplyHotkeyMode 更新，钩子里不去取配置锁。
+std::atomic<VoiceInput::HotkeyMode> g_hotkey_mode{VoiceInput::HotkeyMode::RAlt};
 std::atomic<bool> g_ralt_pressed{false};
 std::atomic<bool> g_lctrl_pressed{false};
 std::atomic<bool> g_rctrl_pressed{false};
@@ -105,12 +108,18 @@ std::atomic<bool> g_f9_pressed{false};
 std::atomic<bool> g_ctrl_f9_consumed{false};
 std::atomic<bool> g_suppress_ralt_until_up{false};
 std::atomic<bool> g_suppress_win_until_up{false};
+// 吞掉了一次 Esc 按下（用来取消录音）：同一次按下的自动重复和对应的抬起也要吞掉。
+std::atomic<bool> g_esc_swallowed{false};
+// 吞掉了一次鼠标中键按下：对应的抬起也要吞掉。按下和抬起必须成对——放行了按下就不能吞抬起，
+// 吞了按下就不能把抬起漏给应用，否则应用会看到一个卡住的中键。
+std::atomic<bool> g_mbutton_swallowed{false};
 enum class HoldShortcut
 {
     None,
     RAlt,
     CtrlWin,
-    RCtrlRAlt
+    RCtrlRAlt,
+    MouseMiddle
 };
 std::atomic<HoldShortcut> g_active_hold_shortcut{HoldShortcut::None};
 constexpr UINT kStartRecordingMessage = WM_APP + 181;
@@ -343,10 +352,41 @@ bool IsWinPressed()
     return g_lwin_pressed || g_rwin_pressed;
 }
 
+// 开着语音输入就要键盘钩子：除了当前方式的快捷键，录音中的 Esc 取消和空格锁定在任何方式下都靠它。
 bool ShouldInstallKeyboardHook(const VoiceInputConfig &config)
 {
-    return config.enabled &&
-           (config.hotkey_ralt || config.hotkey_ctrl_f9 || config.hotkey_ctrl_win || config.hotkey_rctrl_ralt);
+    return config.enabled;
+}
+
+bool ShouldInstallMouseHook(const VoiceInputConfig &config)
+{
+    return config.enabled && VoiceInput::IsMouseHotkeyMode(VoiceInput::ParseHotkeyMode(config.hotkey_mode));
+}
+
+void ApplyHotkeyMode(const VoiceInputConfig &config)
+{
+    g_hotkey_mode.store(VoiceInput::ParseHotkeyMode(config.hotkey_mode), std::memory_order_release);
+}
+
+HHOOK InstallLowLevelHook(int id, HOOKPROC procedure)
+{
+#ifdef MSIME_VOICE_CONTROL_TEST
+    return VoiceInput::Detail::InstallLowLevelHook(id, procedure);
+#else
+    return SetWindowsHookExW(id, procedure, GetModuleHandleW(nullptr), 0);
+#endif
+}
+
+void RemoveLowLevelHook(HHOOK &hook)
+{
+    if (!hook)
+        return;
+#ifdef MSIME_VOICE_CONTROL_TEST
+    VoiceInput::Detail::RemoveLowLevelHook(hook);
+#else
+    UnhookWindowsHookEx(hook);
+#endif
+    hook = nullptr;
 }
 
 void ResetKeyboardShortcutState()
@@ -360,6 +400,9 @@ void ResetKeyboardShortcutState()
     g_ctrl_f9_consumed = false;
     g_suppress_ralt_until_up = false;
     g_suppress_win_until_up = false;
+    g_esc_swallowed = false;
+    // 钩子卸掉之后不会再有「该吞的抬起」：标记不清的话，下次装回钩子时会吞掉一个按下已经放行的抬起。
+    g_mbutton_swallowed = false;
     g_active_hold_shortcut = HoldShortcut::None;
     g_lock_state = 0;
 }
@@ -374,6 +417,9 @@ bool IsHoldShortcutPressed(HoldShortcut shortcut)
         return IsCtrlPressed() && IsWinPressed();
     case HoldShortcut::RCtrlRAlt:
         return g_rctrl_pressed && g_ralt_pressed;
+    case HoldShortcut::MouseMiddle:
+        // 中键的按下和抬起由鼠标钩子自己配对，键盘上的任何抬起都不结束它。
+        return true;
     default:
         return false;
     }
@@ -426,11 +472,15 @@ void ReleaseHoldShortcut()
 
 void ForceReleaseRAlt()
 {
+#ifdef MSIME_VOICE_CONTROL_TEST
+    VoiceInput::Detail::InjectKeyUp(VK_RMENU);
+#else
     INPUT input{};
     input.type = INPUT_KEYBOARD;
     input.ki.wVk = VK_RMENU;
     input.ki.dwFlags = KEYEVENTF_KEYUP;
     SendInput(1, &input, sizeof(input));
+#endif
 }
 
 LRESULT CALLBACK VoiceMessageWindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
@@ -478,7 +528,8 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
     const bool down = wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN;
     const bool up = wparam == WM_KEYUP || wparam == WM_SYSKEYUP;
 
-    const VoiceInputConfig config = GetConfiguredVoiceInput();
+    // 触发方式是单选：只响应当前这一种，其余几种的按键原样放行。
+    const VoiceInput::HotkeyMode mode = g_hotkey_mode.load(std::memory_order_acquire);
     const HoldShortcut active_before = g_active_hold_shortcut.load();
 
     if (key->vkCode == VK_LCONTROL || key->vkCode == VK_RCONTROL)
@@ -506,14 +557,23 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
     }
 
     // 录音期间即使 TIP 已经失去激活，也必须还能用 Esc 收掉这次录音。提示条是
-    // HWND_TOPMOST 的独立窗口，不随输入法激活状态消失；而长按热键的松手事件在
+    // HWND_TOPMOST 的独立窗口，不随输入法激活状态消失；而长按快捷键的松手事件在
     // 切走输入法时就收不到了（下面的 !g_ime_active 分支会把它直接放行），
-    // 这时 Esc 是唯一的兜底。
-    if (key->vkCode == VK_ESCAPE && g_recording.load())
+    // 这时 Esc 是唯一的兜底。六种触发方式下都一样。
+    if (key->vkCode == VK_ESCAPE)
     {
-        if (down)
+        if (down && g_recording.load())
+        {
+            g_esc_swallowed = true;
             PostMessageW(g_message_window, kCancelRecordingMessage, CurrentLockTicket(), 0);
-        return 1;
+            return 1;
+        }
+        // 取消几乎立刻生效，而按住不放的 Esc 还在自动重复：同一次按下的后续事件不能漏给应用，
+        // 否则应用会在录音取消之后又收到一次 Esc（关掉对话框之类）。
+        if (down && g_esc_swallowed.load())
+            return 1;
+        if (up && g_esc_swallowed.exchange(false))
+            return 1;
     }
 
     if (!g_ime_active)
@@ -531,34 +591,32 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
         return CallNextHookEx(g_keyboard_hook, code, wparam, lparam);
     }
 
-    if (key->vkCode == VK_F9 && config.hotkey_ctrl_f9)
+    if (mode == VoiceInput::HotkeyMode::CtrlF9)
     {
-        if (down && !g_f9_pressed.exchange(true) && IsCtrlPressed())
+        if (key->vkCode == VK_F9)
         {
-            g_ctrl_f9_consumed = true;
-            PostRecordingControlMessage(kToggleRecordingMessage, CurrentLockTicket());
-            return 1;
-        }
-        if (up)
-        {
-            g_f9_pressed = false;
-            if (g_ctrl_f9_consumed.exchange(false))
+            if (down && !g_f9_pressed.exchange(true) && IsCtrlPressed())
+            {
+                g_ctrl_f9_consumed = true;
+                PostRecordingControlMessage(kToggleRecordingMessage, CurrentLockTicket());
                 return 1;
+            }
+            if (up)
+            {
+                g_f9_pressed = false;
+                if (g_ctrl_f9_consumed.exchange(false))
+                    return 1;
+            }
         }
     }
-    else if (key->vkCode == VK_F9 && up)
+    else if (active_before == HoldShortcut::None && down)
     {
-        g_f9_pressed = false;
-        g_ctrl_f9_consumed = false;
-    }
-
-    if (active_before == HoldShortcut::None && down)
-    {
-        if (config.hotkey_rctrl_ralt && key->vkCode == VK_RMENU && g_rctrl_pressed)
+        if (mode == VoiceInput::HotkeyMode::RCtrlRAlt && key->vkCode == VK_RMENU && g_rctrl_pressed)
             ActivateHoldShortcut(HoldShortcut::RCtrlRAlt);
-        else if (config.hotkey_ctrl_win && (key->vkCode == VK_LWIN || key->vkCode == VK_RWIN) && IsCtrlPressed())
+        else if (mode == VoiceInput::HotkeyMode::CtrlWin && (key->vkCode == VK_LWIN || key->vkCode == VK_RWIN) &&
+                 IsCtrlPressed())
             ActivateHoldShortcut(HoldShortcut::CtrlWin);
-        else if (config.hotkey_ralt && key->vkCode == VK_RMENU)
+        else if (mode == VoiceInput::HotkeyMode::RAlt && key->vkCode == VK_RMENU)
             ActivateHoldShortcut(HoldShortcut::RAlt);
     }
     else if (active_before != HoldShortcut::None && up && !IsHoldShortcutPressed(active_before))
@@ -567,8 +625,10 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
         ReleaseHoldShortcut();
     }
 
+    // 长按类方式（含按住鼠标中键）录音时按空格锁定。只有在长按进行中碰到空格才去读一次配置，
+    // 平时的按键不经过配置锁。
     const HoldShortcut active_now = g_active_hold_shortcut.load();
-    if (key->vkCode == VK_SPACE && active_now != HoldShortcut::None && config.hotkey_hold_space_lock)
+    if (key->vkCode == VK_SPACE && active_now != HoldShortcut::None && GetConfiguredVoiceInput().hotkey_hold_space_lock)
     {
         if (down)
             RequestLock();
@@ -588,58 +648,60 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
     return CallNextHookEx(g_keyboard_hook, code, wparam, lparam);
 }
 
-size_t WriteResponse(char *data, size_t size, size_t count, void *user)
+// 两种鼠标中键方式的低级鼠标钩子。系统里每一次鼠标移动都会先经过这里，所以除了中键的按下和抬起
+// 之外什么都不看，判定只读几个 atomic，要做的事一律 PostMessage 给控制线程。
+LRESULT CALLBACK HandleMouseHook(int code, WPARAM wparam, LPARAM lparam)
 {
-    constexpr size_t limit = 1024 * 1024;
-    if (size && count > (std::numeric_limits<size_t>::max)() / size)
-        return 0;
-    const size_t length = size * count;
-    auto &response = *static_cast<std::string *>(user);
-    if (length > limit - response.size())
-        return 0;
-    try
-    {
-        response.append(data, length);
-    }
-    catch (...)
-    {
-        return 0;
-    }
-    return length;
-}
+    if (code != HC_ACTION || (wparam != WM_MBUTTONDOWN && wparam != WM_MBUTTONUP))
+        return CallNextHookEx(g_mouse_hook, code, wparam, lparam);
+    const auto *mouse = reinterpret_cast<const MSLLHOOKSTRUCT *>(lparam);
+    // 别的程序注入的中键事件（手势软件、远程控制）不是用户在按鼠标，原样放行，也不动配对标记。
+    if (!mouse || (mouse->flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0)
+        return CallNextHookEx(g_mouse_hook, code, wparam, lparam);
 
-size_t WriteHeader(char *data, size_t size, size_t count, void *user)
-{
-    const size_t n = size * count;
-    std::string line(data, n);
-    for (char &ch : line)
+    const VoiceInput::HotkeyMode mode = g_hotkey_mode.load(std::memory_order_acquire);
+    if (wparam == WM_MBUTTONUP)
     {
-        if (ch >= 'A' && ch <= 'Z')
-            ch = static_cast<char>(ch - 'A' + 'a');
+        // 只吞自己吞过按下的那一次抬起；按下已经放行的抬起必须跟着放行。
+        if (!g_mbutton_swallowed.exchange(false))
+            return CallNextHookEx(g_mouse_hook, code, wparam, lparam);
+        if (g_active_hold_shortcut.load() == HoldShortcut::MouseMiddle)
+        {
+            // 松开中键结束录音；已经用空格锁定的话 ReleaseHoldShortcut 什么都不做，等下一次按中键。
+            g_active_hold_shortcut = HoldShortcut::None;
+            ReleaseHoldShortcut();
+        }
+        return 1;
     }
-    const char prefix[] = "x-siliconcloud-trace-id:";
-    const auto pos = line.find(prefix);
-    if (pos != std::string::npos)
-    {
-        std::string value = line.substr(pos + sizeof(prefix) - 1);
-        while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
-            value.erase(value.begin());
-        while (!value.empty() && (value.back() == '\r' || value.back() == '\n' || value.back() == ' '))
-            value.pop_back();
-        *static_cast<std::string *>(user) = std::move(value);
-    }
-    return n;
-}
 
-bool IsSiliconFlowAsr(const VoiceInputConfig &config)
-{
-    std::string provider = config.asr_provider;
-    for (char &ch : provider)
+    // WM_MBUTTONDOWN
+    const bool recording = g_recording.load();
+    const bool ime_active = g_ime_active.load();
+    const bool mouse_mode = VoiceInput::IsMouseHotkeyMode(mode);
+    // 输入法没激活、也没有录音要收：中键是别的程序的，原样放行。正在录音时即使输入法已经失活，
+    // 中键也要能把这次录音结束掉。
+    if (!mouse_mode || (!ime_active && !recording))
     {
-        if (ch >= 'A' && ch <= 'Z')
-            ch = static_cast<char>(ch - 'A' + 'a');
+        g_mbutton_swallowed = false;
+        return CallNextHookEx(g_mouse_hook, code, wparam, lparam);
     }
-    return provider == "siliconflow";
+    g_mbutton_swallowed = true;
+    if (mode == VoiceInput::HotkeyMode::MouseMiddleToggle)
+    {
+        // 录音中这条 Toggle 绑定当前会话，只会结束这一次录音；空闲时由控制线程决定开始。
+        PostRecordingControlMessage(kToggleRecordingMessage, CurrentLockTicket());
+    }
+    else if (!ime_active)
+    {
+        // 按住说话，但输入法已经失活：不能再开始新的录音，这次按下只负责结束正在进行的那次。
+        PostRecordingControlMessage(kStopRecordingMessage, CurrentLockTicket());
+    }
+    else
+    {
+        // 与长按键盘快捷键同一套逻辑：没有锁定就开始，已经锁定就结束。
+        ActivateHoldShortcut(HoldShortcut::MouseMiddle);
+    }
+    return 1;
 }
 
 struct RecognitionResult
@@ -648,197 +710,103 @@ struct RecognitionResult
     std::string error;
 };
 
-std::string JsonErrorMessage(const std::string &body)
-{
-    try
-    {
-        const auto json = nlohmann::json::parse(body);
-        if (json.contains("error"))
-        {
-            const auto &error = json["error"];
-            if (error.is_string())
-                return error.get<std::string>();
-            if (error.is_object())
-            {
-                if (error.contains("message") && error["message"].is_string())
-                    return error["message"].get<std::string>();
-            }
-        }
-        if (json.contains("message") && json["message"].is_string())
-        {
-            std::string message = json["message"].get<std::string>();
-            if (json.contains("code") && !json["code"].is_null())
-                message += "（code " + json["code"].dump() + "）";
-            if (json.contains("data") && json["data"].is_string() && !json["data"].get<std::string>().empty())
-                message += " " + json["data"].get<std::string>();
-            return message;
-        }
-    }
-    catch (...)
-    {
-    }
-    if (body.size() > 240)
-        return body.substr(0, 240) + "...";
-    return body;
-}
-
+// 录完才识别的模型（Fun-ASR-Nano）走这里；能边录边出字的模型在录音时就开了 StreamingSession。
+// 识别只在本机做，没有任何云端识别。
 RecognitionResult Recognize(const std::vector<float> &samples, const VoiceInputConfig &config)
 {
-    if (VoiceInput::IsLocalAsrProvider(config.asr_provider))
-    {
-        local_asr::RecognitionResult local = local_asr::Recognize(samples, config.local_asr_model, config.language);
-        // 本地识别不会因为「没说话」报错（那只是空文本），出错都是运行库或模型载不进来，属于配置问题，
-        // 静默吞掉用户就只看到每次都没字，所以照配置类错误的做法提示。
-        if (!local.error.empty())
-            ShowVoiceNotice(string_to_wstring(local.error) + L"。");
-        return {std::move(local.text), std::move(local.error)};
-    }
-    const std::string asr_token = VoiceInput::ResolveAsrToken(config);
-    if (asr_token.empty() || config.asr_endpoint.empty())
-        return {{}, "ASR Token 或接口地址为空。"};
-    const std::string model_name = VoiceInput::ResolveAsrModel(config);
-    if (model_name.empty())
-        return {{}, "ASR 模型名为空。"};
-    const bool siliconflow = IsSiliconFlowAsr(config);
-    metasequoia::voice::MultipartRequest payload;
-    try
-    {
-        payload = VoiceInput::BuildBatchTranscription(samples, config);
-    }
-    catch (const metasequoia::voice::VoiceError &)
-    {
-        return {{}, "录音数据无效或超过 20 MiB 上传限制。"};
-    }
-    const int attempts = siliconflow ? 2 : 1;
-    std::string response;
-    std::string trace_id;
-    char curl_error[CURL_ERROR_SIZE] = {};
-    CURLcode result = CURLE_OK;
-    long http_status = 0;
-    for (int attempt = 0; attempt < attempts; ++attempt)
-    {
-        if (attempt > 0)
-            Sleep(400);
-        response.clear();
-        trace_id.clear();
-        curl_error[0] = 0;
-        CURL *curl = curl_easy_init();
-        if (!curl)
-            return {{}, "无法初始化网络请求。"};
-        curl_slist *headers = nullptr;
-        headers = curl_slist_append(headers, ("Authorization: Bearer " + asr_token).c_str());
-        // Some gateways 500 on libcurl's default Expect: 100-continue.
-        headers = curl_slist_append(headers, "Expect:");
-        headers = curl_slist_append(headers, ("Content-Type: " + payload.content_type).c_str());
-        curl_easy_setopt(curl, CURLOPT_URL, config.asr_endpoint.c_str());
-        NetworkProxy::ApplyToCurl(curl);
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-        curl_easy_setopt(curl, CURLOPT_POST, 1L);
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.body.data());
-        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(payload.body.size()));
-        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteResponse);
-        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-        curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, WriteHeader);
-        curl_easy_setopt(curl, CURLOPT_HEADERDATA, &trace_id);
-        curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curl_error);
-        curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
-        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
-        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-        result = curl_easy_perform(curl);
-        http_status = 0;
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_status);
-        curl_slist_free_all(headers);
-        curl_easy_cleanup(curl);
-        if (result == CURLE_OK && http_status < 500)
-            break;
-    }
-    if (result != CURLE_OK)
-    {
-        const char *detail = curl_error[0] ? curl_error : curl_easy_strerror(result);
-        return {{}, std::string("语音识别请求失败：") + detail};
-    }
-    if (http_status < 200 || http_status >= 300)
-    {
-        std::string detail = JsonErrorMessage(response);
-        if (detail.empty())
-            detail = "HTTP " + std::to_string(http_status);
-        if (http_status >= 500 && siliconflow)
-        {
-            detail += "。这是硅基流动服务端内部错误，模型名 " + model_name + " 本身是官方支持的。";
-            if (!trace_id.empty())
-                detail += " 追踪 ID：" + trace_id + "。";
-        }
-        return {{}, "语音识别失败：" + detail};
-    }
-    try
-    {
-        return {metasequoia::voice::parse_transcription(response), {}};
-    }
-    catch (...)
-    {
-        return {{}, "语音识别返回了无法解析的结果。"};
-    }
+    local_asr::RecognitionResult local = local_asr::Recognize(samples, config.local_asr_model, config.language);
+    return {std::move(local.text), std::move(local.error)};
+}
+
+// 用户的纠正词表（识别成 A 时自动改成 B）。出字的三个位置都经过这里：识别中的文字、识别最终文本、
+// 润色结果。
+std::string ApplyCorrections(const std::string &text)
+{
+    return VoiceCorrections::ApplyCurrent(text);
 }
 
 bool ShouldPolish(const std::string &text, const VoiceInputConfig &config)
 {
-    return config.polish_text && !text.empty() && !VoiceInput::ResolvePolishToken(config).empty() &&
-           !config.polish_endpoint.empty() && !VoiceInput::ResolvePolishModel(config).empty();
+    // 地址（规范化之后）或模型没填就不发请求：没有任何内置地址可以退回去用。
+    return config.polish_text && !text.empty() && VoiceInput::IsPolishSlotUsable(VoiceInput::ResolvePolishSlot(config));
 }
 
-std::string Polish(const std::string &text, const VoiceInputConfig &config)
+// 诊断日志里只留失败的类别，以及不可能带着口述内容的那部分细节：连不上、超时这类本地错误原样记，
+// 服务端拒绝只记状态码（错误说明里可能回显请求），形状不对的回复整个不记（那就是模型输出）。
+std::wstring DescribePolishFailure(const ChatCompletions::Result &reply)
+{
+    switch (reply.failure)
+    {
+    case ChatCompletions::Failure::Request:
+        return L"request: " + string_to_wstring(reply.detail);
+    case ChatCompletions::Failure::Network:
+        return L"network: " + string_to_wstring(reply.detail);
+    case ChatCompletions::Failure::Timeout:
+        return L"timeout";
+    case ChatCompletions::Failure::Cancelled:
+        return L"cancelled";
+    case ChatCompletions::Failure::TooLarge:
+        return L"response too large";
+    case ChatCompletions::Failure::Status: {
+        // FetchContent 把它写成「HTTP 401：服务端的说明」，只留冒号前面的状态码。
+        const std::string separator = "：";
+        return L"status: " + string_to_wstring(reply.detail.substr(0, reply.detail.find(separator)));
+    }
+    case ChatCompletions::Failure::InvalidJson:
+        return L"reply is not json";
+    case ChatCompletions::Failure::NoContent:
+        return L"reply has no content";
+    case ChatCompletions::Failure::EmptyContent:
+        return L"reply is empty";
+    case ChatCompletions::Failure::None:
+        break;
+    }
+    return L"unknown";
+}
+
+// 润色失败（连不上、超时、被拒绝、回复为空或全是思考）一律回退原文。voice_session 用来在用户
+// 取消这次语音之后尽早放弃请求。
+std::string Polish(const std::string &text, const VoiceInputConfig &config, std::uint64_t voice_session)
 {
     if (!ShouldPolish(text, config))
         return text;
-    const std::string polish_token = VoiceInput::ResolvePolishToken(config);
+    const VoiceInput::PolishSlot slot = VoiceInput::ResolvePolishSlot(config);
     std::string payload;
     try
     {
-        payload = VoiceInput::BuildBatchPolish(text, config);
+        payload = VoiceInput::BuildPolishRequestBody(slot, config, text);
     }
-    catch (...)
+    catch (const std::exception &)
     {
+        DIAG_LOGF(L"voice: polish failed (request body), committing original asr text");
         return text;
     }
-    CURL *curl = curl_easy_init();
-    if (!curl)
-        return text;
-    std::string response;
-    curl_slist *headers = nullptr;
-    headers = curl_slist_append(headers, "Content-Type: application/json");
-    headers = curl_slist_append(headers, ("Authorization: Bearer " + polish_token).c_str());
-    curl_easy_setopt(curl, CURLOPT_URL, config.polish_endpoint.c_str());
-    NetworkProxy::ApplyToCurl(curl);
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.data());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(payload.size()));
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteResponse);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-    // Polishing is optional: if it cannot finish promptly, abort the request and
-    // let the caller commit the original ASR text returned below.
-    curl_easy_setopt(
-        curl, CURLOPT_TIMEOUT_MS,
-        VoiceInput::UsesDeepSeekThinking(config.polish_provider, config.polish_endpoint, config.polish_thinking)
-            ? kPolishThinkingTimeoutMs
-            : kPolishTimeoutMs);
-    const CURLcode result = curl_easy_perform(curl);
-    long http_status = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_status);
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
-    if (result != CURLE_OK || http_status < 200 || http_status >= 300)
-        return text;
-    try
+    const ChatCompletions::Result reply =
+        ChatCompletions::FetchContent(slot.kind, slot.endpoint, slot.token, payload, kPolishTimeoutMs,
+                                      [voice_session] { return g_voice_session.load() != voice_session; });
+    if (!reply.content)
     {
-        return metasequoia::voice::parse_polished_text(response);
-    }
-    catch (const std::exception &error)
-    {
-        // 润色失败或整段都是思考（剥完为空）：回退原始 ASR 文本，原因进诊断日志。
-        DIAG_LOGF(L"voice: polish failed ({}), committing original asr text", string_to_wstring(error.what()));
+        DIAG_LOGF(L"voice: polish failed ({}), provider={}, committing original asr text", DescribePolishFailure(reply),
+                  string_to_wstring(slot.provider));
         return text;
     }
+    std::string polished = ChatProtocol::StripReasoning(*reply.content);
+    const auto is_space = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; };
+    while (!polished.empty() && is_space(polished.back()))
+        polished.pop_back();
+    std::size_t leading = 0;
+    while (leading < polished.size() && is_space(polished[leading]))
+        ++leading;
+    polished.erase(0, leading);
+    if (polished.empty())
+    {
+        // 整段都是思考（剥完为空）或只有空白：按失败处理。
+        DIAG_LOGF(L"voice: polish failed (reply is empty after stripping reasoning), provider={}, committing "
+                  L"original asr text",
+                  string_to_wstring(slot.provider));
+        return text;
+    }
+    return polished;
 }
 
 // Returns the number of characters whose Unicode down/up pair was accepted by
@@ -1009,12 +977,10 @@ bool CommitCtrlVViaClipboard(const std::wstring &text, const VoiceInput::Target 
     return false;
 }
 
-// 录音期间就能出字的识别：豆包流式接口，或本地的流式模型。
+// 录音期间就能出字的识别：流式模型，以及 VAD 断句的伪流式模型。
 bool UsesStreamingAsr(const VoiceInputConfig &config)
 {
-    return VoiceInput::IsDoubaoAsrProvider(config.asr_provider) ||
-           (VoiceInput::IsLocalAsrProvider(config.asr_provider) &&
-            local_asr::SupportsStreaming(config.local_asr_model));
+    return local_asr::SupportsStreaming(config.local_asr_model);
 }
 
 bool ShouldStreamInlinePreedit(const VoiceInputConfig &config)
@@ -1528,22 +1494,10 @@ bool StartRecording()
         return false;
     if (!config.enabled)
         return false;
-    const bool use_doubao = VoiceInput::IsDoubaoAsrProvider(config.asr_provider);
-    const bool use_local = VoiceInput::IsLocalAsrProvider(config.asr_provider);
-    const std::string asr_token = VoiceInput::ResolveAsrToken(config);
-    if (use_local)
+    // 语音识别只在本机做。模型与运行库要先下载；缺了就在开麦之前告诉用户去设置页，而不是录完才静默失败。
+    if (const std::string error = local_asr::ReadinessError(config.local_asr_model); !error.empty())
     {
-        // 本地识别不要 Token，但模型与运行库要先下载；缺了就在开麦之前告诉用户，而不是录完才静默失败。
-        if (const std::string error = local_asr::ReadinessError(config.local_asr_model); !error.empty())
-        {
-            ShowVoiceNotice(string_to_wstring(error) + L"。", VoiceNoticeKind::SettingsNeeded);
-            return false;
-        }
-    }
-    else if (asr_token.empty())
-    {
-        ShowVoiceNotice(L"请先在设置的“语音输入”分区填写当前 ASR 提供商的 API Token。",
-                        VoiceNoticeKind::SettingsNeeded);
+        ShowVoiceNotice(string_to_wstring(error) + L"。", VoiceNoticeKind::SettingsNeeded);
         return false;
     }
     {
@@ -1599,7 +1553,8 @@ bool StartRecording()
         auto on_partial = [voice_session, want_inline, late_bind](const std::string &text) {
             if (g_voice_session != voice_session)
                 return;
-            const std::wstring wide = string_to_wstring(text);
+            // 纠正词在显示和写进 inline 预编辑之前套用：用户看到的、最后留在输入框里的都是改过的字。
+            const std::wstring wide = string_to_wstring(ApplyCorrections(text));
             if (want_inline)
                 TryLateBindInlineOwner(voice_session, *late_bind);
             std::lock_guard<std::mutex> send_lock(g_send_mutex);
@@ -1609,19 +1564,12 @@ bool StartRecording()
                 g_overlay.set_transcript(wide);
             PushInlinePreedit(wide);
         };
-        if (use_doubao)
-            g_stream_asr = std::make_unique<DoubaoAsrClient>(
-                config.asr_endpoint, VoiceInput::UsesDoubaoLegacyAuth(config), config.asr_app_key, asr_token,
-                config.asr_resource_id, config.doubao_enable_itn, config.doubao_enable_punc, config.doubao_enable_ddc,
-                config.doubao_boosting_table_id, std::move(on_partial));
-        else
-            g_stream_asr = std::make_unique<local_asr::StreamingSession>(config.local_asr_model, config.language,
-                                                                         std::move(on_partial));
+        g_stream_asr = std::make_unique<local_asr::StreamingSession>(config.local_asr_model, config.language,
+                                                                     std::move(on_partial));
         if (!g_stream_asr->Start())
         {
             AbortPendingStart("asr start failed");
-            ShowVoiceNotice(use_doubao ? L"无法启动豆包流式语音识别。请检查 config.toml。"
-                                       : L"无法启动本地流式语音识别，请在设置的“语音输入”里检查本地模型。");
+            ShowVoiceNotice(L"无法启动本地流式语音识别，请在设置的“语音输入”里检查本地模型。");
             return false;
         }
     }
@@ -1753,12 +1701,15 @@ void StopRecording(std::uint64_t voice_session, std::uintptr_t lock_ticket)
             {
                 recognition.text = client->Finish();
                 recognition.error = client->LastError();
-                // 同整句的本地识别：出错只会是运行库或模型载不进来，静默吞掉用户就只看到每次都没字。
-                if (!recognition.error.empty() && VoiceInput::IsLocalAsrProvider(config.asr_provider))
-                    ShowVoiceNotice(string_to_wstring(recognition.error) + L"。");
             }
             else
                 recognition = Recognize(samples, config);
+            // 本地识别不会因为「没说话」报错（那只是空文本）；出错都是运行库或模型载不进来，属于配置问题，
+            // 静默吞掉用户就只看到每次都没字，所以照配置类错误的做法提示。
+            if (!recognition.error.empty())
+                ShowVoiceNotice(string_to_wstring(recognition.error) + L"。");
+            else
+                recognition.text = ApplyCorrections(recognition.text); // 纠正词：识别最终文本，润色之前
             const bool polishing = recognition.error.empty() && ShouldPolish(recognition.text, config);
             {
                 // Session changes and overlay updates share the send lock, so
@@ -1781,16 +1732,19 @@ void StopRecording(std::uint64_t voice_session, std::uintptr_t lock_ticket)
                         g_overlay.show();
                 }
             }
-            // 识别失败（静音、没说出话、服务商对空音频报错等）保持静默：
-            // 不弹窗、不提交、提示条照常收起，就像什么都没发生。
-            // 但原因要进诊断日志——部署在别的机器上排查时，这是唯一的证据；
-            // 只记服务商名和错误文案，绝不记语音内容或转写文本。
+            // 识别失败时不提交，提示条照常收起。原因要进诊断日志——部署在别的机器上排查时，这是唯一的
+            // 证据；只记模型 id 和错误文案，绝不记语音内容或转写文本。
             if (!recognition.error.empty())
             {
-                DIAG_LOGF(L"voice: asr failed, provider={}, error={}", string_to_wstring(config.asr_provider),
+                DIAG_LOGF(L"voice: local asr failed, model={}, error={}", string_to_wstring(config.local_asr_model),
                           string_to_wstring(recognition.error));
             }
-            const std::string text = recognition.error.empty() ? Polish(recognition.text, config) : std::string();
+            std::string text;
+            if (recognition.error.empty())
+            {
+                // 润色会改写文字，结果上屏之前再过一遍纠正词；没润色的文本上面已经改过了。
+                text = polishing ? ApplyCorrections(Polish(recognition.text, config, voice_session)) : recognition.text;
+            }
             {
                 std::lock_guard<std::mutex> send_lock(g_send_mutex);
                 if (g_voice_session != voice_session)
@@ -1909,7 +1863,7 @@ void CancelRecording(std::uintptr_t lock_ticket)
 }
 
 // g_recording 已经置为 false 之后的取消收尾。StopRecording 在录音回调失败时也走这里：
-// 那时 g_recording 已清掉，再调 CancelRecording 只会进上面的早退分支，系统静音和豆包连接都收不掉。
+// 那时 g_recording 已清掉，再调 CancelRecording 只会进上面的早退分支，系统静音和识别会话都收不掉。
 void DiscardRecording(const VoiceInputConfig &config)
 {
     // Explicit cancellation/abort: reconcile the composition before advancing
@@ -1946,7 +1900,36 @@ LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wparam, LPARAM lparam)
 {
     return HandleKeyboardHook(code, wparam, lparam);
 }
+
+LRESULT CALLBACK MouseHookProc(int code, WPARAM wparam, LPARAM lparam)
+{
+    return HandleMouseHook(code, wparam, lparam);
+}
 } // namespace VoiceInput::Detail
+
+namespace
+{
+// 按配置装上需要的钩子，并把触发方式同步给钩子。必须在带消息循环的线程上调用：低级钩子的回调
+// 就投递到安装它的那个线程。键盘钩子装不上算失败；鼠标钩子装不上只记日志——Esc、托盘和提示条
+// 上的按钮仍然可用，不该因此连语音输入都起不来。
+bool InstallInputHooks(const VoiceInputConfig &config)
+{
+    ApplyHotkeyMode(config);
+    if (ShouldInstallKeyboardHook(config))
+    {
+        g_keyboard_hook = InstallLowLevelHook(WH_KEYBOARD_LL, VoiceInput::Detail::KeyboardHookProc);
+        if (!g_keyboard_hook)
+            return false;
+    }
+    if (ShouldInstallMouseHook(config))
+    {
+        g_mouse_hook = InstallLowLevelHook(WH_MOUSE_LL, VoiceInput::Detail::MouseHookProc);
+        if (!g_mouse_hook)
+            DIAG_LOGF(L"[voice] mouse hook installation failed; the middle-button hotkey is unavailable");
+    }
+    return true;
+}
+} // namespace
 
 bool VoiceInput::Initialize()
 {
@@ -1964,11 +1947,9 @@ bool VoiceInput::Initialize()
             EnqueueControlCommand(ControlCommand::Exit);
             g_control_thread.join();
         }
-        if (g_keyboard_hook)
-        {
-            UnhookWindowsHookEx(g_keyboard_hook);
-            g_keyboard_hook = nullptr;
-        }
+        RemoveLowLevelHook(g_mouse_hook);
+        RemoveLowLevelHook(g_keyboard_hook);
+        ResetKeyboardShortcutState();
         if (g_message_window)
         {
             DestroyWindow(g_message_window);
@@ -2038,20 +2019,16 @@ bool VoiceInput::Initialize()
         return false;
     }
     g_control_thread = std::thread(ControlLoop);
-    if (ShouldInstallKeyboardHook(GetConfiguredVoiceInput()))
+    if (!InstallInputHooks(GetConfiguredVoiceInput()))
     {
-        g_keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, VoiceInput::Detail::KeyboardHookProc, instance, 0);
-        if (!g_keyboard_hook)
-        {
-            cleanup_failed_init();
-            return false;
-        }
+        cleanup_failed_init();
+        return false;
     }
     g_initialized = true;
     return true;
 }
 
-void VoiceInput::RefreshKeyboardHook()
+void VoiceInput::RefreshInputHooks()
 {
     if (!g_initialized)
         return;
@@ -2060,11 +2037,9 @@ void VoiceInput::RefreshKeyboardHook()
     const bool release_ralt = g_suppress_ralt_until_up;
     const bool stop_recording = g_active_hold_shortcut != HoldShortcut::None || (!config.enabled && g_recording);
 
-    if (g_keyboard_hook)
-    {
-        UnhookWindowsHookEx(g_keyboard_hook);
-        g_keyboard_hook = nullptr;
-    }
+    // 先卸再装：触发方式换了、或语音输入关了，旧方式的钩子连同它攥着的按键状态一起放掉。
+    RemoveLowLevelHook(g_mouse_hook);
+    RemoveLowLevelHook(g_keyboard_hook);
     if (!config.enabled && !g_recording)
     {
         // Cancel covers a Start that is still queued or already marked as
@@ -2076,15 +2051,12 @@ void VoiceInput::RefreshKeyboardHook()
     {
         EnqueueControlCommand(ControlCommand::Stop, CurrentLockTicket());
     }
+    // 清掉所有「等对应的抬起来了再吞」的标记，中键和 Esc 不会留在被吞的状态里。
     ResetKeyboardShortcutState();
     if (release_ralt)
         ForceReleaseRAlt();
 
-    if (ShouldInstallKeyboardHook(config))
-    {
-        g_keyboard_hook =
-            SetWindowsHookExW(WH_KEYBOARD_LL, VoiceInput::Detail::KeyboardHookProc, GetModuleHandleW(nullptr), 0);
-    }
+    InstallInputHooks(config);
 }
 
 void VoiceInput::SetImeActive(bool active)
@@ -2128,11 +2100,8 @@ bool VoiceInput::IsRecording()
 void VoiceInput::Shutdown()
 {
     const bool release_ralt = g_suppress_ralt_until_up;
-    if (g_keyboard_hook)
-    {
-        UnhookWindowsHookEx(g_keyboard_hook);
-        g_keyboard_hook = nullptr;
-    }
+    RemoveLowLevelHook(g_mouse_hook);
+    RemoveLowLevelHook(g_keyboard_hook);
     if (g_recording)
         EnqueueControlCommand(ControlCommand::Stop, CurrentLockTicket());
     EnqueueControlCommand(ControlCommand::Exit);

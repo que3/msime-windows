@@ -1,4 +1,4 @@
-// 在线服务配置：语音输入（识别与润色的提供商、凭证槽位、热键）、AI 联想，和这些服务共用的网络代理。
+// 在线服务配置：语音输入（本地模型、录音触发方式、润色槽位）、AI 联想，和这些服务共用的网络代理。
 #include "config/ime_config_internal.h"
 #include <algorithm>
 #include <cctype>
@@ -7,6 +7,7 @@
 #include <string>
 #include "ai/ai_assistant_settings.h"
 #include "ai/chat_protocol.h"
+#include "voice-input/local_asr_catalog.h"
 #include "voice-input/voice_providers.h"
 
 using namespace ime_config_detail;
@@ -18,92 +19,61 @@ VoiceInputConfig GetConfiguredVoiceInput()
 
 bool SetConfiguredVoiceInputString(const std::string &key, const std::string &value)
 {
+    if (key == "hotkey_mode" && !VoiceInput::IsValidHotkeyMode(value))
+        return false;
     if (key == "language" && value != "zh-cn" && value != "en" && value != "auto")
         return false;
     if (key == "commit_mode" && value != "tsf" && value != "sendinput" && value != "ctrl_v")
         return false;
-    if (key == "polish_prompt_id" && value != "cleanup" && value != "faithful" && value != "zh2en" &&
-        value != "casual" && value != "custom_1" && value != "custom_2" && value != "custom_3")
+    if (key == "polish_prompt_id" && !VoiceInput::IsValidPolishPromptId(value))
+        return false;
+    if (key == "polish_provider" && !ChatProtocol::IsKnownProvider(value))
         return false;
 
-    // Fields are addressed by pointer-to-member rather than by a bare reference because the store has to happen under
-    // the writer lock, while WriteConfiguredValue does file I/O and a cross-process wait that must never run with that
-    // lock held.
-    const auto persist = [](const std::string &toml_key, const std::string &toml_value,
-                            std::string VoiceInputConfig::*field) {
-        if (!WriteConfiguredValue("voice_input", toml_key, EscapeTomlBasicString(toml_value)))
+    // 润色的地址、模型、Token 按服务商分槽：polish_endpoint_<id> / polish_model_<id> / polish_token_<id>。
+    // The store has to happen under the writer lock, while WriteConfiguredValue does file I/O and a cross-process
+    // wait that must never run with that lock held.
+    for (const auto provider : VoiceInput::PolishProviders())
+    {
+        const std::string id(provider);
+        std::map<std::string, std::string> VoiceInputConfig::*slot = nullptr;
+        if (key == VoiceInput::PolishEndpointKey(id))
+            slot = &VoiceInputConfig::polish_endpoints;
+        else if (key == VoiceInput::PolishModelKey(id))
+            slot = &VoiceInputConfig::polish_models;
+        else if (key == VoiceInput::PolishTokenKey(id))
+            slot = &VoiceInputConfig::polish_tokens;
+        if (!slot)
+            continue;
+        if (!WriteConfiguredValue("voice_input", key, EscapeTomlBasicString(value)))
             return false;
         std::unique_lock<std::shared_mutex> lock(g_voice_input_mutex);
-        g_voice_input.*field = toml_value;
-        return true;
-    };
-
-    if (key.rfind("asr_token_", 0) == 0)
-    {
-        const std::string provider = key.substr(std::string("asr_token_").size());
-        if (VoiceInput::AsrTokenSlotKey(provider) != key)
-            return false;
-        const std::string id = VoiceInput::NormalizeProviderId(provider);
-        if (!WriteConfiguredValue("voice_input", key, EscapeTomlBasicString(value)))
-            return false;
-        std::string asr_provider;
-        {
-            std::unique_lock<std::shared_mutex> lock(g_voice_input_mutex);
-            g_voice_input.asr_tokens[id] = value;
-            asr_provider = g_voice_input.asr_provider;
-        }
-        if (VoiceInput::NormalizeProviderId(asr_provider) == id)
-            persist("asr_token", value, &VoiceInputConfig::asr_token);
+        // 内存里的 Token 与加载时同一口径：占位写法当空。
+        (g_voice_input.*slot)[id] = slot == &VoiceInputConfig::polish_tokens ? VoiceInput::UsableToken(value) : value;
         return true;
     }
-    if (key.rfind("polish_token_", 0) == 0)
+
+    if (key == "local_asr_model_dir")
     {
-        const std::string provider = key.substr(std::string("polish_token_").size());
-        if (VoiceInput::PolishTokenSlotKey(provider) != key)
+        // 空串 = 回到默认目录；否则必须是绝对路径。只换「去哪里找」，不搬运已有模型。
+        const std::string directory = NormalizeVoiceModelDirectory(value);
+        if (directory.empty() && value.find_first_not_of(" \t\r\n") != std::string::npos)
             return false;
-        const std::string id = VoiceInput::NormalizeProviderId(provider);
-        if (!WriteConfiguredValue("voice_input", key, EscapeTomlBasicString(value)))
+        if (!WriteConfiguredValue("voice_input", key, EscapeTomlBasicString(directory)))
             return false;
-        std::string polish_provider;
-        {
-            std::unique_lock<std::shared_mutex> lock(g_voice_input_mutex);
-            g_voice_input.polish_tokens[id] = value;
-            polish_provider = g_voice_input.polish_provider;
-        }
-        if (VoiceInput::NormalizeProviderId(polish_provider) == id)
-            persist("polish_token", value, &VoiceInputConfig::polish_token);
+        local_asr::SetRootOverride(VoiceModelDirectoryPath(directory));
+        std::unique_lock<std::shared_mutex> lock(g_voice_input_mutex);
+        g_voice_input.local_asr_model_dir = directory;
         return true;
     }
 
     std::string VoiceInputConfig::*target = nullptr;
-    if (key == "asr_provider")
-        target = &VoiceInputConfig::asr_provider;
-    else if (key == "asr_app_key")
-        target = &VoiceInputConfig::asr_app_key;
-    else if (key == "doubao_auth_mode")
-        target = &VoiceInputConfig::doubao_auth_mode;
-    else if (key == "asr_token")
-        target = &VoiceInputConfig::asr_token;
-    else if (key == "asr_endpoint")
-        target = &VoiceInputConfig::asr_endpoint;
-    else if (key == "asr_resource_id")
-        target = &VoiceInputConfig::asr_resource_id;
-    else if (key == "doubao_boosting_table_id")
-        target = &VoiceInputConfig::doubao_boosting_table_id;
-    else if (key == "asr_model")
-        target = &VoiceInputConfig::asr_model;
+    if (key == "hotkey_mode")
+        target = &VoiceInputConfig::hotkey_mode;
     else if (key == "local_asr_model")
         target = &VoiceInputConfig::local_asr_model;
     else if (key == "polish_provider")
         target = &VoiceInputConfig::polish_provider;
-    else if (key == "polish_token")
-        target = &VoiceInputConfig::polish_token;
-    else if (key == "polish_endpoint")
-        target = &VoiceInputConfig::polish_endpoint;
-    else if (key == "polish_model")
-        target = &VoiceInputConfig::polish_model;
-    else if (key == "polish_thinking" && VoiceInput::IsValidThinkingLevel(value))
-        target = &VoiceInputConfig::polish_thinking;
     else if (key == "polish_prompt_id")
         target = &VoiceInputConfig::polish_prompt_id;
     else if (key == "polish_prompt")
@@ -130,42 +100,6 @@ bool SetConfiguredVoiceInputString(const std::string &key, const std::string &va
         std::unique_lock<std::shared_mutex> lock(g_voice_input_mutex);
         g_voice_input.polish_prompt.clear();
     }
-    if (key == "asr_token")
-    {
-        const std::string asr_provider = SnapshotVoiceInput().asr_provider;
-        const std::string slot = VoiceInput::AsrTokenSlotKey(asr_provider);
-        if (!slot.empty())
-        {
-            const std::string id = VoiceInput::NormalizeProviderId(asr_provider);
-            {
-                std::unique_lock<std::shared_mutex> lock(g_voice_input_mutex);
-                g_voice_input.asr_tokens[id] = value;
-            }
-            WriteConfiguredValue("voice_input", slot, EscapeTomlBasicString(value));
-        }
-    }
-    else if (key == "polish_token")
-    {
-        const std::string polish_provider = SnapshotVoiceInput().polish_provider;
-        const std::string slot = VoiceInput::PolishTokenSlotKey(polish_provider);
-        if (!slot.empty())
-        {
-            const std::string id = VoiceInput::NormalizeProviderId(polish_provider);
-            {
-                std::unique_lock<std::shared_mutex> lock(g_voice_input_mutex);
-                g_voice_input.polish_tokens[id] = value;
-            }
-            WriteConfiguredValue("voice_input", slot, EscapeTomlBasicString(value));
-        }
-    }
-    else if (key == "asr_provider")
-    {
-        persist("asr_token", VoiceInput::ResolveAsrToken(SnapshotVoiceInput()), &VoiceInputConfig::asr_token);
-    }
-    else if (key == "polish_provider")
-    {
-        persist("polish_token", VoiceInput::ResolvePolishToken(SnapshotVoiceInput()), &VoiceInputConfig::polish_token);
-    }
     return true;
 }
 
@@ -174,14 +108,6 @@ bool SetConfiguredVoiceInputBool(const std::string &key, bool value)
     bool VoiceInputConfig::*target = nullptr;
     if (key == "voice_input")
         target = &VoiceInputConfig::enabled;
-    else if (key == "hotkey_ralt")
-        target = &VoiceInputConfig::hotkey_ralt;
-    else if (key == "hotkey_ctrl_f9")
-        target = &VoiceInputConfig::hotkey_ctrl_f9;
-    else if (key == "hotkey_ctrl_win")
-        target = &VoiceInputConfig::hotkey_ctrl_win;
-    else if (key == "hotkey_rctrl_ralt")
-        target = &VoiceInputConfig::hotkey_rctrl_ralt;
     else if (key == "hotkey_hold_space_lock")
         target = &VoiceInputConfig::hotkey_hold_space_lock;
     else if (key == "start_sound")
@@ -190,12 +116,6 @@ bool SetConfiguredVoiceInputBool(const std::string &key, bool value)
         target = &VoiceInputConfig::end_sound;
     else if (key == "mute_system_audio")
         target = &VoiceInputConfig::mute_system_audio;
-    else if (key == "doubao_enable_itn")
-        target = &VoiceInputConfig::doubao_enable_itn;
-    else if (key == "doubao_enable_punc")
-        target = &VoiceInputConfig::doubao_enable_punc;
-    else if (key == "doubao_enable_ddc")
-        target = &VoiceInputConfig::doubao_enable_ddc;
     else if (key == "notification_sound")
     {
         // Accept settings pages from older installations during a rolling update.

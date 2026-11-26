@@ -281,6 +281,10 @@ void RefreshEffectiveTsfPreeditStyle();
 // 文件缺失或写错时返回 false，调用方据此回落到小鹤。
 bool LoadShuangpinSchema(const std::string &schema);
 VoiceInputConfig SnapshotVoiceInput();
+// voice_input.local_asr_model_dir 的规范化：去首尾空白，不是绝对路径的一律当作没填（返回空串）。
+std::string NormalizeVoiceModelDirectory(const std::string &value);
+// 规范化后的 local_asr_model_dir（UTF-8）转成路径；空串返回空路径（= 默认目录）。
+std::filesystem::path VoiceModelDirectoryPath(const std::string &value);
 bool IsValidCandidateSkinId(const std::string &skin);
 bool IsValidCandidateFixedBadgeStyle(const std::string &style);
 bool IsValidCandidateAiBadgeStyle(const std::string &style);
@@ -316,6 +320,19 @@ void ProtectPlaintextCredentials();
 
 // ime_config_template.cpp
 void RecoverLegacyAcpMangledConfig();
+// 旧版 [voice_input] 键到新键的折算结果。键是 MakeTomlAssignmentId("voice_input", key)，值是 TOML 字面量。
+struct LegacyVoiceMigration
+{
+    // 要写入或覆盖的赋值：hotkey_mode、polish_*_openai、polish_provider、polish_text，以及清空旧的 polish_endpoint。
+    std::map<std::string, std::string> updates;
+    // 配置里出现过的、已经退役的凭证键（云端识别的 Token、旧润色服务商的 Token 槽位）。
+    std::vector<std::string> retired_credentials;
+};
+// values 是 ParseTomlAssignments 的结果，本身不改。没有旧键可迁时 updates 为空，所以重复调用是幂等的。
+// 模板合并（旧键不在新模板里，会被丢弃）和加载前的就地迁移共用这一份规则。
+LegacyVoiceMigration LegacyVoiceInputMigration(const std::map<std::string, std::string> &values);
+// InitImeConfig 在加载前调用：对 config.toml 就地做一次上面的迁移并写回；退役凭证清成空串。
+void MigrateLegacyVoiceInputKeys();
 void SyncConfigWithInstalledTemplate();
 
 // 配置文件的 FNV-1a 64 位摘要，用来在修改时间不可靠时判断内容是否真的变了。

@@ -320,8 +320,7 @@ TEST_CASE(shipped_fresh_install_defaults_do_not_flip_upgraded_users)
                                           "[utility]\nemoji_mode = true # Shift+E\nkaomoji_mode = true\n"
                                           "quick_phrase_candidates = false\ndate_time_candidates = false\n"
                                           "date_time_menu = true\n"
-                                          "[voice_input]\nvoice_input = true\ndoubao_enable_ddc = true\n"
-                                          "asr_provider = \"doubao\"\n"
+                                          "[voice_input]\nvoice_input = true\n"
                                           "[ai_assistant]\nenabled = true\n";
 
     const auto upgraded = toml::parse(MergeConfigIntoTemplate(installed, previous_defaults, previous_defaults));
@@ -344,9 +343,6 @@ TEST_CASE(shipped_fresh_install_defaults_do_not_flip_upgraded_users)
     REQUIRE(upgraded["utility"]["emoji_mode"].value_or(false));
     REQUIRE(upgraded["utility"]["kaomoji_mode"].value_or(false));
     REQUIRE(upgraded["voice_input"]["voice_input"].value_or(false));
-    REQUIRE(upgraded["voice_input"]["doubao_enable_ddc"].value_or(false));
-    // 新装默认本地离线识别；老用户的豆包（多半填好了 Token）不能被换掉。
-    REQUIRE_EQ(upgraded["voice_input"]["asr_provider"].value_or(std::string()), std::string("doubao"));
     REQUIRE(upgraded["ai_assistant"]["enabled"].value_or(false));
 
     // 新装用户拿到的是模板本身。
@@ -354,7 +350,6 @@ TEST_CASE(shipped_fresh_install_defaults_do_not_flip_upgraded_users)
     REQUIRE_EQ(fresh["appearance"]["candidate_window_layout"].value_or(std::string()), std::string("horizontal"));
     REQUIRE(!fresh["helpcode"]["shuangpin_helpcode"].value_or(true));
     REQUIRE(!fresh["association"]["sentence_wordlattice"].value_or(true));
-    REQUIRE_EQ(fresh["voice_input"]["asr_provider"].value_or(std::string()), std::string("local"));
     REQUIRE(!fresh["general"]["candidate_translations"].value_or(true));
     REQUIRE_EQ(fresh["voice_input"]["local_asr_model"].value_or(std::string()), std::string("x-asr-zh-en-streaming"));
     REQUIRE(fresh["general"]["symbol_mixed_input"].value_or(false));
@@ -374,11 +369,12 @@ TEST_CASE(config_merge_drops_keys_and_sections_absent_from_template)
 TEST_CASE(config_merge_keeps_all_user_values_without_a_baseline)
 {
     // 从没有 config.base.toml 的旧版本升级时，无法区分「用户改的」和「旧默认值」。
-    const std::string template_text = "[voice_input]\nasr_token = \"<YOUR_OWN_ASR_TOKEN>\"\nlanguage = \"zh-cn\"\n";
-    const std::string user_text = "[voice_input]\nasr_token = \"sk-real-token\"\nlanguage = \"en\"\n";
+    const std::string template_text =
+        "[voice_input]\npolish_token_openai = \"<YOUR_POLISH_TOKEN_OPENAI>\"\nlanguage = \"zh-cn\"\n";
+    const std::string user_text = "[voice_input]\npolish_token_openai = \"sk-real-token\"\nlanguage = \"en\"\n";
 
     REQUIRE_EQ(MergeConfigIntoTemplate(template_text, user_text, std::string()),
-               "[voice_input]\nasr_token = \"sk-real-token\"\nlanguage = \"en\"\n");
+               "[voice_input]\npolish_token_openai = \"sk-real-token\"\nlanguage = \"en\"\n");
 }
 
 TEST_CASE(config_merge_handles_multiline_string_values)
@@ -425,10 +421,9 @@ TEST_CASE(config_merge_ignores_commented_out_keys)
 
 TEST_CASE(configured_voice_input_is_handed_out_as_a_snapshot)
 {
-    // LoadImeConfig rewrites the whole voice config on the IPC worker thread (asr_tokens / polish_tokens are cleared
-    // and refilled) while the voice control thread and the low-level keyboard hook read it on every keystroke. Handing
-    // out a reference lets those readers walk strings and maps that are being rewritten, so this accessor must return a
-    // snapshot by value.
+    // LoadImeConfig rewrites the whole voice config on the IPC worker thread (the polish slot maps are cleared and
+    // refilled) while the voice control thread and the low-level keyboard hook read it. Handing out a reference lets
+    // those readers walk strings and maps that are being rewritten, so this accessor must return a snapshot by value.
     REQUIRE(!std::is_reference_v<decltype(GetConfiguredVoiceInput())>);
     REQUIRE((std::is_same_v<decltype(GetConfiguredVoiceInput()), VoiceInputConfig>));
 
@@ -535,16 +530,22 @@ TEST_CASE(shipped_credentials_survive_template_upgrade)
     REQUIRE(static_cast<bool>(input));
     const std::string installed((std::istreambuf_iterator<char>(input)), {});
 
-    const std::string configured = "[voice_input]\nasr_token = \"real-asr\"\nasr_token_doubao = \"real-doubao\"\n"
+    const std::string configured = "[voice_input]\npolish_token_openai = \"real-polish-openai\"\n"
+                                   "polish_token_claude = \"real-polish-claude\"\n"
+                                   // 云端识别与旧润色服务商的凭证已经退役：不再随升级带过去。
+                                   "asr_token = \"real-asr\"\nasr_token_doubao = \"real-doubao\"\n"
                                    "polish_token_deepseek = \"real-polish\"\n"
                                    "[ai_assistant]\ntoken = \"real-ai\"\ntoken_openai = \"real-ai-openai\"\n";
 
     for (const auto &baseline : {std::string(), installed})
     {
         const auto merged = toml::parse(MergeConfigIntoTemplate(installed, configured, baseline));
-        REQUIRE_EQ(merged["voice_input"]["asr_token"].value_or(std::string()), std::string("real-asr"));
-        REQUIRE_EQ(merged["voice_input"]["asr_token_doubao"].value_or(std::string()), std::string("real-doubao"));
-        REQUIRE_EQ(merged["voice_input"]["polish_token_deepseek"].value_or(std::string()), std::string("real-polish"));
+        REQUIRE_EQ(merged["voice_input"]["polish_token_openai"].value_or(std::string()),
+                   std::string("real-polish-openai"));
+        REQUIRE_EQ(merged["voice_input"]["polish_token_claude"].value_or(std::string()),
+                   std::string("real-polish-claude"));
+        for (const char *retired : {"asr_token", "asr_token_doubao", "polish_token_deepseek"})
+            REQUIRE(!merged["voice_input"].as_table()->contains(retired));
         REQUIRE_EQ(merged["ai_assistant"]["token"].value_or(std::string()), std::string("real-ai"));
         REQUIRE_EQ(merged["ai_assistant"]["token_openai"].value_or(std::string()), std::string("real-ai-openai"));
     }

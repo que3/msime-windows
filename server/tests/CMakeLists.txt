@@ -20,14 +20,16 @@ target_include_directories(test_voice_control_dispatch PRIVATE ../src "${MSIME_E
 target_compile_features(test_voice_control_dispatch PRIVATE cxx_std_17)
 add_test(NAME voice_control_dispatch COMMAND test_voice_control_dispatch)
 
-# Drives the real voice control queue and keyboard-hook entry with a gated fake
-# microphone; this is not a portable state-machine copy.
+# Drives the real voice control queue and the keyboard / mouse hook entries with a gated fake
+# microphone; this is not a portable state-machine copy. The local recognizer and the chat
+# transport are test doubles (no model is loaded, no request leaves the process); the polish
+# request body, the provider helpers and the corrections table are the shipped code.
 add_executable(test_voice_lock_recovery
     src/test_voice_lock_recovery.cpp
     ${CMAKE_SOURCE_DIR}/src/voice-input/voice_input_service.cpp
     ${CMAKE_SOURCE_DIR}/src/voice-input/voice_providers.cpp
-    ${CMAKE_SOURCE_DIR}/src/voice-input/voice_batch_protocol.cpp
-    ${CMAKE_SOURCE_DIR}/src/voice-input/local_asr.cpp)
+    ${CMAKE_SOURCE_DIR}/src/voice-input/voice_corrections.cpp
+    ${CMAKE_SOURCE_DIR}/src/ai/chat_protocol.cpp)
 target_compile_definitions(test_voice_lock_recovery PRIVATE MSIME_VOICE_CONTROL_TEST)
 target_include_directories(test_voice_lock_recovery
     PRIVATE
@@ -54,6 +56,16 @@ target_include_directories(test_local_asr PRIVATE ../src "${MSIME_REPO_ROOT}")
 target_compile_features(test_local_asr PRIVATE cxx_std_17)
 target_compile_definitions(test_local_asr PRIVATE NOMINMAX UNICODE _UNICODE)
 add_test(NAME local_asr COMMAND test_local_asr)
+
+# 语音纠正词：解析、合并、套用与文件读写；只依赖引擎的 data_path.h，数据目录指到临时目录。
+add_executable(test_voice_corrections
+    portable/main.cpp
+    src/test_voice_corrections.cpp
+    ../src/voice-input/voice_corrections.cpp)
+target_include_directories(test_voice_corrections PRIVATE "${CMAKE_SOURCE_DIR}" ../src "${MSIME_REPO_ROOT}")
+target_compile_features(test_voice_corrections PRIVATE cxx_std_17)
+target_compile_definitions(test_voice_corrections PRIVATE NOMINMAX UNICODE _UNICODE)
+add_test(NAME voice_corrections COMMAND test_voice_corrections)
 
 # 本地语音模型安装器：网络会话换成总是失败的桩，覆盖导入识别、错误态与删除；解压用系统 tar.exe。
 add_executable(test_local_asr_download src/test_local_asr_download.cpp ../src/settings/local_asr_download.cpp)
@@ -181,9 +193,8 @@ set(TEST_SOURCE_FILES
     "${CMAKE_SOURCE_DIR}/src/log/diagnostic_log_naming.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_voice_composition_pipe.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_voice_providers.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_voice_config.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_reasoning_strip.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_voice_batch_protocol.cpp"
-    "${CMAKE_SOURCE_DIR}/src/voice-input/voice_batch_protocol.cpp"
     "${CMAKE_SOURCE_DIR}/src/voice-input/voice_providers.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_floating_toolbar_visibility_policy.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_caret_state_indicator_policy.cpp"

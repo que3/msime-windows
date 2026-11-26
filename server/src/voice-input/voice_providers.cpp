@@ -57,17 +57,234 @@ std::string Lower(std::string_view value)
     }
     return result;
 }
+
+std::string Trimmed(std::string_view value)
+{
+    const auto is_space = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; };
+    while (!value.empty() && is_space(value.front()))
+        value.remove_prefix(1);
+    while (!value.empty() && is_space(value.back()))
+        value.remove_suffix(1);
+    return std::string(value);
+}
+
+std::string Lookup(const std::map<std::string, std::string> &values, const std::string &provider)
+{
+    const auto found = values.find(provider);
+    return found == values.end() ? std::string() : Trimmed(found->second);
+}
+
+std::string SlotKey(std::string_view prefix, std::string_view provider)
+{
+    const std::string id = Lower(provider);
+    if (!ChatProtocol::IsKnownProvider(id))
+        return {};
+    return std::string(prefix) + id;
+}
 } // namespace
 
-bool IsDoubaoAsrProvider(std::string_view provider)
+bool IsPlaceholderToken(std::string_view token)
 {
-    return Lower(provider) == "doubao";
+    if (token.empty())
+        return true;
+    // The shipped config.default.toml uses several placeholder spellings ("<YOUR_...>", "FAKESECRET_...").
+    // Each of them must read as "not filled in": a placeholder that passes for a credential would be sent
+    // as a bearer to whatever endpoint the slot holds. Match the shape of a placeholder rather than one
+    // specific prefix.
+    if (token.front() == '<' && token.back() == '>')
+        return true;
+    return token.find("FAKESECRET_") == 0;
 }
 
-bool IsLocalAsrProvider(std::string_view provider)
+std::string UsableToken(std::string_view token)
 {
-    return Lower(provider) == "local";
+    return IsPlaceholderToken(token) ? std::string() : std::string(token);
 }
+
+const std::vector<std::string_view> &HotkeyModeIds()
+{
+    static const std::vector<std::string_view> kIds{
+        "ralt", "ctrl_f9", "ctrl_win", "rctrl_ralt", "mouse_middle_toggle", "mouse_middle_hold"};
+    return kIds;
+}
+
+bool IsValidHotkeyMode(std::string_view id)
+{
+    for (const auto known : HotkeyModeIds())
+    {
+        if (id == known)
+            return true;
+    }
+    return false;
+}
+
+HotkeyMode ParseHotkeyMode(std::string_view id)
+{
+    if (id == "ctrl_f9")
+        return HotkeyMode::CtrlF9;
+    if (id == "ctrl_win")
+        return HotkeyMode::CtrlWin;
+    if (id == "rctrl_ralt")
+        return HotkeyMode::RCtrlRAlt;
+    if (id == "mouse_middle_toggle")
+        return HotkeyMode::MouseMiddleToggle;
+    if (id == "mouse_middle_hold")
+        return HotkeyMode::MouseMiddleHold;
+    return HotkeyMode::RAlt;
+}
+
+std::string_view HotkeyModeId(HotkeyMode mode)
+{
+    switch (mode)
+    {
+    case HotkeyMode::CtrlF9:
+        return "ctrl_f9";
+    case HotkeyMode::CtrlWin:
+        return "ctrl_win";
+    case HotkeyMode::RCtrlRAlt:
+        return "rctrl_ralt";
+    case HotkeyMode::MouseMiddleToggle:
+        return "mouse_middle_toggle";
+    case HotkeyMode::MouseMiddleHold:
+        return "mouse_middle_hold";
+    case HotkeyMode::RAlt:
+        break;
+    }
+    return "ralt";
+}
+
+bool IsHoldHotkeyMode(HotkeyMode mode)
+{
+    return mode == HotkeyMode::RAlt || mode == HotkeyMode::CtrlWin || mode == HotkeyMode::RCtrlRAlt ||
+           mode == HotkeyMode::MouseMiddleHold;
+}
+
+bool IsMouseHotkeyMode(HotkeyMode mode)
+{
+    return mode == HotkeyMode::MouseMiddleToggle || mode == HotkeyMode::MouseMiddleHold;
+}
+
+const std::vector<std::string_view> &PolishProviders()
+{
+    static const std::vector<std::string_view> kProviders{ChatProtocol::kProviderOpenAi, ChatProtocol::kProviderClaude};
+    return kProviders;
+}
+
+std::string NormalizePolishProvider(std::string_view provider)
+{
+    return ChatProtocol::NormalizeProvider(Lower(Trimmed(provider)));
+}
+
+std::string PolishEndpointKey(std::string_view provider)
+{
+    return SlotKey("polish_endpoint_", provider);
+}
+
+std::string PolishModelKey(std::string_view provider)
+{
+    return SlotKey("polish_model_", provider);
+}
+
+std::string PolishTokenKey(std::string_view provider)
+{
+    return SlotKey("polish_token_", provider);
+}
+
+PolishSlot ResolvePolishSlot(const VoiceInputConfig &config)
+{
+    PolishSlot slot;
+    slot.provider = NormalizePolishProvider(config.polish_provider);
+    slot.kind = ChatProtocol::KindOfProvider(slot.provider);
+    slot.endpoint = ChatProtocol::NormalizeEndpoint(slot.kind, Lookup(config.polish_endpoints, slot.provider));
+    slot.model = Lookup(config.polish_models, slot.provider);
+    slot.token = UsableToken(Lookup(config.polish_tokens, slot.provider));
+    return slot;
+}
+
+bool IsPolishSlotUsable(const PolishSlot &slot)
+{
+    return !slot.endpoint.empty() && !slot.model.empty();
+}
+
+const std::vector<PolishPromptPreset> &BuiltinPolishPromptPresets()
+{
+    static const std::vector<PolishPromptPreset> presets = {
+        {"cleanup", "精炼整理", kCleanupPrompt},
+        {"faithful", "忠实校对", kFaithfulPrompt},
+        {"zh2en", "中翻英", kZh2enPrompt},
+        {"casual", "口语整理", kCasualPrompt},
+    };
+    return presets;
+}
+
+bool IsValidPolishPromptId(std::string_view id)
+{
+    if (id == "custom_1" || id == "custom_2" || id == "custom_3")
+        return true;
+    for (const PolishPromptPreset &preset : BuiltinPolishPromptPresets())
+    {
+        if (preset.id == id)
+            return true;
+    }
+    return false;
+}
+
+std::string ResolvePolishSystemPrompt(const VoiceInputConfig &config)
+{
+    const std::string id = config.polish_prompt_id.empty() ? std::string("cleanup") : config.polish_prompt_id;
+    if (id == "custom_1" || id == "custom")
+    {
+        const std::string &prompt =
+            config.polish_prompt_custom_1.empty() ? config.polish_prompt : config.polish_prompt_custom_1;
+        return prompt.empty() ? std::string(kCleanupPrompt) : prompt;
+    }
+    if (id == "custom_2")
+        return config.polish_prompt_custom_2.empty() ? std::string(kCleanupPrompt) : config.polish_prompt_custom_2;
+    if (id == "custom_3")
+        return config.polish_prompt_custom_3.empty() ? std::string(kCleanupPrompt) : config.polish_prompt_custom_3;
+    if (!config.polish_prompt.empty())
+        return config.polish_prompt;
+    for (const PolishPromptPreset &preset : BuiltinPolishPromptPresets())
+    {
+        if (preset.id == id)
+            return std::string(preset.prompt);
+    }
+    return std::string(kCleanupPrompt);
+}
+
+std::string WrapAsrUserMessage(const std::string &asr_text)
+{
+    return "<asr_text>\n" + asr_text + "\n</asr_text>";
+}
+
+int PolishMaxTokens(std::string_view asr_text)
+{
+    // 按字符（码点）数估：一个汉字大约一到两个 token，英文一个 token 好几个字母，两倍字符数对两者都够。
+    std::size_t characters = 0;
+    for (const char ch : asr_text)
+    {
+        if ((static_cast<unsigned char>(ch) & 0xC0) != 0x80)
+            ++characters;
+    }
+    constexpr std::size_t kReasoningAllowance = 512;
+    constexpr std::size_t kCeiling = 8192;
+    const std::size_t budget = kReasoningAllowance + characters * 2;
+    return static_cast<int>(budget < kCeiling ? budget : kCeiling);
+}
+
+std::string BuildPolishRequestBody(const PolishSlot &slot, const VoiceInputConfig &config, const std::string &asr_text)
+{
+    ChatProtocol::Request request;
+    request.model = slot.model;
+    request.system = ResolvePolishSystemPrompt(config);
+    request.user = WrapAsrUserMessage(asr_text);
+    request.max_tokens = PolishMaxTokens(asr_text);
+    return ChatProtocol::BuildBody(slot.kind, request);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 待 AI 改造合并后删除（见头文件同名分隔线）。以下函数体与改造前逐字相同。
+// ---------------------------------------------------------------------------------------------
 
 std::string NormalizeProviderId(std::string_view provider)
 {
@@ -146,231 +363,8 @@ bool UsesDeepSeekThinking(std::string_view provider, std::string_view endpoint, 
            level != "disabled";
 }
 
-std::string NormalizeDoubaoAuthMode(std::string_view mode, std::string_view app_key)
-{
-    const std::string id = Lower(mode);
-    if (id == kDoubaoAuthLegacy || id == kDoubaoAuthApiKey)
-        return id;
-    // No usable setting: configs predating doubao_auth_mode only signalled the legacy console by
-    // carrying a real App ID. The shipped placeholder must not count, or a fresh install would send
-    // legacy headers with "<YOUR_OWN_DOUBAO_APP_ID>" and fail authentication against a new-console key.
-    return IsPlaceholderToken(app_key) ? std::string(kDoubaoAuthApiKey) : std::string(kDoubaoAuthLegacy);
-}
-
-bool UsesDoubaoLegacyAuth(const VoiceInputConfig &config)
-{
-    return NormalizeDoubaoAuthMode(config.doubao_auth_mode, config.asr_app_key) == kDoubaoAuthLegacy;
-}
-
-bool IsPlaceholderToken(std::string_view token)
-{
-    if (token.empty())
-        return true;
-    // The shipped config.default.toml uses three placeholder spellings, and only "<YOUR_OWN_..." used to
-    // be recognised here. The other two therefore read as real credentials: with ai_assistant.enabled and
-    // voice_input.voice_input both defaulting to true, a fresh install would send the composition to
-    // api.deepseek.com and audio to the ASR endpoint carrying a literal "<YOUR_AI_TOKEN_DEEPSEEK>" or
-    // "FAKESECRET_..." bearer. The request fails authentication, but the content has already left the
-    // machine. Match the shape of a placeholder rather than one specific prefix.
-    if (token.front() == '<' && token.back() == '>')
-        return true;
-    return token.find("FAKESECRET_") == 0;
-}
-
-std::string UsableToken(std::string_view token)
-{
-    return IsPlaceholderToken(token) ? std::string() : std::string(token);
-}
-
-std::string LookupToken(const std::map<std::string, std::string> &tokens, std::string_view provider)
-{
-    const auto found = tokens.find(Lower(provider));
-    if (found == tokens.end())
-        return {};
-    return UsableToken(found->second);
-}
-
-const std::vector<std::string_view> &AsrProviders()
-{
-    static const std::vector<std::string_view> kProviders{"doubao", "openai",  "siliconflow", "groq",
-                                                          "zhipu",  "minimax", "custom"};
-    return kProviders;
-}
-
-const std::vector<std::string_view> &PolishProviders()
-{
-    static const std::vector<std::string_view> kProviders{"siliconflow", "openai",     "deepseek", "groq",
-                                                          "minimax",     "moonshot",   "zhipu",    "dashscope",
-                                                          "volcengine",  "openrouter", "custom"};
-    return kProviders;
-}
-
-std::string AsrTokenSlotKey(std::string_view provider)
-{
-    const std::string id = Lower(provider);
-    for (const auto known : AsrProviders())
-    {
-        if (id == known)
-            return "asr_token_" + id;
-    }
-    return {};
-}
-
-std::string PolishTokenSlotKey(std::string_view provider)
-{
-    const std::string id = Lower(provider);
-    for (const auto known : PolishProviders())
-    {
-        if (id == known)
-            return "polish_token_" + id;
-    }
-    return {};
-}
-
-std::string ResolveAsrToken(const VoiceInputConfig &config)
-{
-    return LookupToken(config.asr_tokens, config.asr_provider);
-}
-
-std::string ResolvePolishToken(const VoiceInputConfig &config)
-{
-    return LookupToken(config.polish_tokens, config.polish_provider);
-}
-
-std::string DefaultAsrEndpoint(std::string_view provider)
-{
-    const std::string id = Lower(provider);
-    if (id == "custom")
-        return {};
-    if (id == "openai")
-        return "https://api.openai.com/v1/audio/transcriptions";
-    if (id == "groq")
-        return "https://api.groq.com/openai/v1/audio/transcriptions";
-    if (id == "zhipu")
-        return "https://open.bigmodel.cn/api/paas/v4/audio/transcriptions";
-    if (id == "minimax")
-        return "https://api.minimax.cn/v1/speech_to_text";
-    if (id == "doubao")
-        return "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
-    return "https://api.siliconflow.cn/v1/audio/transcriptions";
-}
-
-std::string DefaultAsrModel(std::string_view provider)
-{
-    const std::string id = Lower(provider);
-    if (id == "custom")
-        return {};
-    if (id == "openai")
-        return "whisper-1";
-    if (id == "groq")
-        return "whisper-large-v3-turbo";
-    if (id == "zhipu")
-        return "glm-asr";
-    if (id == "minimax")
-        return "asr-1.0";
-    if (id == "doubao")
-        return {};
-    return "FunAudioLLM/SenseVoiceSmall";
-}
-
-std::string DefaultPolishEndpoint(std::string_view provider)
-{
-    const std::string id = Lower(provider);
-    if (id == "custom")
-        return {};
-    if (id == "openai")
-        return "https://api.openai.com/v1/chat/completions";
-    if (id == "deepseek")
-        return "https://api.deepseek.com/chat/completions";
-    if (id == "groq")
-        return "https://api.groq.com/openai/v1/chat/completions";
-    if (id == "minimax")
-        return "https://api.minimax.cn/v1/chat/completions";
-    if (id == "moonshot")
-        return "https://api.moonshot.cn/v1/chat/completions";
-    if (id == "zhipu")
-        return "https://open.bigmodel.cn/api/paas/v4/chat/completions";
-    if (id == "dashscope")
-        return "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
-    if (id == "volcengine")
-        return "https://ark.cn-beijing.volces.com/api/v3/chat/completions";
-    if (id == "openrouter")
-        return "https://openrouter.ai/api/v1/chat/completions";
-    return "https://api.siliconflow.cn/v1/chat/completions";
-}
-
-std::string DefaultPolishModel(std::string_view provider)
-{
-    const std::string id = Lower(provider);
-    if (id == "custom")
-        return {};
-    if (id == "openai")
-        return "gpt-4o-mini";
-    if (id == "deepseek")
-        return "deepseek-v4-flash";
-    if (id == "groq")
-        return "llama-3.3-70b-versatile";
-    if (id == "minimax")
-        return "MiniMax-M3.1-Flash-Preview";
-    if (id == "moonshot")
-        return "kimi-k2-0905-preview";
-    if (id == "zhipu")
-        return "glm-4-flash";
-    if (id == "dashscope")
-        return "qwen-plus";
-    if (id == "volcengine")
-        return "doubao-seed-1.6-flash";
-    if (id == "openrouter")
-        return "openrouter/auto";
-    return "Qwen/Qwen3-8B";
-}
-
-std::string ResolveAsrModel(const VoiceInputConfig &config)
-{
-    return config.asr_model.empty() ? DefaultAsrModel(config.asr_provider) : config.asr_model;
-}
-
 std::string ResolvePolishModel(const VoiceInputConfig &config)
 {
-    return config.polish_model.empty() ? DefaultPolishModel(config.polish_provider) : config.polish_model;
-}
-
-const std::vector<PolishPromptPreset> &BuiltinPolishPromptPresets()
-{
-    static const std::vector<PolishPromptPreset> presets = {
-        {"cleanup", "精炼整理", kCleanupPrompt},
-        {"faithful", "忠实校对", kFaithfulPrompt},
-        {"zh2en", "中翻英", kZh2enPrompt},
-        {"casual", "口语整理", kCasualPrompt},
-    };
-    return presets;
-}
-
-std::string ResolvePolishSystemPrompt(const VoiceInputConfig &config)
-{
-    const std::string id = config.polish_prompt_id.empty() ? std::string("cleanup") : config.polish_prompt_id;
-    if (id == "custom_1" || id == "custom")
-    {
-        const std::string &prompt =
-            config.polish_prompt_custom_1.empty() ? config.polish_prompt : config.polish_prompt_custom_1;
-        return prompt.empty() ? std::string(kCleanupPrompt) : prompt;
-    }
-    if (id == "custom_2")
-        return config.polish_prompt_custom_2.empty() ? std::string(kCleanupPrompt) : config.polish_prompt_custom_2;
-    if (id == "custom_3")
-        return config.polish_prompt_custom_3.empty() ? std::string(kCleanupPrompt) : config.polish_prompt_custom_3;
-    if (!config.polish_prompt.empty())
-        return config.polish_prompt;
-    for (const PolishPromptPreset &preset : BuiltinPolishPromptPresets())
-    {
-        if (preset.id == id)
-            return std::string(preset.prompt);
-    }
-    return std::string(kCleanupPrompt);
-}
-
-std::string WrapAsrUserMessage(const std::string &asr_text)
-{
-    return "<asr_text>\n" + asr_text + "\n</asr_text>";
+    return config.polish_model;
 }
 } // namespace VoiceInput

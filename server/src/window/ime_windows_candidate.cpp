@@ -868,13 +868,11 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
                         FormatEndHelpcodeTriggersWorkerPayload());
                 }
                 const VoiceInputConfig &voice_input = GetConfiguredVoiceInput();
+                // 装哪些低级钩子只取决于总开关和触发方式；其余语音配置每次录音时现读。
                 if (previous_voice_input.enabled != voice_input.enabled ||
-                    previous_voice_input.hotkey_ralt != voice_input.hotkey_ralt ||
-                    previous_voice_input.hotkey_ctrl_f9 != voice_input.hotkey_ctrl_f9 ||
-                    previous_voice_input.hotkey_ctrl_win != voice_input.hotkey_ctrl_win ||
-                    previous_voice_input.hotkey_rctrl_ralt != voice_input.hotkey_rctrl_ralt)
+                    previous_voice_input.hotkey_mode != voice_input.hotkey_mode)
                 {
-                    VoiceInput::RefreshKeyboardHook();
+                    VoiceInput::RefreshInputHooks();
                 }
             }
             FanyNamedPipe::EnqueueEnsureInputSessionMatchesConfigTask();
