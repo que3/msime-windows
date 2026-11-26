@@ -490,7 +490,7 @@ add_executable(${DICTIONARY_BUILD_EXECUTABLE_NAME}
     "./src/resource/resource.h"
     "./src/resource/resource.rc"
 )
-target_link_libraries(${DICTIONARY_BUILD_EXECUTABLE_NAME} PRIVATE unofficial::sqlite3::sqlite3 bcrypt)
+target_link_libraries(${DICTIONARY_BUILD_EXECUTABLE_NAME} PRIVATE unofficial::sqlite3::sqlite3)
 target_compile_definitions(${DICTIONARY_BUILD_EXECUTABLE_NAME} PRIVATE NOMINMAX=1 WIN32_LEAN_AND_MEAN=1)
 if(MSVC)
     target_compile_options(${DICTIONARY_BUILD_EXECUTABLE_NAME} PRIVATE /W4 /permissive-)
