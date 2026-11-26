@@ -89,44 +89,4 @@ int PolishMaxTokens(std::string_view asr_text);
 // 一次润色请求的请求体（UTF-8 JSON，stream=false）：system 是当前提示词，user 是 WrapAsrUserMessage
 // 包过的识别文本。线上形状按 slot.kind 由 ChatProtocol::BuildBody 决定。
 std::string BuildPolishRequestBody(const PolishSlot &slot, const VoiceInputConfig &config, const std::string &asr_text);
-
-// ---------------------------------------------------------------------------------------------
-// 待 AI 改造合并后删除。
-// 下面这些不是语音功能的一部分：server/src/ai/、server/src/cloud/ 和 settings/api_credential_test*
-// 目前还引用它们（厂商探测、DeepSeek 思考强度、旧润色探测）。那几处正由别的改动去掉这层依赖，
-// 这里原样留着只为让工作树能编过；语音这边没有任何调用点。
-// ---------------------------------------------------------------------------------------------
-
-std::string NormalizeProviderId(std::string_view provider);
-// DeepSeek thinking levels: disabled | low | high | max (the latter three are sent as reasoning_effort).
-bool IsValidThinkingLevel(std::string_view level);
-// True only for DeepSeek with a level other than disabled; every other case keeps thinking off.
-bool UsesDeepSeekThinking(std::string_view provider, std::string_view level);
-
-// Which service actually answers at an endpoint. Vendor-specific request fields (DeepSeek's
-// thinking.type, SiliconFlow's enable_thinking) have to key off this rather than off the provider
-// label chosen in the settings UI: a slot can hold any OpenAI-compatible endpoint, and sending
-// thinking.type to a service that does not accept it makes it reject the whole request - MiniMax
-// answers "model requires adaptive thinking" and the suggestion never comes back.
-enum class ChatVendor
-{
-    Other,
-    DeepSeek,
-    SiliconFlow,
-    Groq,
-    OpenAI
-};
-
-ChatVendor VendorFromChatEndpoint(std::string_view endpoint);
-
-// The vendor that owns the endpoint, or ChatVendor::Other when the label says something the
-// endpoint does not. Used to keep DeepSeek/SiliconFlow fields off foreign endpoints.
-ChatVendor VendorForRequest(std::string_view provider, std::string_view endpoint);
-
-// Same question as UsesDeepSeekThinking, but resolved from the endpoint that will really be
-// called, so a mislabelled slot cannot turn thinking on (or off) for the wrong service.
-bool UsesDeepSeekThinking(std::string_view provider, std::string_view endpoint, std::string_view level);
-
-// 旧润色探测（api_credential_test.cpp）用：原样返回 VoiceInputConfig::polish_model 这个临时字段。
-std::string ResolvePolishModel(const VoiceInputConfig &config);
 } // namespace VoiceInput

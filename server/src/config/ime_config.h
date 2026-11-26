@@ -50,14 +50,6 @@ struct VoiceInputConfig
     bool stream_inline_preedit = false;
     // tsf | sendinput | ctrl_v
     std::string commit_mode = "tsf";
-
-    // ---- 待 AI 改造合并后删除 ----
-    // 下面三个字段不属于语音配置：不读、不写 config.toml，Server 和设置页都不使用。
-    // settings/api_credential_test* 里旧的润色探测还在往一个临时的 VoiceInputConfig 上写它们，
-    // 那两个文件正由 AI 辅助的改造重写；这里留着只为让工作树能编过。
-    std::string polish_endpoint;
-    std::string polish_model;
-    std::string polish_thinking = "disabled";
 };
 
 struct AiAssistantConfig
