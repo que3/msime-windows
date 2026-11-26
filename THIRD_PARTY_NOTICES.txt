@@ -19,6 +19,17 @@ is compiled into MetasequoiaImeTsf.dll. The Server is built against the dynamic
 triplet and the installer copies its whole build output, so the Server's
 dependencies are installed beside it as DLLs rather than linked into it.
 
+Note for the que3/msime-windows fork: the installer of this fork does not build
+MetasequoiaImeTsf.dll. It redistributes, unmodified, the 32-bit and 64-bit DLLs
+from the official upstream installer MetasequoiaIME_Setup_v0.14.1.exe
+(https://github.com/metasequoiaime/MSIME-Windows, tag v0.14.1), which were built
+and code signed by the upstream project; their SHA-256 digests are pinned in
+scripts/official-tsf.lock.json. They are covered by the same GPLv3 and by the
+notices in this file. Their corresponding source is the upstream repository at
+tag v0.14.1, which is part of this repository's history; the windows/ directory
+of this repository is identical to that tag's. The Server, the Settings program
+and the other executables are built from this repository.
+
   input engine            GPL-3.0       engine/ in this repository
   msimeui                 GPL-3.0       ui/ in this repository
   googlepinyinime-rev     Apache-2.0    https://github.com/metasequoiaime/Google-PinyinIME-Rev
@@ -1101,11 +1112,12 @@ That's all there is to it!
 Downloaded on request
 ------------------------------------------------------------------------------
 
-On-device speech recognition (voice input, provider "local") uses components
-that the installer does not carry. The settings window downloads them only when
-the user asks, verifies each against a pinned SHA-256, and installs them under
-the application data directory in models\voice-asr\, writing a NOTICE.md with
-the source and license beside each one:
+Speech recognition for voice input runs on the local machine only, and uses
+components that the installer does not carry. The settings window downloads them
+only when the user asks, verifies each against a pinned SHA-256, and installs
+them under the application data directory in models\voice-asr\ (or the model
+folder the user chose), writing a NOTICE.md with the source and license beside
+each one:
 
   sherpa-onnx 1.13.8 runtime  Apache-2.0  https://github.com/k2-fsa/sherpa-onnx
   ONNX Runtime (in it)        MIT         https://github.com/microsoft/onnxruntime
@@ -1114,8 +1126,21 @@ the source and license beside each one:
   SenseVoice-Small            FunASR Model License 1.1
                                           https://github.com/FunAudioLLM/SenseVoice
   Fun-ASR-Nano-2512           Apache-2.0  https://github.com/FunAudioLLM/Fun-ASR
+  Paraformer zh small         Apache-2.0; the FunASR model license requires that
+                              the model name and attribution be kept
+                                          https://github.com/modelscope/FunASR
 
 The models are the ONNX conversions published by the k2-fsa/sherpa-onnx project.
+
+The Paraformer model is speech_paraformer_asr_nat-zh-cn-16k-common-vocab8358 by
+Alibaba DAMO Academy / FunASR, in the ONNX export published at
+https://www.modelscope.cn/models/crazyant/speech_paraformer_asr_nat-zh-cn-16k-common-vocab8358-onnx
+and packaged by the k2-fsa/sherpa-onnx project as
+sherpa-onnx-paraformer-zh-small-2024-03-09. SenseVoice-Small is by Alibaba
+Tongyi Lab (FunAudioLLM) and is used under the FunASR Model License v1.1
+(https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE), which likewise
+requires that the model name and attribution be kept. The exact download
+addresses, sizes and digests are in server/src/voice-input/local_asr_catalog.h.
 
 ------------------------------------------------------------------------------
 Bundled data files
@@ -1126,16 +1151,20 @@ The installer writes dictionary and helpcode data from these sources:
   dictionaries              downloaded at build time from the dict-* release
                             pinned in product-lock.json
   helpcodes                 engine/helpcode/ in this repository
-  language model            converted at build time from the libime ARPA corpus
-                            pinned in language-model/lock.json
+  language model            sc.lm, converted from the libime ARPA corpus pinned
+                            in language-model/lock.json; not carried by the
+                            installer, downloaded on request (see below)
   pinyin decoder dictionary engine/googlepinyinime-rev/data/ in this repository,
                             under that component's own terms (see above)
   (originally the archived MSIME-Dict and MSIME-HelpCode; the upstream
    attribution below is retained)
 
-Installed as msime.db, others.db, english.db, sc.lm,
+Installed as msime.db, others.db, english.db,
 dict_pinyin.dat, pinyin.txt, helpcodes/*.txt and radical/decomposition.txt
-under the application data directory.
+under the application data directory. sc.lm is not written by the installer:
+the settings window downloads it only when the user asks, verifies it against a
+pinned SHA-256, and stores it under models\language-model\ in the application
+data directory.
 
 The sources do not declare a license of their own, because most of their content
 is not their own work. They aggregate word lists and code tables from upstream
@@ -1161,7 +1190,7 @@ The symbol tables in others.db (symbol_catalog and symbol_code, used by the emoj
 
 The Chinese tables that msime.db is built from (cn/BaseDictAllV1Part1.txt and cn/BaseDictAllV1Part2.txt) merge rime-ice with CustomPinyinDictionary. rime-ice is licensed under the GNU General Public License version 3, which is the same license this project is distributed under, so its terms are satisfied by the distribution as a whole; this notice serves as its attribution, and its source remains available at the URL above.
 
-sc.lm is the Simplified Chinese trigram language model distributed with libime, converted from its ARPA form by kenlm's build_binary. It is copyright 2022~2026 CSSlayer and licensed under the GNU Lesser General Public License version 2.1 or later; that text is the one reproduced in section 13 below. Its notice is installed beside the model as libime-lm-NOTICE.md.
+sc.lm is the Simplified Chinese trigram language model distributed with libime, converted from its ARPA form by kenlm's build_binary. It is copyright 2022~2026 CSSlayer and licensed under the GNU Lesser General Public License version 2.1 or later; that text is the one reproduced in section 13 below. A NOTICE.md naming its source and license is written beside the model when it is downloaded.
 
   libime                  LGPL-2.1+  https://github.com/fcitx/libime
 
