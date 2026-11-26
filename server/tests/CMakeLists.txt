@@ -204,6 +204,7 @@ set(TEST_SOURCE_FILES
     "${CMAKE_SOURCE_DIR}/src/log/diagnostic_log_naming.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_voice_composition_pipe.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_voice_providers.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_voice_config.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_ai_vendor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_ai_provider_store.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_reasoning_strip.cpp"

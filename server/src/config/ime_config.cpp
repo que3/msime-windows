@@ -929,8 +929,7 @@ bool LoadImeConfig()
         for (const auto provider : VoiceInput::PolishProviders())
         {
             const std::string id(provider);
-            voice.polish_endpoints[id] =
-                tbl["voice_input"][VoiceInput::PolishEndpointKey(id)].value_or(std::string());
+            voice.polish_endpoints[id] = tbl["voice_input"][VoiceInput::PolishEndpointKey(id)].value_or(std::string());
             voice.polish_models[id] = tbl["voice_input"][VoiceInput::PolishModelKey(id)].value_or(std::string());
             voice.polish_tokens[id] =
                 VoiceInput::UsableToken(tbl["voice_input"][VoiceInput::PolishTokenKey(id)].value_or(std::string()));
