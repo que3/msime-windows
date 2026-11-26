@@ -145,6 +145,12 @@ class Matcher
             rule.to = entry.to;
             rule.word_start = IsAsciiAlnum(entry.from.front());
             rule.word_end = IsAsciiAlnum(entry.from.back());
+            // to 里本身就含着 from（「杉 → 水杉」「北京 → 北京市」）：记下 from 在 to 里出现的位置，
+            // 匹配时用来认出「这里已经是改好的样子」。绝大多数条目这张表是空的。
+            const std::string folded_to = Fold(entry.to);
+            for (std::size_t offset = folded_to.find(rule.from); offset != std::string::npos;
+                 offset = folded_to.find(rule.from, offset + 1))
+                rule.self_offsets.push_back(offset);
             const std::string key = rule.from.substr(0, CharacterWidth(rule.from, 0));
             buckets_[key].push_back(std::move(rule));
         }
@@ -206,6 +212,7 @@ class Matcher
         std::string to;
         bool word_start = false;
         bool word_end = false;
+        std::vector<std::size_t> self_offsets; // from 在 to 里出现的位置（不分 ASCII 大小写）；不含时为空
     };
 
     static bool Matches(std::string_view text, std::size_t at, const Rule &rule)
@@ -223,6 +230,14 @@ class Matcher
             return false;
         if (rule.word_end && at + length < text.size() && IsAsciiAlnum(text[at + length]))
             return false;
+        // 这一处连同前后的文字已经正好是 to：原文本来就对，或者是上一遍套用留下的结果（润色之后会再套
+        // 一遍）。再换一次只会把「水杉」变成「水水杉」。
+        for (const std::size_t offset : rule.self_offsets)
+        {
+            // 要求与 to 逐字节相同：只改大小写的条目（「github → GitHub」）遇到 GITHUB 仍然要改。
+            if (offset <= at && text.compare(at - offset, rule.to.size(), rule.to) == 0)
+                return false;
+        }
         return true;
     }
 
@@ -251,9 +266,9 @@ FileStamp StampOf(const std::filesystem::path &path)
         return stamp;
 #ifdef _WIN32
     // 只读属性，不要求读写权限，也不妨碍别的进程替换这个文件。
-    const HANDLE file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
-                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+    const HANDLE file =
+        CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE)
         return stamp;
     BY_HANDLE_FILE_INFORMATION info{};
@@ -284,14 +299,13 @@ bool ReadWholeFile(const std::filesystem::path &path, std::string &text)
 {
     text.clear();
 #ifdef _WIN32
-    const HANDLE file =
-        CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (file == INVALID_HANDLE_VALUE)
         return false;
     LARGE_INTEGER size{};
-    bool ok = GetFileSizeEx(file, &size) && size.QuadPart > 0 &&
-              static_cast<std::uintmax_t>(size.QuadPart) <= kMaxFileBytes;
+    bool ok =
+        GetFileSizeEx(file, &size) && size.QuadPart > 0 && static_cast<std::uintmax_t>(size.QuadPart) <= kMaxFileBytes;
     if (ok)
     {
         text.resize(static_cast<std::size_t>(size.QuadPart));

@@ -62,6 +62,8 @@ bool Save(const std::vector<Entry> &entries);
 // 后面的匹配。ASCII 字母不分大小写，其余按字节精确比较。
 // from 以 ASCII 字母或数字开头（结尾）时，匹配处的前（后）一个字符不能也是 ASCII 字母或数字：
 // 「ai → AI」不会把 main 改成 mAIn。中文等非 ASCII 文字没有这个限制。
+// to 里本身含着 from 的条目（「杉 → 水杉」）不会改已经是 to 的地方：原文里的「水杉」保持原样，
+// 所以同一张表套两遍和套一遍结果相同——润色之后的文本会再套一遍，靠的就是这一点。
 std::string Apply(std::string_view text, const std::vector<Entry> &entries);
 
 // 用磁盘上当前的表套用。表带缓存，文件的大小或修改时间变了才重读；线程安全，可以在识别回调线程上

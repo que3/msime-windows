@@ -185,7 +185,7 @@ TEST_CASE(voice_corrections_merge_append_prefers_incoming)
 TEST_CASE(voice_corrections_merge_replace_keeps_only_incoming)
 {
     const std::vector<Entry> existing = {{"建全", "健全"}, {"水衫", "水杉"}};
-    const std::vector<Entry> incoming = {{"a", "1"},     {"b", "2"},   {"A", "3"},
+    const std::vector<Entry> incoming = {{"a", "1"},   {"b", "2"},   {"A", "3"},
                                          {"", "无效"}, {"同", "同"}, {" c ", " 4 "}};
     const auto merged = VoiceCorrections::Merge(existing, incoming, Mode::Replace);
     REQUIRE_EQ(merged.size(), std::size_t{3});
@@ -231,6 +231,25 @@ TEST_CASE(voice_corrections_apply_does_not_rescan_replacements)
     // 替换结果与后面的原文拼起来恰好是另一条的 from，同样不触发。
     const std::vector<Entry> seam = {{"甲", "丙"}, {"丙丁", "X"}};
     REQUIRE_EQ(VoiceCorrections::Apply("甲丁", seam), std::string("丙丁"));
+}
+
+// to 里含着 from 的条目：已经是改好的样子的地方不再改，所以整张表套两遍和套一遍一样。
+// Server 对润色之后的文本会再套一遍，不能把第一遍的结果又展开一次。
+TEST_CASE(voice_corrections_apply_is_idempotent_for_self_containing_entries)
+{
+    const std::vector<Entry> entries = {{"杉", "水杉"}, {"北京", "北京市"}, {"gpt", "ChatGPT"}, {"建全", "健全"}};
+    const std::string raw = "杉树在北京，gpt 说制度建全";
+    const std::string once = VoiceCorrections::Apply(raw, entries);
+    REQUIRE_EQ(once, std::string("水杉树在北京市，ChatGPT 说制度健全"));
+    REQUIRE_EQ(VoiceCorrections::Apply(once, entries), once);
+    // 原文本来就对的地方也不动。
+    REQUIRE_EQ(VoiceCorrections::Apply("水杉与北京市", entries), std::string("水杉与北京市"));
+    // 只改大小写的条目：写法已经对的不动，其余大小写的照常改（判断「已经改好」要逐字节相同）。
+    REQUIRE_EQ(VoiceCorrections::Apply("GitHub github GITHUB", {{"github", "GitHub"}}),
+               std::string("GitHub GitHub GitHub"));
+    // 只是碰巧挨着同样的字、并不构成 to 的地方照常改。
+    REQUIRE_EQ(VoiceCorrections::Apply("水边的杉", entries), std::string("水边的水杉"));
+    REQUIRE_EQ(VoiceCorrections::Apply("北京人", entries), std::string("北京市人"));
 }
 
 TEST_CASE(voice_corrections_apply_ignores_ascii_case_only)

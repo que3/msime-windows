@@ -222,7 +222,7 @@ inline const std::vector<ModelEntry> &Catalog()
         {
             "paraformer-zh-small",
             "轻量（Paraformer）",
-            "逐句识别：说完一句出一句，正在说的这句先显示草稿；体积最小、下载最快，以中文为主，不带标点",
+            "逐句识别：说完一句出一句，正在说的这句先显示草稿；体积最小、下载最快，支持中文和夹杂的英文，不带标点",
             "体积最小、下载最快，适合老电脑；不带标点",
             ModelKind::OfflineParaformer,
             "paraformer",
@@ -232,12 +232,13 @@ inline const std::vector<ModelEntry> &Catalog()
             "sherpa-onnx-paraformer-zh-small-2024-03-09",
             {{"model", "model.int8.onnx"}, {"tokens", "tokens.txt"}},
             "约 78 MB",
-            "约 0.3 GB",
+            "约 0.2 GB",
             "Apache-2.0（FunASR 模型许可要求保留模型名与出处）",
             "Paraformer (speech_paraformer_asr_nat-zh-cn-16k-common-vocab8358) by Alibaba DAMO Academy / FunASR "
             "(阿里巴巴达摩院), Apache License 2.0; the FunASR model license requires that the model name and this "
-            "attribution be kept. ONNX export and packaging by the k2-fsa/sherpa-onnx project. Downloaded on "
-            "request and not shipped with MetasequoiaIME.",
+            "attribution be kept. ONNX export as published at https://www.modelscope.cn/models/crazyant/"
+            "speech_paraformer_asr_nat-zh-cn-16k-common-vocab8358-onnx, packaged by the k2-fsa/sherpa-onnx project. "
+            "Downloaded on request and not shipped with MetasequoiaIME.",
         },
     };
     return catalog;
