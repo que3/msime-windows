@@ -694,6 +694,18 @@ std::map<std::string, ModelStatus> GetStatuses()
     return statuses;
 }
 
+bool IsBusy()
+{
+    std::lock_guard lock(g_mutex);
+    return g_state != State::Idle;
+}
+
+void ClearErrors()
+{
+    std::lock_guard lock(g_mutex);
+    g_errors.clear();
+}
+
 bool StartDownload(const std::string &model_id)
 {
     const ModelEntry *model = local_asr::FindModel(model_id);
@@ -767,11 +779,11 @@ bool Delete(const std::string &model_id)
     }
     const fs::path directory = local_asr::ModelDirectory(*model);
     std::error_code ec;
-    // 先删标记：即使后面有文件删不掉，这个目录也不再被当成已安装的模型。
     fs::remove(directory / local_asr::kInstalledMarker, ec);
     fs::remove_all(directory, ec);
     fs::remove_all(StagingFor(directory), ec);
-    return !fs::exists(directory / local_asr::kInstalledMarker, ec);
+    // 安装状态看的是磁盘上的模型文件：有文件被占用删不掉时，它仍然算装着。
+    return !local_asr::ModelFilesInstalled(*model);
 }
 
 } // namespace local_asr_download
