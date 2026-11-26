@@ -209,11 +209,9 @@ class AiPageScene
         // Do not commit: clearing must happen on the edit itself.
     }
 
-    void Snapshot(const std::string &provider = "deepseek")
+    void Snapshot(const std::string &provider = "openai")
     {
-        model.Receive(Json{{"type", "configSnapshot"},
-                           {"data", {{"ai_assistant", {{"provider", provider}, {"generate_provider", provider}}}}}}
-                          .dump());
+        model.Receive(Json{{"type", "configSnapshot"}, {"data", {{"ai_assistant", {{"provider", provider}}}}}}.dump());
         harness.Layout();
     }
 
@@ -360,10 +358,10 @@ TEST_CASE(settings_ai_feedback_keeps_identical_errors_attributed)
 
     // The common same-text case: both buttons report the same local precondition.
     auto &precondition = AiPageScene::Feedback();
-    precondition.Reply(true, precondition.Start(true), false, "请先填写有效的 API Key。");
-    precondition.Reply(false, precondition.Start(false), false, "请先填写有效的 API Key。");
+    precondition.Reply(true, precondition.Start(true), false, "请先填写接口地址。");
+    precondition.Reply(false, precondition.Start(false), false, "请先填写接口地址。");
     REQUIRE(precondition.Messages() ==
-            std::vector<std::wstring>({L"模型查询：请先填写有效的 API Key。", L"连接测试：请先填写有效的 API Key。"}));
+            std::vector<std::wstring>({L"模型查询：请先填写接口地址。", L"连接测试：请先填写接口地址。"}));
 
     // Same text but one succeeded and the other failed; they are still distinct records.
     auto &mixed = AiPageScene::Feedback();
@@ -384,7 +382,7 @@ TEST_CASE(settings_ai_feedback_reserves_one_row_and_expands_for_two_records)
         REQUIRE(scene.LabelBounds(L"候选数量").y > initial + 10);
         scene.Reply(false, query, false, "same error");
         REQUIRE(scene.LabelBounds(L"候选数量").y > initial + 10);
-        scene.Snapshot("siliconflow");
+        scene.Snapshot("claude");
         REQUIRE(scene.Messages().empty());
         REQUIRE(std::fabs(scene.LabelBounds(L"候选数量").y - initial) < 0.1f);
     }
@@ -421,7 +419,7 @@ TEST_CASE(settings_ai_feedback_preserves_success_when_the_other_operation_starts
         const auto pending = scene.Start(!connection);
         REQUIRE(scene.Messages() ==
                 (connection
-                     ? std::vector<std::wstring>({L"模型查询：正在向服务商查询模型列表…", L"连接测试：connected"})
+                     ? std::vector<std::wstring>({L"模型查询：正在向接口查询模型列表…", L"连接测试：connected"})
                      : std::vector<std::wstring>({L"模型查询：获取到 1 个模型", L"连接测试：正在连接服务，请稍候…"})));
         scene.Reply(!connection, pending, false, "other failed");
         REQUIRE(scene.Messages() ==
@@ -471,7 +469,7 @@ TEST_CASE(settings_shared_credential_test_keeps_default_feedback_without_ai_obse
     auto status = std::make_shared<StatusText>();
     auto config = std::make_shared<Json>(Json{{"token", ""}});
     // Retain the helper with the scene because PageContext owns its message listener.
-    new CredentialTest(scene.context, button, status, []() { return "voice.asr"; }, [config]() { return *config; });
+    new CredentialTest(scene.context, button, status, []() { return "voice.polish"; }, [config]() { return *config; });
     auto root = std::make_shared<native_settings::Row>(10.0f);
     root->Add(button);
     root->Add(status);
@@ -490,7 +488,7 @@ TEST_CASE(settings_ai_feedback_invalidates_requests_started_before_the_first_sna
     auto &scene = AiPageScene::Feedback(96.0f, false);
     const auto connection = scene.Start(true);
     const auto models = scene.Start(false);
-    scene.Snapshot("siliconflow");
+    scene.Snapshot("claude");
     REQUIRE(scene.Messages().empty());
     scene.Reply(true, connection, false, "old error");
     scene.Reply(false, models, true, "ok");
@@ -499,20 +497,94 @@ TEST_CASE(settings_ai_feedback_invalidates_requests_started_before_the_first_sna
     REQUIRE(!scene.Button(L"查询模型")->IsDisabled());
 }
 
-TEST_CASE(settings_ai_model_query_reply_keeps_select_mode_button_disabled)
+// 两个服务商各有一组槽位：切换时输入框跟着换，写入带上服务商后缀；输出格式只在 OpenAI 兼容下显示。
+TEST_CASE(settings_ai_page_shows_two_providers_with_separate_slots)
 {
-    auto &scene = AiPageScene::Feedback();
-    scene.Snapshot("jev");
-    REQUIRE(scene.Button(L"查询模型")->IsDisabled());
-    const auto boxes = scene.Visible<native_settings::voice_fields::ModelCombo>();
-    REQUIRE(boxes.size() == 1);
-    const auto bounds = (*boxes.begin())->GetBounds();
-    scene.harness.Click(bounds.x + bounds.width - 16.0f, bounds.y + bounds.height * 0.5f);
+    auto &scene = AiPageScene::Feedback(96.0f, false);
+    scene.model.Receive(Json{
+        {"type", "configSnapshot"},
+        {"data",
+         {{"ai_assistant",
+           {{"enabled", true},
+            {"provider", "openai"},
+            {"endpoints", {{"openai", "http://192.168.1.10:8000/v1"}, {"claude", "http://192.168.1.11:9000"}}},
+            {"models", {{"openai", "local-model"}, {"claude", "claude-model"}}},
+            {"tokens", {{"openai", ""}, {"claude", "sk-claude"}}},
+            {"json_mode",
+             "auto"}}}}}}.dump());
+    scene.harness.Layout();
+
+    const auto texts = [&scene]() {
+        std::vector<std::wstring> found;
+        for (auto *box : scene.Visible<msimeui::TextBox>())
+            found.push_back(box->GetText());
+        return found;
+    };
+    const auto has = [](const std::vector<std::wstring> &list, const std::wstring &text) {
+        return std::find(list.begin(), list.end(), text) != list.end();
+    };
+    const auto labels = [&scene]() {
+        std::vector<std::wstring> found;
+        for (auto *label : scene.Visible<native_settings::Label>())
+            found.push_back(label->GetText());
+        return found;
+    };
+    REQUIRE(has(texts(), L"http://192.168.1.10:8000/v1"));
+    REQUIRE(has(texts(), L"local-model"));
+    REQUIRE(!has(texts(), L"http://192.168.1.11:9000"));
+    REQUIRE(has(labels(), L"输出格式"));
+    // 已删除的东西在页面上不留痕迹。
+    for (const std::wstring &label : labels())
+    {
+        for (const wchar_t *removed :
+             {L"Jev", L"TypeSafe", L"DeepSeek", L"Ollama", L"联想模式", L"从候选里挑", L"思考强度"})
+            REQUIRE(label.find(removed) == std::wstring::npos);
+    }
+
+    // 后端切到 Claude：三个输入框换成 Claude 的槽位，输出格式收起（Messages API 没有 response_format）。
+    scene.model.Receive(Json{
+        {"type", "configSnapshot"},
+        {"data",
+         {{"ai_assistant",
+           {{"enabled", true},
+            {"provider", "claude"},
+            {"endpoints", {{"openai", "http://192.168.1.10:8000/v1"}, {"claude", "http://192.168.1.11:9000"}}},
+            {"models", {{"openai", "local-model"}, {"claude", "claude-model"}}},
+            {"tokens", {{"openai", ""}, {"claude", "sk-claude"}}},
+            {"json_mode",
+             "auto"}}}}}}.dump());
+    scene.harness.Layout();
+    REQUIRE(has(texts(), L"http://192.168.1.11:9000"));
+    REQUIRE(has(texts(), L"claude-model"));
+    REQUIRE(!has(texts(), L"http://192.168.1.10:8000/v1"));
+    REQUIRE(!has(labels(), L"输出格式"));
+
+    // 「测试连接」把页面上这一份配置原样带给宿主。
+    const auto id = scene.Start(true);
     const Json request = Json::parse(scene.sent.back());
-    REQUIRE(request["type"] == "apiModelList");
-    const auto id = request["data"].value("requestId", std::string());
-    scene.Reply(false, id, false, "model list unavailable");
-    REQUIRE(scene.Button(L"查询模型")->IsDisabled());
+    REQUIRE_EQ(request["data"]["service"].get<std::string>(), std::string("ai.assistant"));
+    const Json &config = request["data"]["config"];
+    REQUIRE_EQ(config["provider"].get<std::string>(), std::string("claude"));
+    REQUIRE_EQ(config["endpoint"].get<std::string>(), std::string("http://192.168.1.11:9000"));
+    REQUIRE_EQ(config["model"].get<std::string>(), std::string("claude-model"));
+    REQUIRE_EQ(config["token"].get<std::string>(), std::string("sk-claude"));
+    for (const auto &[key, value] : config.items())
+        REQUIRE(value.is_string());
+    REQUIRE(!config.contains("thinking"));
+    scene.Reply(true, id, true, "ok");
+
+    // 编辑接口地址并回车：写到当前服务商的槽位。
+    scene.Edit(L"接口地址");
+    scene.harness.Key(VK_RETURN);
+    bool wrote = false;
+    for (const std::string &raw : scene.sent)
+    {
+        const Json message = Json::parse(raw, nullptr, false);
+        if (message.is_object() && message.value("type", std::string()) == "configUpdate" &&
+            message["data"].value("path", std::string()) == "ai_assistant.endpoint@claude")
+            wrote = true;
+    }
+    REQUIRE(wrote);
 }
 
 TEST_CASE(settings_status_text_only_notifies_when_text_or_kind_changes)

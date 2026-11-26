@@ -40,8 +40,12 @@ std::string NormalizeEndpoint(Kind kind, std::string_view endpoint);
 // 推不出来返回空串。
 std::string ModelsEndpoint(Kind kind, std::string_view endpoint);
 
-// 鉴权与协议版本请求头，每项是完整的 "Name: value"，不含 Content-Type。Token 为空时不带鉴权头
-// （本机或内网不鉴权的服务），而不是发一个空的凭据。
+// 去掉首尾空白后的 Token。空串和出厂模板里的占位符（<YOUR_...>、FAKESECRET_...）都不是凭据，返回空串：
+// 旧配置里残留的占位符不能被当成 Bearer 发给用户填的地址。
+std::string UsableToken(std::string_view token);
+
+// 鉴权与协议版本请求头，每项是完整的 "Name: value"，不含 Content-Type。Token 为空（或是占位符）时
+// 不带鉴权头（本机或内网不鉴权的服务），而不是发一个空的凭据。
 std::vector<std::string> RequestHeaders(Kind kind, std::string_view token);
 
 struct Request
@@ -53,12 +57,18 @@ struct Request
     bool json_object = false; // 仅 openai：带 response_format={"type":"json_object"}
 };
 
-// 请求体（UTF-8 JSON）。一律 stream=false。
+// 请求体（UTF-8 JSON）。一律 stream=false。文本里的非法 UTF-8 会被替换成 U+FFFD，不抛异常。
 std::string BuildBody(Kind kind, const Request &request);
 
 // 从 2xx 响应体取回复文本。形状不对时返回 nullopt，error 里是给用户看的原因（优先服务端的
-// error.message）。取到的文本可能为空串，由调用方决定怎么处理。
+// error.message）。输出上限用完还没有正文（openai 的 finish_reason=length、claude 的
+// stop_reason=max_tokens）和 claude 的 stop_reason=refusal 也返回 nullopt 并说明原因。
+// 其余情况取到的文本可能为空串，由调用方决定怎么处理。
 std::optional<std::string> ParseReply(Kind kind, std::string_view body, std::string *error = nullptr);
+
+// 非 2xx 响应体里服务端自己给的说明：{"error":{"message"}}、{"error":"..."}、{"message"} 或 {"detail"}。
+// 取不到（不是 JSON、没有这些字段）返回空串。
+std::string ParseErrorMessage(std::string_view body);
 
 // 模型列表响应里的模型 id。两种接口都是 {"data":[{"id":"..."}]}；Ollama 原生的 {"models":[{"name"}]}
 // 也认。解析不了返回空。

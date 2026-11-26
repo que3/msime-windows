@@ -43,8 +43,8 @@ class ScopedEnv
 
 // LOCALAPPDATA alone no longer decides where the config lives: an installed product records its
 // data directory in HKLM, which outranks the profile. Pin the config directory explicitly so these
-// cases stay isolated on a machine that has the IME installed. The provider registry store
-// (ai_providers.json) resolves through METASEQUOIA_IME_DATA_DIR and needs the same pin.
+// cases stay isolated on a machine that has the IME installed. Anything else that resolves
+// through METASEQUOIA_IME_DATA_DIR needs the same pin.
 class ScopedConfigLocation
 {
   public:
@@ -495,7 +495,9 @@ TEST_CASE(trilingual_runtime_language_preserves_preferences_without_writing_conf
     fs::remove_all(unique_root, ec);
 }
 
-TEST_CASE(ai_provider_configuration_round_trips_without_mixing_credentials)
+// AI 联想只有 openai / claude 两个服务商，接口地址、模型、Token 按服务商分槽保存，互不串味；
+// 没有任何默认值，清空就是清空。
+TEST_CASE(ai_provider_slots_round_trip_without_mixing)
 {
     namespace fs = std::filesystem;
     const fs::path unique_root = MakeProfileRoot() / L"ai-providers";
@@ -503,148 +505,350 @@ TEST_CASE(ai_provider_configuration_round_trips_without_mixing_credentials)
     std::error_code ec;
     fs::remove_all(unique_root, ec);
     SeedTemplate(data_dir);
-    WriteText(data_dir / L"config.toml", "[ai_assistant]\nprovider = \"deepseek\"\n"
-                                         "token = \"test-deepseek\"\ntoken_deepseek = \"test-deepseek\"\n"
-                                         "token_openai = \"test-openai\"\n"
-                                         "endpoint = \"https://deepseek.example.test/chat/completions\"\n"
-                                         "model = \"custom-deepseek\"\n");
     {
         ScopedConfigLocation location(unique_root);
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoints.at("deepseek"),
-                   std::string("https://deepseek.example.test/chat/completions"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().models.at("deepseek"), std::string("custom-deepseek"));
-
-        REQUIRE(SetConfiguredAiAssistantString("provider", "openai"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().token, std::string("test-openai"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("https://api.openai.com/v1/chat/completions"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("gpt-4o-mini"));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredAiAssistant().provider, std::string("openai"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().token, std::string("test-openai"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("https://api.openai.com/v1/chat/completions"));
-
-        REQUIRE(SetConfiguredAiAssistantString("endpoint", "https://openai.example.test/v1/chat/completions"));
-        REQUIRE(SetConfiguredAiAssistantString("model", "custom-openai"));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoints.at("openai"),
-                   std::string("https://openai.example.test/v1/chat/completions"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().models.at("openai"), std::string("custom-openai"));
-
-        REQUIRE(SetConfiguredAiAssistantString("provider", "deepseek"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().token, std::string("test-deepseek"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("https://deepseek.example.test/chat/completions"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("custom-deepseek"));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("https://deepseek.example.test/chat/completions"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("custom-deepseek"));
-
-        REQUIRE(SetConfiguredAiAssistantString("provider", "openai"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("https://openai.example.test/v1/chat/completions"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("custom-openai"));
-
-        // Custom 槽位的 base_url、API Key、模型独立落盘，切走再切回不串味。
-        REQUIRE(SetConfiguredAiAssistantString("provider", "custom"));
-        REQUIRE(SetConfiguredAiAssistantString("token_custom", "test-custom"));
-        REQUIRE(SetConfiguredAiAssistantString("endpoint", "https://custom.example.test/v1/chat/completions"));
-        REQUIRE(SetConfiguredAiAssistantString("model", "custom-model"));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredAiAssistant().provider, std::string("custom"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().token, std::string("test-custom"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("https://custom.example.test/v1/chat/completions"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("custom-model"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoints.at("custom"),
-                   std::string("https://custom.example.test/v1/chat/completions"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().models.at("custom"), std::string("custom-model"));
-
-        REQUIRE(SetConfiguredAiAssistantString("provider", "openai"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().token, std::string("test-openai"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("https://openai.example.test/v1/chat/completions"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("custom-openai"));
-        REQUIRE(SetConfiguredAiAssistantString("provider", "custom"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().token, std::string("test-custom"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("https://custom.example.test/v1/chat/completions"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("custom-model"));
-
-        for (const std::string provider : {"siliconflow", "groq"})
-        {
-            const AiAssistantConfig defaults;
-            REQUIRE(SetConfiguredAiAssistantString("provider", provider));
-            InitImeConfig();
-            REQUIRE_EQ(GetConfiguredAiAssistant().token, std::string());
-            REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, defaults.endpoints.at(provider));
-            REQUIRE_EQ(GetConfiguredAiAssistant().model, defaults.models.at(provider));
-        }
-    }
-    fs::remove_all(unique_root, ec);
-}
-
-TEST_CASE(ai_provider_default_values_are_not_pinned_into_slots)
-{
-    namespace fs = std::filesystem;
-    const fs::path unique_root = MakeProfileRoot() / L"ai-provider-defaults";
-    const fs::path data_dir = unique_root / L"metasequoiaime";
-    std::error_code ec;
-    fs::remove_all(unique_root, ec);
-    SeedTemplate(data_dir);
-    WriteText(data_dir / L"config.toml", "[ai_assistant]\nprovider = \"openai\"\nendpoint = \"\"\n"
-                                         "model = \"custom-openai\"\n");
-    {
-        ScopedConfigLocation location(unique_root);
-        const AiAssistantConfig defaults;
         const auto stored = [&](const char *key) {
             return toml::parse(ReadText(data_dir / L"config.toml"))["ai_assistant"][key].value_or(std::string("?"));
         };
+        // 出厂状态：关闭，openai，槽位全空。
         InitImeConfig();
-        // 空的旧版 endpoint 表示默认值，不能把请求地址读成空串。
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, defaults.endpoints.at("openai"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("custom-openai"));
+        REQUIRE(!GetConfiguredAiAssistant().enabled);
+        REQUIRE_EQ(GetConfiguredAiAssistant().provider, std::string("openai"));
+        REQUIRE(GetConfiguredAiAssistant().endpoint.empty());
+        REQUIRE(GetConfiguredAiAssistant().model.empty());
+        REQUIRE(GetConfiguredAiAssistant().token.empty());
+        REQUIRE_EQ(GetConfiguredAiAssistant().endpoints.size(), size_t{2});
 
-        // 来回切换：没改过的默认值写成空串，改过的值照常保留。
-        REQUIRE(SetConfiguredAiAssistantString("provider", "deepseek"));
-        REQUIRE_EQ(stored("endpoint_openai"), std::string());
-        REQUIRE_EQ(stored("model_openai"), std::string("custom-openai"));
-        REQUIRE_EQ(stored("endpoint"), std::string());
-        REQUIRE_EQ(stored("model"), std::string());
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, defaults.endpoints.at("deepseek"));
-        REQUIRE(SetConfiguredAiAssistantString("provider", "openai"));
-        REQUIRE_EQ(stored("endpoint_deepseek"), std::string());
-        REQUIRE_EQ(stored("model_deepseek"), std::string());
-        REQUIRE_EQ(stored("model"), std::string("custom-openai"));
+        REQUIRE(SetConfiguredAiAssistantString("endpoint", " http://192.168.1.10:8000/v1/chat/completions "));
+        REQUIRE(SetConfiguredAiAssistantString("model", "local-model"));
+        REQUIRE(SetConfiguredAiAssistantString("token_openai", "sk-openai"));
+        REQUIRE_EQ(stored("endpoint_openai"), std::string("http://192.168.1.10:8000/v1/chat/completions"));
+        REQUIRE_EQ(stored("model_openai"), std::string("local-model"));
+        // 不带服务商后缀的写入落在当前服务商的槽位里，不会再造出旧版的单值键。
+        const auto parsed = toml::parse(ReadText(data_dir / L"config.toml"));
+        REQUIRE(!parsed["ai_assistant"]["endpoint"]);
+        REQUIRE(!parsed["ai_assistant"]["model"]);
+        REQUIRE(!parsed["ai_assistant"]["token"]);
 
-        // 手动填回默认值或清空，都按默认值处理并且不落盘。
-        REQUIRE(SetConfiguredAiAssistantString("model", defaults.models.at("openai")));
-        REQUIRE_EQ(stored("model_openai"), std::string());
+        // 按服务商写另一个槽位，不影响当前服务商。
+        REQUIRE(SetConfiguredAiAssistantProviderValue("claude", "endpoint", "https://claude.example.internal"));
+        REQUIRE(SetConfiguredAiAssistantProviderValue("claude", "model", "claude-test"));
+        REQUIRE(SetConfiguredAiAssistantProviderValue("claude", "token", "sk-claude"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("http://192.168.1.10:8000/v1/chat/completions"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().token, std::string("sk-openai"));
+
+        REQUIRE(SetConfiguredAiAssistantString("provider", "claude"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("https://claude.example.internal"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("claude-test"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().token, std::string("sk-claude"));
+        InitImeConfig();
+        REQUIRE_EQ(GetConfiguredAiAssistant().provider, std::string("claude"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("https://claude.example.internal"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("claude-test"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().token, std::string("sk-claude"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().endpoints.at("openai"),
+                   std::string("http://192.168.1.10:8000/v1/chat/completions"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().models.at("openai"), std::string("local-model"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().tokens.at("openai"), std::string("sk-openai"));
+        // Token 以密文落盘。
+        REQUIRE(ReadText(data_dir / L"config.toml").find("sk-openai") == std::string::npos);
+        REQUIRE(ReadText(data_dir / L"config.toml").find("sk-claude") == std::string::npos);
+
+        REQUIRE(SetConfiguredAiAssistantString("provider", "OpenAI"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().provider, std::string("openai"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("local-model"));
+
+        // 清空就是清空：没有默认地址或默认模型可以回退。
         REQUIRE(SetConfiguredAiAssistantString("endpoint", ""));
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, defaults.endpoints.at("openai"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoints.at("openai"), defaults.endpoints.at("openai"));
+        REQUIRE(SetConfiguredAiAssistantString("model_openai", "   "));
+        REQUIRE(SetConfiguredAiAssistantString("token", ""));
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, defaults.endpoints.at("openai"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().model, defaults.models.at("openai"));
+        REQUIRE(GetConfiguredAiAssistant().endpoint.empty());
+        REQUIRE(GetConfiguredAiAssistant().model.empty());
+        REQUIRE(GetConfiguredAiAssistant().token.empty());
+        REQUIRE_EQ(stored("endpoint_openai"), std::string());
+        // 另一个服务商的槽位不受影响。
+        REQUIRE_EQ(GetConfiguredAiAssistant().endpoints.at("claude"), std::string("https://claude.example.internal"));
+
+        // 已删除的服务商、选择模式和思考强度都写不进去。
+        const std::string before = ReadText(data_dir / L"config.toml");
+        for (const char *removed : {"deepseek", "siliconflow", "groq", "custom", "ollama", "jev", ""})
+            REQUIRE(!SetConfiguredAiAssistantString("provider", removed));
+        REQUIRE(!SetConfiguredAiAssistantString("generate_provider", "openai"));
+        REQUIRE(!SetConfiguredAiAssistantString("thinking", "high"));
+        REQUIRE(!SetConfiguredAiAssistantString("token_deepseek", "sk-x"));
+        REQUIRE(!SetConfiguredAiAssistantString("endpoint_ollama", "http://localhost:11434"));
+        REQUIRE(!SetConfiguredAiAssistantProviderValue("jev", "endpoint", "https://example.test"));
+        REQUIRE(!SetConfiguredAiAssistantProviderValue("openai", "thinking", "high"));
+        REQUIRE_EQ(ReadText(data_dir / L"config.toml"), before);
+        REQUIRE_EQ(GetConfiguredAiAssistant().provider, std::string("openai"));
     }
     fs::remove_all(unique_root, ec);
 }
 
-TEST_CASE(ai_provider_retired_default_model_follows_new_default)
+TEST_CASE(ai_json_mode_candidate_limit_and_prompt_slots_round_trip)
 {
     namespace fs = std::filesystem;
-    const fs::path unique_root = MakeProfileRoot() / L"ai-provider-retired";
+    const fs::path unique_root = MakeProfileRoot() / L"ai-options";
     const fs::path data_dir = unique_root / L"metasequoiaime";
     std::error_code ec;
     fs::remove_all(unique_root, ec);
     SeedTemplate(data_dir);
-    // 早期版本把 Groq 当时的默认模型原样写进了旧版 model 和 model_groq。
-    WriteText(data_dir / L"config.toml", "[ai_assistant]\nprovider = \"groq\"\n"
-                                         "model = \"llama-3.3-70b-versatile\"\n"
-                                         "model_groq = \"llama-3.3-70b-versatile\"\n");
     {
         ScopedConfigLocation location(unique_root);
-        const AiAssistantConfig defaults;
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredAiAssistant().model, defaults.models.at("groq"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().models.at("groq"), defaults.models.at("groq"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().json_mode, std::string("auto"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().candidate_limit, 3);
+        // 出厂模板的 prompt 就是默认提示词，它显示在「自定义一」里。
+        REQUIRE_EQ(GetConfiguredAiAssistant().prompt, std::string(AiAssistant::kDefaultPrompt));
+        REQUIRE_EQ(GetConfiguredAiAssistant().prompt_custom_1, std::string(AiAssistant::kDefaultPrompt));
+
+        REQUIRE(SetConfiguredAiAssistantString("json_mode", "force"));
+        REQUIRE(!SetConfiguredAiAssistantString("json_mode", "not-a-mode"));
+        REQUIRE(SetConfiguredAiAssistantInt("candidate_limit", 7));
+        REQUIRE(!SetConfiguredAiAssistantInt("candidate_limit", 0));
+        REQUIRE(!SetConfiguredAiAssistantInt("candidate_limit", 11));
+        REQUIRE(SetConfiguredAiAssistantBool("enabled", true));
+        InitImeConfig();
+        REQUIRE(GetConfiguredAiAssistant().enabled);
+        REQUIRE_EQ(GetConfiguredAiAssistant().json_mode, std::string("force"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().candidate_limit, 7);
+
+        // 三个槽位各存一份；切换只改生效的那一个。
+        REQUIRE(SetConfiguredAiAssistantString("prompt_custom_2", "second prompt"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().prompt, std::string(AiAssistant::kDefaultPrompt));
+        REQUIRE(SetConfiguredAiAssistantString("prompt_id", "custom_2"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().prompt, std::string("second prompt"));
+        REQUIRE(!SetConfiguredAiAssistantString("prompt_id", "custom_9"));
+        InitImeConfig();
+        REQUIRE_EQ(GetConfiguredAiAssistant().prompt_id, std::string("custom_2"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().prompt, std::string("second prompt"));
+
+        // 空槽位不会变成一条空的 system 消息：生效的是默认提示词。
+        REQUIRE(SetConfiguredAiAssistantString("prompt_id", "custom_3"));
+        REQUIRE(GetConfiguredAiAssistant().prompt_custom_3.empty());
+        REQUIRE_EQ(GetConfiguredAiAssistant().prompt, std::string(AiAssistant::kDefaultPrompt));
+        InitImeConfig();
+        REQUIRE_EQ(GetConfiguredAiAssistant().prompt, std::string(AiAssistant::kDefaultPrompt));
+
+        // 改过自定义一之后，出厂内容不再跟着它：清空后重新加载仍然是空槽位。
+        REQUIRE(SetConfiguredAiAssistantString("prompt_id", "custom_1"));
+        REQUIRE(SetConfiguredAiAssistantString("prompt_custom_1", "my own prompt"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().prompt, std::string("my own prompt"));
+        InitImeConfig();
+        REQUIRE_EQ(GetConfiguredAiAssistant().prompt, std::string("my own prompt"));
+        REQUIRE(SetConfiguredAiAssistantString("prompt_custom_1", ""));
+        InitImeConfig();
+        REQUIRE(GetConfiguredAiAssistant().prompt_custom_1.empty());
+        REQUIRE_EQ(GetConfiguredAiAssistant().prompt, std::string(AiAssistant::kDefaultPrompt));
     }
     fs::remove_all(unique_root, ec);
+}
+
+// 旧版（上游）配置：十几个服务商，一组不分服务商的 endpoint / model / token。没有模板可合并时
+// （恢复备份、手工拷贝的配置），加载时迁移一次并写回。
+TEST_CASE(ai_legacy_config_migrates_on_load)
+{
+    namespace fs = std::filesystem;
+    const fs::path unique_root = MakeProfileRoot() / L"ai-legacy";
+    const fs::path data_dir = unique_root / L"metasequoiaime";
+    const fs::path config_path = data_dir / L"config.toml";
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    fs::create_directories(data_dir, ec);
+    const auto stored = [&](const char *key) {
+        return toml::parse(ReadText(config_path))["ai_assistant"][key].value_or(std::string("?"));
+    };
+    {
+        ScopedConfigLocation location(unique_root);
+
+        // 用户自己填过地址和 Token 的旧配置：整组搬进 openai 槽位，原来的服务商名归一成 openai。
+        WriteText(config_path, "[ai_assistant]\nenabled = true\nprovider = \"custom\"\n"
+                               "token = \"sk-legacy\"\ntoken_custom = \"sk-legacy\"\n"
+                               "endpoint = \"https://relay.example.test/v1/chat/completions\"\n"
+                               "model = \"relay-model\"\nendpoint_openai = \"\"\nmodel_openai = \"\"\n"
+                               "thinking = \"high\"\ngenerate_provider = \"custom\"\n");
+        InitImeConfig();
+        REQUIRE(GetConfiguredAiAssistant().enabled);
+        REQUIRE_EQ(GetConfiguredAiAssistant().provider, std::string("openai"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("https://relay.example.test/v1/chat/completions"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("relay-model"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().token, std::string("sk-legacy"));
+        // 迁移已经写回：槽位落盘，旧的 endpoint / model 清空，provider 改写。
+        REQUIRE_EQ(stored("provider"), std::string("openai"));
+        REQUIRE_EQ(stored("endpoint_openai"), std::string("https://relay.example.test/v1/chat/completions"));
+        REQUIRE_EQ(stored("model_openai"), std::string("relay-model"));
+        REQUIRE_EQ(stored("endpoint"), std::string());
+        REQUIRE_EQ(stored("model"), std::string());
+        REQUIRE(ReadText(config_path).find("sk-legacy") == std::string::npos);
+
+        // 只发生一次：用户之后清空 openai 槽位，旧值不会再被搬回来。
+        REQUIRE(SetConfiguredAiAssistantString("endpoint", ""));
+        REQUIRE(SetConfiguredAiAssistantString("model", ""));
+        REQUIRE(SetConfiguredAiAssistantString("token", ""));
+        InitImeConfig();
+        REQUIRE(GetConfiguredAiAssistant().endpoint.empty());
+        REQUIRE(GetConfiguredAiAssistant().model.empty());
+        REQUIRE(GetConfiguredAiAssistant().token.empty());
+
+        // 从没填过 Token 的出厂旧配置：公网默认地址不搬，联想保持不可用。
+        WriteText(config_path, "[ai_assistant]\nenabled = true\nprovider = \"deepseek\"\n"
+                               "token = \"FAKESECRET_e1f2g3h4i5j6k7l8m9n0\"\n"
+                               "token_deepseek = \"<YOUR_AI_TOKEN_DEEPSEEK>\"\n"
+                               "token_openai = \"<YOUR_AI_TOKEN_OPENAI>\"\n"
+                               "endpoint = \"https://api.deepseek.com/chat/completions\"\n"
+                               "model = \"deepseek-v4-flash\"\n");
+        InitImeConfig();
+        REQUIRE_EQ(GetConfiguredAiAssistant().provider, std::string("openai"));
+        REQUIRE(GetConfiguredAiAssistant().endpoint.empty());
+        REQUIRE(GetConfiguredAiAssistant().model.empty());
+        // 占位符不是凭据。
+        REQUIRE(GetConfiguredAiAssistant().token.empty());
+        REQUIRE_EQ(stored("endpoint"), std::string());
+        REQUIRE_EQ(stored("model"), std::string());
+        REQUIRE(ReadText(config_path).find("deepseek.com") == std::string::npos);
+
+        // 旧 endpoint 为空（旧版里表示「服务商默认地址」）：没有地址可搬，Token 也不单独搬。
+        WriteText(config_path, "[ai_assistant]\nprovider = \"siliconflow\"\ntoken = \"sk-sf\"\n"
+                               "token_siliconflow = \"sk-sf\"\nendpoint = \"\"\nmodel = \"\"\n");
+        InitImeConfig();
+        REQUIRE_EQ(GetConfiguredAiAssistant().provider, std::string("openai"));
+        REQUIRE(GetConfiguredAiAssistant().endpoint.empty());
+        REQUIRE(GetConfiguredAiAssistant().token.empty());
+
+        // openai 槽位里已经有东西：旧值不覆盖它，只是被清掉。
+        WriteText(config_path, "[ai_assistant]\nprovider = \"jev\"\ntoken = \"sk-legacy\"\n"
+                               "endpoint = \"https://api.typesafe.example/v1/systemone\"\nmodel = \"jev-1\"\n"
+                               "endpoint_openai = \"http://192.168.1.10:8000/v1\"\nmodel_openai = \"mine\"\n");
+        InitImeConfig();
+        REQUIRE_EQ(GetConfiguredAiAssistant().provider, std::string("openai"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("http://192.168.1.10:8000/v1"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("mine"));
+        REQUIRE(GetConfiguredAiAssistant().token.empty());
+        REQUIRE_EQ(stored("endpoint"), std::string());
+
+        // claude 是现有的服务商，原样保留。
+        WriteText(config_path, "[ai_assistant]\nprovider = \"claude\"\nendpoint_claude = \"http://10.0.0.5:9000\"\n"
+                               "model_claude = \"claude-test\"\ncandidate_limit = 99\njson_mode = \"weird\"\n"
+                               "prompt_id = \"custom_7\"\n");
+        const std::string untouched = ReadText(config_path);
+        InitImeConfig();
+        REQUIRE_EQ(GetConfiguredAiAssistant().provider, std::string("claude"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().endpoint, std::string("http://10.0.0.5:9000"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().model, std::string("claude-test"));
+        // 越界和非法值回退到默认。
+        REQUIRE_EQ(GetConfiguredAiAssistant().candidate_limit, 3);
+        REQUIRE_EQ(GetConfiguredAiAssistant().json_mode, std::string("auto"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().prompt_id, std::string("custom_1"));
+        // 没有 prompt 键、槽位也空：生效的仍是默认提示词。
+        REQUIRE_EQ(GetConfiguredAiAssistant().prompt, std::string(AiAssistant::kDefaultPrompt));
+        // 没有需要迁移的东西就不写文件。
+        REQUIRE_EQ(ReadText(config_path), untouched);
+    }
+    fs::remove_all(unique_root, ec);
+}
+
+// 升级安装：旧配置按新模板合并。旧版那组 endpoint / model / token 不在新模板里，合并时按同一条
+// 规则搬进 openai 槽位。
+TEST_CASE(ai_legacy_config_migrates_through_the_template_merge)
+{
+    std::ifstream input(MSIME_DEFAULT_CONFIG_PATH, std::ios::binary);
+    REQUIRE(static_cast<bool>(input));
+    const std::string installed((std::istreambuf_iterator<char>(input)), {});
+    // 上游 v0.14.1 出厂模板里 [ai_assistant] 的相关部分。
+    const std::string upstream = "[ai_assistant]\nenabled = false\nprovider = \"deepseek\"\n"
+                                 "token = \"FAKESECRET_e1f2g3h4i5j6k7l8m9n0\"\n"
+                                 "token_deepseek = \"<YOUR_AI_TOKEN_DEEPSEEK>\"\n"
+                                 "token_openai = \"<YOUR_AI_TOKEN_OPENAI>\"\n"
+                                 "endpoint =\"https://api.deepseek.com/chat/completions\"\n"
+                                 "model = \"deepseek-v4-flash\"\nendpoint_openai = \"\"\nmodel_openai = \"\"\n"
+                                 "thinking = \"disabled\"\ngenerate_provider = \"deepseek\"\n";
+    const auto with = [&](const std::string &from, const std::string &to) {
+        std::string text = upstream;
+        const size_t at = text.find(from);
+        REQUIRE(at != std::string::npos);
+        text.replace(at, from.size(), to);
+        return text;
+    };
+    const auto merged_ai = [&](const std::string &user, const std::string &baseline) {
+        return toml::parse(MergeConfigIntoTemplate(installed, user, baseline));
+    };
+    const auto text = [](const toml::table &table, const char *key) {
+        return table["ai_assistant"][key].value_or(std::string("?"));
+    };
+
+    // 从没碰过 AI 设置的旧配置：什么都不搬，服务商落到 openai，旧键和旧功能的键全部消失。
+    {
+        const auto merged = merged_ai(upstream, upstream);
+        REQUIRE_EQ(text(merged, "provider"), std::string("openai"));
+        REQUIRE_EQ(text(merged, "endpoint_openai"), std::string());
+        REQUIRE_EQ(text(merged, "model_openai"), std::string());
+        REQUIRE_EQ(text(merged, "token_openai"), std::string());
+        for (const char *removed : {"endpoint", "model", "thinking", "generate_provider", "token_deepseek"})
+            REQUIRE(!merged["ai_assistant"][removed]);
+        REQUIRE(!merged["ai_assistant"]["enabled"].value_or(true));
+        // 没有基线时同样不搬：分不清地址是不是出厂默认值，按没改过算。
+        const auto no_baseline = merged_ai(upstream, std::string());
+        REQUIRE_EQ(text(no_baseline, "endpoint_openai"), std::string());
+        REQUIRE_EQ(text(no_baseline, "provider"), std::string("openai"));
+    }
+    // 用默认地址但填了真 Token 的用户：地址在他的配置里、凭据是他的，整组搬过去继续可用。
+    {
+        const std::string user = with("token = \"FAKESECRET_e1f2g3h4i5j6k7l8m9n0\"", "token = \"sk-real\"");
+        for (const std::string &baseline : {upstream, std::string()})
+        {
+            const auto merged = merged_ai(user, baseline);
+            REQUIRE_EQ(text(merged, "provider"), std::string("openai"));
+            REQUIRE_EQ(text(merged, "endpoint_openai"), std::string("https://api.deepseek.com/chat/completions"));
+            REQUIRE_EQ(text(merged, "model_openai"), std::string("deepseek-v4-flash"));
+            REQUIRE_EQ(text(merged, "token_openai"), std::string("sk-real"));
+            REQUIRE(!merged["ai_assistant"]["endpoint"]);
+            REQUIRE(!merged["ai_assistant"]["model"]);
+        }
+    }
+    // 自己填了内网地址、不需要 Token 的用户：地址和出厂默认值不同，搬。
+    {
+        std::string user = with("endpoint =\"https://api.deepseek.com/chat/completions\"",
+                                "endpoint =\"http://192.168.1.5:11434/v1/chat/completions\"");
+        user.replace(user.find("provider = \"deepseek\""), 21, "provider = \"ollama\"");
+        const auto merged = merged_ai(user, upstream);
+        REQUIRE_EQ(text(merged, "provider"), std::string("openai"));
+        REQUIRE_EQ(text(merged, "endpoint_openai"), std::string("http://192.168.1.5:11434/v1/chat/completions"));
+        REQUIRE_EQ(text(merged, "token_openai"), std::string());
+    }
+    // 旧版里 endpoint 为空表示「服务商默认地址」：没有地址可搬，Token 不单独搬进 openai 槽位。
+    {
+        std::string user = with("endpoint =\"https://api.deepseek.com/chat/completions\"", "endpoint =\"\"");
+        user.replace(user.find("token = \"FAKESECRET_e1f2g3h4i5j6k7l8m9n0\""), 41, "token = \"sk-real\"");
+        const auto merged = merged_ai(user, upstream);
+        REQUIRE_EQ(text(merged, "endpoint_openai"), std::string());
+        REQUIRE_EQ(text(merged, "token_openai"), std::string());
+    }
+    // openai 槽位里已经有用户的值：保留它，旧值不覆盖。
+    {
+        std::string user = with("endpoint_openai = \"\"", "endpoint_openai = \"http://10.0.0.8:8000/v1\"");
+        user.replace(user.find("token = \"FAKESECRET_e1f2g3h4i5j6k7l8m9n0\""), 41, "token = \"sk-real\"");
+        const auto merged = merged_ai(user, upstream);
+        REQUIRE_EQ(text(merged, "endpoint_openai"), std::string("http://10.0.0.8:8000/v1"));
+        REQUIRE_EQ(text(merged, "token_openai"), std::string());
+    }
+    // 已经在新版上的配置再合并一次（模板以后又变了）：两个服务商的槽位和选择都原样保留。
+    {
+        const std::string current = "[ai_assistant]\nenabled = true\nprovider = \"claude\"\n"
+                                    "endpoint_openai = \"http://192.168.1.10:8000/v1\"\nmodel_openai = \"a\"\n"
+                                    "token_openai = \"sk-a\"\nendpoint_claude = \"http://192.168.1.11:9000\"\n"
+                                    "model_claude = \"b\"\ntoken_claude = \"sk-b\"\njson_mode = \"force\"\n";
+        const auto merged = merged_ai(current, std::string());
+        REQUIRE(merged["ai_assistant"]["enabled"].value_or(false));
+        REQUIRE_EQ(text(merged, "provider"), std::string("claude"));
+        REQUIRE_EQ(text(merged, "endpoint_openai"), std::string("http://192.168.1.10:8000/v1"));
+        REQUIRE_EQ(text(merged, "model_openai"), std::string("a"));
+        REQUIRE_EQ(text(merged, "token_openai"), std::string("sk-a"));
+        REQUIRE_EQ(text(merged, "endpoint_claude"), std::string("http://192.168.1.11:9000"));
+        REQUIRE_EQ(text(merged, "model_claude"), std::string("b"));
+        REQUIRE_EQ(text(merged, "token_claude"), std::string("sk-b"));
+        REQUIRE_EQ(text(merged, "json_mode"), std::string("force"));
+    }
 }
 
 // [translation].provider 是候选词翻译的唯一来源；旧配置只有三个 enabled 布尔，升级时按
@@ -672,26 +876,9 @@ TEST_CASE(translation_provider_migrates_from_legacy_enabled_flags)
         REQUIRE(!SetConfiguredTranslationString("provider", "not-a-provider"));
         REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("niutrans"));
 
-        // 切到 AI 辅助：provider 落盘，旧布尔同步写回 false。
-        REQUIRE(SetConfiguredTranslationString("provider", "ai"));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("ai"));
-        REQUIRE(!GetConfiguredNiuTrans().enabled);
-        REQUIRE(!GetConfiguredCustomTranslation().enabled);
-        REQUIRE(!GetConfiguredTencentTmt().enabled);
-
-        // AI 辅助页改模型后，翻译快照立刻跟着变，不用等重载。
-        REQUIRE(SetConfiguredAiAssistantString("model", "translation-model"));
-        REQUIRE_EQ(GetConfiguredTranslation()->ai.model, std::string("translation-model"));
-
-        // 输出格式策略与翻译快照共用一份：改一次两边都读到，落盘后重载仍是它。
-        REQUIRE(SetConfiguredAiAssistantString("json_mode", "off"));
-        REQUIRE_EQ(GetConfiguredTranslation()->ai.json_mode, std::string("off"));
-        REQUIRE(!SetConfiguredAiAssistantString("json_mode", "not-a-mode"));
-        REQUIRE_EQ(GetConfiguredTranslation()->ai.json_mode, std::string("off"));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->ai.json_mode, std::string("off"));
-        REQUIRE(SetConfiguredAiAssistantString("json_mode", "auto"));
+        // 候选词翻译不再复用 AI 联想的服务商。
+        REQUIRE(!SetConfiguredTranslationString("provider", "ai"));
+        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("niutrans"));
 
         // 切到阿里云：provider 与快照里的凭据一起更新，旧布尔同步写回 false。
         REQUIRE(SetConfiguredAliyunMtString("secret_id", "LTAIlegacy"));
@@ -1709,7 +1896,8 @@ TEST_CASE(deepseek_thinking_levels_default_disabled_and_round_trip)
         REQUIRE(static_cast<bool>(input));
         const std::string installed((std::istreambuf_iterator<char>(input)), {});
         const auto parsed = toml::parse(installed);
-        REQUIRE_EQ(parsed["ai_assistant"]["thinking"].value_or(std::string()), std::string("disabled"));
+        // AI 联想的 thinking 已经随 DeepSeek 专属逻辑一起删除，模板里不再有这个键。
+        REQUIRE(!parsed["ai_assistant"]["thinking"]);
         REQUIRE_EQ(parsed["voice_input"]["polish_thinking"].value_or(std::string()), std::string("disabled"));
     }
 
@@ -1726,28 +1914,21 @@ TEST_CASE(deepseek_thinking_levels_default_disabled_and_round_trip)
         ScopedConfigLocation local_app_data_env(local_app_data);
 
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredAiAssistant().thinking, std::string("disabled"));
         REQUIRE_EQ(GetConfiguredVoiceInput().polish_thinking, std::string("disabled"));
 
-        WriteText(data_dir / L"config.toml",
-                  "[ai_assistant]\nthinking = \"medium\"\n[voice_input]\npolish_thinking = \"ultra\"\n");
+        WriteText(data_dir / L"config.toml", "[voice_input]\npolish_thinking = \"ultra\"\n");
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredAiAssistant().thinking, std::string("disabled"));
         REQUIRE_EQ(GetConfiguredVoiceInput().polish_thinking, std::string("disabled"));
 
         const std::string before_invalid_set = ReadText(data_dir / L"config.toml");
-        REQUIRE(!SetConfiguredAiAssistantString("thinking", "medium"));
         REQUIRE(!SetConfiguredVoiceInputString("polish_thinking", "ultra"));
-        REQUIRE_EQ(GetConfiguredAiAssistant().thinking, std::string("disabled"));
         REQUIRE_EQ(GetConfiguredVoiceInput().polish_thinking, std::string("disabled"));
         REQUIRE_EQ(ReadText(data_dir / L"config.toml"), before_invalid_set);
 
         for (const char *value : {"low", "high", "max", "disabled"})
         {
-            REQUIRE(SetConfiguredAiAssistantString("thinking", value));
             REQUIRE(SetConfiguredVoiceInputString("polish_thinking", value));
             InitImeConfig();
-            REQUIRE_EQ(GetConfiguredAiAssistant().thinking, std::string(value));
             REQUIRE_EQ(GetConfiguredVoiceInput().polish_thinking, std::string(value));
         }
     }
@@ -1784,10 +1965,9 @@ TEST_CASE(credentials_are_stored_encrypted_and_plaintext_is_migrated)
     {
         ScopedConfigLocation local_app_data_env(local_app_data);
 
-        // 出厂占位符保持明文，模板合并要靠它们识别「用户没填」。
+        // 出厂的空值和占位符保持明文，模板合并要靠它们识别「用户没填」。
         InitImeConfig();
         REQUIRE(ReadText(config_path).find("dpapi:") == std::string::npos);
-        REQUIRE(ReadText(config_path).find("FAKESECRET_") != std::string::npos);
 
         // 设置页写入的凭证以密文落盘，重新加载后还原。
         REQUIRE(SetConfiguredAiAssistantString("token", "sk-ai-明文-token"));

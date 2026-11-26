@@ -14,7 +14,8 @@ struct Request
     std::string context;
     std::string identity;
     AiAssistantConfig config;
-    // A bounded snapshot of local candidates, used only by choice providers.
+    // 不再使用：只有已删除的「从候选里挑」模式会填它。保留这个字段是因为 src/ipc/ 里还有给它赋值的
+    // 代码，见 jev_candidate_policy.h 的说明。
     std::vector<std::string> candidates;
 };
 

@@ -10,6 +10,8 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+#include "ai/ai_assistant_settings.h"
+#include "ai/chat_protocol.h"
 #include "voice-input/voice_providers.h"
 
 using namespace ime_config_detail;
@@ -59,6 +61,43 @@ std::string ReapplyRealCredentials(std::string text, const std::map<std::string,
         }
     }
     return text;
+}
+
+// AI 联想的服务商只剩 openai / claude，旧版那组不分服务商的 endpoint / model / token 已经不在模板里，
+// 合并时会随旧键一起丢掉。满足 AiAssistant::ShouldAdoptLegacyEndpoint 时先把它们整组搬进 openai 槽位；
+// 已经不存在的服务商 id 不带过来，让模板里的 openai 生效。旧 token 键本身仍按凭证兜底原样留在文件里。
+void MigrateLegacyAiAssistant(std::map<std::string, std::string> &user_values,
+                              const std::map<std::string, std::string> &baseline_values)
+{
+    const auto id = [](const std::string &key) { return MakeTomlAssignmentId("ai_assistant", key); };
+    const auto text = [&](const std::string &key) {
+        const auto found = user_values.find(id(key));
+        return found == user_values.end() ? std::string() : UnquoteTomlScalar(found->second);
+    };
+    const auto provider = user_values.find(id("provider"));
+    if (provider != user_values.end() && !ChatProtocol::IsKnownProvider(UnquoteTomlScalar(provider->second)))
+        user_values.erase(provider);
+
+    const auto legacy_endpoint = user_values.find(id("endpoint"));
+    if (legacy_endpoint == user_values.end())
+        return;
+    const bool openai_slots_empty = text("endpoint_openai").empty() && text("model_openai").empty() &&
+                                    ChatProtocol::UsableToken(text("token_openai")).empty();
+    const auto legacy_token = user_values.find(id("token"));
+    const bool token_is_real =
+        legacy_token != user_values.end() && AssignmentHoldsRealCredential(id("token"), legacy_token->second);
+    // 没有基线就分不清地址是不是出厂默认值，按「没改过」算。
+    const auto baseline_endpoint = baseline_values.find(id("endpoint"));
+    const bool differs_from_factory_default =
+        baseline_endpoint != baseline_values.end() && baseline_endpoint->second != legacy_endpoint->second;
+    if (!AiAssistant::ShouldAdoptLegacyEndpoint(UnquoteTomlScalar(legacy_endpoint->second), openai_slots_empty,
+                                                token_is_real, differs_from_factory_default))
+        return;
+    user_values[id("endpoint_openai")] = legacy_endpoint->second;
+    if (const auto legacy_model = user_values.find(id("model")); legacy_model != user_values.end())
+        user_values[id("model_openai")] = legacy_model->second;
+    if (token_is_real)
+        user_values[id("token_openai")] = legacy_token->second;
 }
 
 // 这些键改过出厂默认值，但新默认只给新装用户：老用户的值哪怕仍等于旧默认，也是他一直在用的行为
@@ -134,6 +173,7 @@ std::string MergeTomlIntoTemplate(const std::string &template_text, std::map<std
     {
         user_values[translation_provider_id] = "\"\"";
     }
+    MigrateLegacyAiAssistant(user_values, baseline_values);
     struct ValuePatch
     {
         size_t begin;

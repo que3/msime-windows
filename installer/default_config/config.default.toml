@@ -660,90 +660,37 @@ lookup_candidate_ctrl_shift_enter = false # Ctrl+Shift+Enter 查询高亮候选�
 lookup_preedit_ctrl_alt_enter = false # Ctrl+Alt+Enter 查询当前预编辑；需先开启 enabled
 #
 # AI Assistant
-# AI 辅助
+# AI 联想：把分段拼音和上文发给你自己填的对话接口，由模型给出联想候选。
+# 没有任何内置地址：接口地址、模型、Token 都由你填写，可以是内网或本机的服务；地址空着就不会发请求。
 #
 [ai_assistant]
 enabled = false
-provider = "deepseek"
-# 请自行填写各提供商的 API Token，不要把真实密钥写进仓库。
-token = "FAKESECRET_e1f2g3h4i5j6k7l8m9n0"
-token_deepseek = "<YOUR_AI_TOKEN_DEEPSEEK>"
-token_openai = "<YOUR_AI_TOKEN_OPENAI>"
-token_siliconflow = "<YOUR_AI_TOKEN_SILICONFLOW>"
-token_groq = "<YOUR_AI_TOKEN_GROQ>"
-token_custom = "<YOUR_AI_TOKEN_CUSTOM>"
-token_minimax = "<YOUR_AI_TOKEN_MINIMAX>"
-token_moonshot = "<YOUR_AI_TOKEN_MOONSHOT>"
-token_zhipu = "<YOUR_AI_TOKEN_ZHIPU>"
-token_dashscope = "<YOUR_AI_TOKEN_DASHSCOPE>"
-token_volcengine = "<YOUR_AI_TOKEN_VOLCENGINE>"
-token_openrouter = "<YOUR_AI_TOKEN_OPENROUTER>"
-# Jev 从本地候选中选择推荐项，使用 TypeSafe Choice API
-token_jev = "<YOUR_AI_TOKEN_JEV>"
-endpoint ="https://api.deepseek.com/chat/completions"
-model = "deepseek-v4-flash"
-# 空槽位使用提供商默认值，旧版 endpoint/model 只归属于当前提供商
-endpoint_deepseek = ""
+# 服务商（接口协议）：
+# openai ：OpenAI 兼容的 Chat Completions（vLLM、Ollama、LM Studio、one-api 等网关都讲这个）
+# claude ：Anthropic Messages API
+provider = "openai"
+# 两个服务商各存一组接口地址、模型和 Token，切换服务商不会互相覆盖。
+# 接口地址填完整 URL，例如 http://192.168.1.10:8000/v1/chat/completions（claude 为 .../v1/messages）；
+# 只填到主机（http://192.168.1.10:8000）或 /v1 时会自动补全路径。Token 可以留空（不鉴权的服务）。
 endpoint_openai = ""
-endpoint_siliconflow = ""
-endpoint_groq = ""
-endpoint_custom = ""
-endpoint_minimax = ""
-endpoint_moonshot = ""
-endpoint_zhipu = ""
-endpoint_dashscope = ""
-endpoint_volcengine = ""
-endpoint_openrouter = ""
-endpoint_jev = ""
-# Ollama 连本机服务，不需要 Token，所以没有 token_ollama
-endpoint_ollama = ""
-model_deepseek = ""
 model_openai = ""
-model_siliconflow = ""
-model_groq = ""
-model_custom = ""
-model_minimax = ""
-model_moonshot = ""
-model_zhipu = ""
-model_dashscope = ""
-model_volcengine = ""
-model_openrouter = ""
-model_jev = ""
-model_ollama = ""
+token_openai = ""
+endpoint_claude = ""
+model_claude = ""
+token_claude = ""
 candidate_limit = 3
-# DeepSeek 思考强度: disabled | low | high | max，仅 DeepSeek 生效。开启后联想明显变慢。
-thinking = "disabled"
-# 请求里是否带 response_format={"type":"json_object"}，AI 联想与候选词翻译共用。
-# auto  ：按接口地址判断。本机（localhost/127.x/10.x/192.168.x/172.16-31.x）和未知服务不带，
-#         OpenAI、DeepSeek 等原生实现带上。不确定时保持这一档。
-# force ：一定带。只适合确认支持 JSON 模式的服务商，部分本地部署会因此直接拒绝请求。
-# off   ：一定不带，由 prompt 约束输出，解析侧兼容纯 JSON、代码块包裹和逐行作答。
-# 本机跑 LM Studio、vLLM、Ollama 等服务时若报 400 或不生效，改成 off。
+# 请求里是否带 response_format={"type":"json_object"}，只对 openai 生效。
+# auto  ：不带，由提示词约束输出；解析侧兼容纯 JSON、代码块包裹和逐行作答。不确定时保持这一档。
+# force ：一定带。只适合确认支持 JSON 模式的服务，部分本地部署会因此直接拒绝请求。
+# off   ：一定不带。
 json_mode = "auto"
-# 生成式模式下最后选过的服务商。provider 切到 jev 时它保持不变，切回生成式时据此恢复；
-# 旧配置没有这个键时跟随 provider。jev 不能填在这里。
-generate_provider = "deepseek"
+# 当前生效的提示词槽位：custom_1 | custom_2 | custom_3。槽位留空时使用内置的默认提示词。
 prompt_id = "custom_1"
-prompt = """你是一个中文全拼输入法联想引擎。输入为已经切分好的拼音数组、前文上下文和候选数量。
-
-优先生成与拼音严格对应的中文候选：若有 N 段拼音，首选必须尽量为 N 个汉字，每段拼音对应一个汉字，不得随意增删或改变读音。结合上下文、常用程度、语义完整性和固定搭配排序。
-
-若去掉分词后能明显组成更合理的英文单词、缩写、产品名或技术术语，如 `deep + seek → DeepSeek`、`git + hub → GitHub`，可优先返回英文；不要生造英文或做牵强匹配。
-
-只输出合法 JSON，不要解释或输出 Markdown：
-
-{
-"candidates": [
-{
-"text": "候选内容",
-"type": "chinese或english",
-"confidence": 0.98
-}
-]
-}
-
-候选按推荐程度降序排列，数量不超过指定上限；没有合理结果时返回空数组。"""
-# prompt 是旧版“自定义一”；首次修改后会写入下面的独立槽位。
+# prompt 是「自定义一」的出厂内容；在设置页改过自定义一之后，内容写入 prompt_custom_1，这里被清空。
+prompt = """你是拼音输入法的联想引擎。输入是 JSON：segmented_pinyin 是切分好的拼音，context 是上文，candidate_limit 是候选上限。
+结合上文猜用户想打的词句：每段拼音对应一个汉字；拼音明显是英文单词或术语时可给英文。
+只输出 JSON，不要解释：{"candidates":[{"text":"候选一"},{"text":"候选二"}]}
+按可能性从高到低，最多 candidate_limit 个；没把握就输出 {"candidates":[]}。"""
 prompt_custom_1 = ""
 prompt_custom_2 = ""
 prompt_custom_3 = ""

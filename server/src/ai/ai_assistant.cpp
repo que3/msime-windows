@@ -4,10 +4,8 @@
 #include "ai_assistant_reply.h"
 #include "ai_assistant_request.h"
 #include "chat_completions.h"
-#include "jev_client.h"
 
 #include <curl/curl.h>
-#include <nlohmann/json.hpp>
 #include <Windows.h>
 #include <fmt/format.h>
 #include <atomic>
@@ -20,10 +18,6 @@
 namespace
 {
 constexpr auto kIdleDelay = std::chrono::milliseconds(650);
-auto IdleDelay(const AiAssistant::Request &request)
-{
-    return request.config.provider == "jev" ? std::chrono::milliseconds(200) : kIdleDelay;
-}
 std::mutex g_mutex;
 std::condition_variable g_cv;
 std::thread g_worker;
@@ -38,53 +32,31 @@ AiAssistant::detail::SuggestionCache g_candidate_cache;
 std::function<void(const std::string &)> g_after_fetch_hook;
 #endif
 
-std::string Fetch(const AiAssistant::Request &request, uint64_t generation, Jev::Client &jev_client)
+// 写进日志的地址不带查询串：有的网关把 key 放在 ?api-key= 里。
+std::string LoggableEndpoint(const std::string &endpoint)
+{
+    return endpoint.substr(0, endpoint.find_first_of("?#"));
+}
+
+std::string Fetch(const AiAssistant::Request &request, uint64_t generation)
 {
     const auto &config = request.config;
-    const std::string token = AiAssistant::RequestToken(config.provider, config.token);
-    // 自建或转发的选择器可以不要 Key（如 OpenCode Zen 的免费模型），Jev 的 Token 交给 Jev::Client 判断；
-    // Ollama 这类本机服务本来就不鉴权，ProviderUsesToken 直接放行。
-    const bool token_missing =
-        token.empty() && config.provider != "jev" && AiAssistant::ProviderUsesToken(config.provider);
-    if (!config.enabled || token_missing || config.endpoint.empty() || config.model.empty() ||
-        request.pinyin_segments.empty() || !g_running || g_generation.load() != generation)
-    {
-        (void)0;
+    // 没开总开关、地址或模型没填时不联网，见 ShouldRequest。
+    if (!AiAssistant::detail::ShouldRequest(request) || !g_running || g_generation.load() != generation)
         return {};
-    }
 
-    if (config.provider == "jev")
-    {
-        // A single candidate leaves nothing to choose; skip sending the context off-device.
-        if (request.candidates.size() < 2)
-            return {};
-        try
-        {
-            const auto body =
-                Jev::BuildRequest(config.model, request.context, request.pinyin_segments, request.candidates);
-            const auto response = jev_client.Fetch(config.endpoint, config.token, body.dump(), [generation] {
-                return !g_running || g_generation.load() != generation;
-            });
-            if (!g_running || g_generation.load() != generation)
-                return {};
-            return response ? Jev::ParseChoice(*response, request.candidates) : std::string{};
-        }
-        catch (const std::exception &)
-        {
-            return {};
-        }
-    }
-    const nlohmann::json body = AiAssistant::detail::BuildRequestBody(request);
-    const auto fetched = ChatCompletions::FetchContent(
-        config.endpoint, token, body.dump(), AiAssistant::detail::RequestTimeoutMs(config),
-        [generation] { return !g_running || g_generation.load() != generation; });
+    const auto fetched =
+        ChatCompletions::Send(config.provider, config.endpoint, config.token,
+                              AiAssistant::detail::BuildChatRequest(request), AiAssistant::detail::kRequestTimeoutMs,
+                              [generation] { return !g_running || g_generation.load() != generation; });
     if (!g_running || g_generation.load() != generation || fetched.failure == ChatCompletions::Failure::Cancelled)
         return {};
     if (!fetched.content)
     {
-        // 联想失败不弹窗，但一定要留下可查的日志：以前这里什么都不记，用户反馈「不出候选」时
-        // 只能靠抓包猜。内容里不含 Token 和请求体。
-        spdlog::warn("AI 联想请求失败 model={} endpoint={} {}", config.model, config.endpoint,
+        // 联想失败不弹窗，但一定要留下可查的日志：用户反馈「不出候选」时这一行就是全部线索。
+        // 内容里不含 Token 和请求体。
+        spdlog::warn("AI 联想请求失败 provider={} model={} endpoint={} {}", config.provider, config.model,
+                     LoggableEndpoint(config.endpoint),
                      ChatCompletions::DescribeFailure(fetched.failure, fetched.detail));
         return {};
     }
@@ -104,7 +76,6 @@ std::string Fetch(const AiAssistant::Request &request, uint64_t generation, Jev:
 // observed 从 Start 时的代数开始：上一轮 Stop 之前留下的输入不属于这个 Worker。
 void WorkerLoop(uint64_t observed)
 {
-    Jev::Client jev_client;
     while (g_running)
     {
         std::unique_lock lock(g_mutex);
@@ -123,7 +94,7 @@ void WorkerLoop(uint64_t observed)
                 g_callback(*cached, request.identity, cached_generation);
             continue;
         }
-        auto target = g_last_input + IdleDelay(request);
+        auto target = g_last_input + kIdleDelay;
         while (g_running &&
                g_cv.wait_until(lock, target, [&] { return !g_running || g_generation.load() != observed; }))
         {
@@ -131,12 +102,12 @@ void WorkerLoop(uint64_t observed)
                 return;
             observed = g_generation.load();
             request = g_latest;
-            target = g_last_input + IdleDelay(request);
+            target = g_last_input + kIdleDelay;
         }
         lock.unlock();
         if (request.identity.empty())
             continue;
-        const std::string candidate = Fetch(request, observed, jev_client);
+        const std::string candidate = Fetch(request, observed);
 #if defined(MSIME_AI_ASSISTANT_TEST)
         if (g_after_fetch_hook)
             g_after_fetch_hook(candidate);

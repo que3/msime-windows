@@ -1,4 +1,4 @@
-#include <winsock2.h>
+#include "tests/includes/local_chat_server.h"
 
 #include "ai/ai_assistant.h"
 #include "ai/chat_completions.h"
@@ -18,135 +18,6 @@
 namespace
 {
 using namespace std::chrono_literals;
-
-class LocalChatServer
-{
-  public:
-    explicit LocalChatServer(bool hold_first = false) : hold_first_(hold_first)
-    {
-        WSADATA data{};
-        if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
-            throw std::runtime_error("WSAStartup failed");
-        const auto fail = [this](const char *message) {
-            if (listener_ != INVALID_SOCKET)
-                closesocket(listener_);
-            WSACleanup();
-            throw std::runtime_error(message);
-        };
-        listener_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (listener_ == INVALID_SOCKET)
-            fail("socket failed");
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        address.sin_port = 0;
-        if (bind(listener_, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0 || listen(listener_, 2) != 0)
-            fail("bind or listen failed");
-        int length = sizeof(address);
-        if (getsockname(listener_, reinterpret_cast<sockaddr *>(&address), &length) != 0)
-            fail("getsockname failed");
-        endpoint_ = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/v1/chat/completions";
-        worker_ = std::thread([this] { Run(); });
-    }
-
-    ~LocalChatServer()
-    {
-        stop_ = true;
-        ReleaseFirst();
-        if (worker_.joinable())
-            worker_.join();
-        if (first_worker_.joinable())
-            first_worker_.join();
-        closesocket(listener_);
-        WSACleanup();
-    }
-
-    const std::string &Endpoint() const
-    {
-        return endpoint_;
-    }
-
-    bool WaitForRequests(int count, std::chrono::milliseconds timeout = 5s)
-    {
-        std::unique_lock lock(mutex_);
-        return cv_.wait_for(lock, timeout, [&] { return accepted_ >= count; });
-    }
-
-    std::chrono::steady_clock::time_point SecondRequestAt()
-    {
-        std::lock_guard lock(mutex_);
-        return second_accepted_at_;
-    }
-
-    void ReleaseFirst()
-    {
-        {
-            std::lock_guard lock(mutex_);
-            first_released_ = true;
-        }
-        cv_.notify_all();
-    }
-
-  private:
-    void Reply(SOCKET client, int number)
-    {
-        if (hold_first_ && number == 1)
-        {
-            std::unique_lock lock(mutex_);
-            cv_.wait(lock, [&] { return first_released_ || stop_; });
-        }
-        const std::string content = number == 1 && hold_first_ ? "old" : "new";
-        const std::string body = "{\"choices\":[{\"message\":{\"content\":\"{\\\"candidates\\\":[{\\\"text\\\":\\\"" +
-                                 content + "\\\"}]}\"}}]}";
-        const std::string response =
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
-            "\r\nConnection: close\r\n\r\n" + body;
-        send(client, response.data(), static_cast<int>(response.size()), 0);
-        closesocket(client);
-    }
-
-    void Run()
-    {
-        while (!stop_)
-        {
-            fd_set readers;
-            FD_ZERO(&readers);
-            FD_SET(listener_, &readers);
-            timeval timeout{0, 100000};
-            if (select(0, &readers, nullptr, nullptr, &timeout) <= 0)
-                continue;
-            SOCKET client = accept(listener_, nullptr, nullptr);
-            if (client == INVALID_SOCKET)
-                continue;
-            char request[4096];
-            recv(client, request, sizeof(request), 0);
-            int number;
-            {
-                std::lock_guard lock(mutex_);
-                number = ++accepted_;
-                if (number == 2)
-                    second_accepted_at_ = std::chrono::steady_clock::now();
-            }
-            cv_.notify_all();
-            if (hold_first_ && number == 1)
-                first_worker_ = std::thread([this, client, number] { Reply(client, number); });
-            else
-                Reply(client, number);
-        }
-    }
-
-    SOCKET listener_ = INVALID_SOCKET;
-    std::thread worker_;
-    std::thread first_worker_;
-    std::string endpoint_;
-    bool hold_first_ = false;
-    std::atomic<bool> stop_{false};
-    std::mutex mutex_;
-    std::condition_variable cv_;
-    int accepted_ = 0;
-    std::chrono::steady_clock::time_point second_accepted_at_{};
-    bool first_released_ = false;
-};
 
 struct CurlScope
 {
@@ -228,6 +99,195 @@ TEST_CASE(chat_request_timeout_remains_distinct_from_cancellation)
     REQUIRE(!result.content.has_value());
 }
 
+TEST_CASE(chat_send_normalizes_the_endpoint_and_speaks_openai)
+{
+    CurlScope curl;
+    LocalChatServer server;
+    ChatProtocol::Request request;
+    request.model = "test-model";
+    request.system = "system prompt";
+    request.user = "hello";
+    request.max_tokens = 200;
+    // 只填到主机：补成 /v1/chat/completions。
+    const auto result = ChatCompletions::Send("openai", server.Base(), "sk-test", request, 5000);
+    REQUIRE(result.failure == ChatCompletions::Failure::None);
+    REQUIRE(result.content.has_value());
+    const auto requests = server.Requests();
+    REQUIRE_EQ(requests.size(), size_t{1});
+    REQUIRE(requests[0].rfind("POST /v1/chat/completions ", 0) == 0);
+    REQUIRE(requests[0].find("Authorization: Bearer sk-test") != std::string::npos);
+    REQUIRE(requests[0].find("x-api-key") == std::string::npos);
+    REQUIRE(requests[0].find("\"max_tokens\":200") != std::string::npos);
+    REQUIRE(requests[0].find("\"stream\":false") != std::string::npos);
+}
+
+TEST_CASE(chat_send_speaks_the_claude_messages_api)
+{
+    CurlScope curl;
+    LocalChatServer server;
+    ChatProtocol::Request request;
+    request.model = "test-claude";
+    request.system = "system prompt";
+    request.user = "hello";
+    request.max_tokens = 200;
+    // /v1 结尾：claude 补 /messages。
+    const auto result = ChatCompletions::Send("claude", server.Base() + "/v1", "sk-ant-test", request, 5000);
+    REQUIRE(result.failure == ChatCompletions::Failure::None);
+    REQUIRE(result.content.has_value());
+    REQUIRE(result.content->find("new") != std::string::npos);
+    const auto requests = server.Requests();
+    REQUIRE_EQ(requests.size(), size_t{1});
+    REQUIRE(requests[0].rfind("POST /v1/messages ", 0) == 0);
+    REQUIRE(requests[0].find("x-api-key: sk-ant-test") != std::string::npos);
+    REQUIRE(requests[0].find("anthropic-version: 2023-06-01") != std::string::npos);
+    REQUIRE(requests[0].find("Authorization:") == std::string::npos);
+    REQUIRE(requests[0].find("\"system\":\"system prompt\"") != std::string::npos);
+    REQUIRE(requests[0].find("\"max_tokens\":200") != std::string::npos);
+}
+
+TEST_CASE(chat_send_omits_credentials_for_an_empty_or_placeholder_token)
+{
+    CurlScope curl;
+    LocalChatServer server;
+    ChatProtocol::Request request;
+    request.model = "test-model";
+    request.user = "hello";
+    for (const char *token : {"", "  ", "<YOUR_AI_TOKEN_OPENAI>", "FAKESECRET_e1f2g3h4i5j6k7l8m9n0"})
+    {
+        REQUIRE(ChatCompletions::Send("openai", server.Endpoint(), token, request, 5000).content.has_value());
+        REQUIRE(ChatCompletions::Send("claude", server.Base(), token, request, 5000).content.has_value());
+    }
+    for (const std::string &raw : server.Requests())
+    {
+        REQUIRE(raw.find("Authorization:") == std::string::npos);
+        REQUIRE(raw.find("x-api-key") == std::string::npos);
+    }
+}
+
+TEST_CASE(chat_send_without_a_usable_endpoint_never_touches_the_network)
+{
+    CurlScope curl;
+    LocalChatServer server;
+    ChatProtocol::Request request;
+    request.model = "test-model";
+    request.user = "hello";
+    for (const char *endpoint : {"", "   ", "127.0.0.1:8000/v1", "ftp://127.0.0.1/v1", "not a url"})
+    {
+        for (const char *provider : {"openai", "claude"})
+        {
+            const auto result = ChatCompletions::Send(provider, endpoint, "sk-test", request, 5000);
+            REQUIRE(!result.content.has_value());
+            REQUIRE(result.failure == ChatCompletions::Failure::Request);
+            REQUIRE(!result.detail.empty());
+        }
+    }
+    REQUIRE(!server.WaitForRequests(1, 200ms));
+}
+
+TEST_CASE(chat_send_strips_reasoning_and_reports_thinking_only_replies)
+{
+    CurlScope curl;
+    LocalChatServer server;
+    ChatProtocol::Request request;
+    request.model = "test-model";
+    request.user = "hello";
+    server.SetReplyText("<think>想一下</think>正文");
+    const auto stripped = ChatCompletions::Send("openai", server.Endpoint(), "", request, 5000);
+    REQUIRE(stripped.content.has_value());
+    REQUIRE_EQ(*stripped.content, std::string("正文"));
+
+    server.SetReplyText("<think>没闭合的思考");
+    const auto thinking_only = ChatCompletions::Send("claude", server.Base(), "", request, 5000);
+    REQUIRE(!thinking_only.content.has_value());
+    REQUIRE(thinking_only.failure == ChatCompletions::Failure::EmptyContent);
+}
+
+namespace
+{
+// 一份能发请求的联想输入：总开关开着，地址指向回环上的假服务。
+AiAssistant::Request UsableAssistantRequest(const LocalChatServer &server, const std::string &identity)
+{
+    AiAssistant::Request request;
+    request.identity = identity;
+    request.pinyin_segments = {"ni"};
+    request.config.enabled = true;
+    request.config.provider = "openai";
+    request.config.endpoint = server.Endpoint();
+    request.config.model = "test-model";
+    return request;
+}
+} // namespace
+
+// 没开总开关、地址没填、地址不是 http(s)、模型没填：worker 等过防抖之后一个请求都不发。
+TEST_CASE(ai_assistant_sends_nothing_when_disabled_or_unconfigured)
+{
+    LocalChatServer server;
+    std::atomic<int> callbacks{0};
+    AiAssistant::Start([&](const std::string &, const std::string &, uint64_t) { ++callbacks; });
+    AssistantScope assistant;
+
+    auto disabled = UsableAssistantRequest(server, "disabled");
+    disabled.config.enabled = false;
+    AiAssistant::OnInputChanged(disabled);
+    REQUIRE(!server.WaitForRequests(1, 1200ms));
+
+    auto no_endpoint = UsableAssistantRequest(server, "no-endpoint");
+    no_endpoint.config.endpoint.clear();
+    AiAssistant::OnInputChanged(no_endpoint);
+    REQUIRE(!server.WaitForRequests(1, 1200ms));
+
+    auto bad_endpoint = UsableAssistantRequest(server, "bad-endpoint");
+    bad_endpoint.config.endpoint = server.Endpoint().substr(7); // 去掉 http://
+    AiAssistant::OnInputChanged(bad_endpoint);
+    REQUIRE(!server.WaitForRequests(1, 1200ms));
+
+    auto no_model = UsableAssistantRequest(server, "no-model");
+    no_model.config.model.clear();
+    AiAssistant::OnInputChanged(no_model);
+    REQUIRE(!server.WaitForRequests(1, 1200ms));
+    REQUIRE(callbacks == 0);
+
+    // 同一个 worker，配置齐了就发。
+    AiAssistant::OnInputChanged(UsableAssistantRequest(server, "usable"));
+    REQUIRE(server.WaitForRequests(1));
+}
+
+// Token 是可选的：不鉴权的本机或内网服务照样能出候选，请求里不带鉴权头。
+TEST_CASE(ai_assistant_works_without_a_token_and_with_claude)
+{
+    for (const char *provider : {"openai", "claude"})
+    {
+        LocalChatServer server;
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::vector<std::string> callbacks;
+        AiAssistant::Start([&](const std::string &candidate, const std::string &, uint64_t) {
+            {
+                std::lock_guard lock(mutex);
+                callbacks.push_back(candidate);
+            }
+            cv.notify_all();
+        });
+        AssistantScope assistant;
+        auto request = UsableAssistantRequest(server, provider);
+        request.config.provider = provider;
+        request.config.endpoint = server.Base();
+        AiAssistant::OnInputChanged(request);
+        std::unique_lock lock(mutex);
+        REQUIRE(cv.wait_for(lock, 5s, [&] { return !callbacks.empty(); }));
+        REQUIRE_EQ(callbacks.front(), std::string("new"));
+        lock.unlock();
+        const auto requests = server.Requests();
+        REQUIRE_EQ(requests.size(), size_t{1});
+        REQUIRE(requests[0].rfind(std::string("POST ") +
+                                      (std::string(provider) == "claude" ? "/v1/messages " : "/v1/chat/completions "),
+                                  0) == 0);
+        REQUIRE(requests[0].find("Authorization:") == std::string::npos);
+        REQUIRE(requests[0].find("x-api-key") == std::string::npos);
+        REQUIRE(requests[0].find("segmented_pinyin") != std::string::npos);
+    }
+}
+
 TEST_CASE(ai_assistant_discards_stale_transfer_and_retries_same_request)
 {
     LocalChatServer server(true);
@@ -246,7 +306,7 @@ TEST_CASE(ai_assistant_discards_stale_transfer_and_retries_same_request)
     request.identity = "test";
     request.pinyin_segments = {"ni"};
     request.config.enabled = true;
-    request.config.provider = "custom";
+    request.config.provider = "openai";
     request.config.token = "test-token";
     request.config.endpoint = server.Endpoint();
     request.config.model = "test-model";
@@ -300,7 +360,7 @@ TEST_CASE(ai_assistant_discards_completed_reply_after_generation_changes)
     request.identity = "same-cache-key";
     request.pinyin_segments = {"ni"};
     request.config.enabled = true;
-    request.config.provider = "custom";
+    request.config.provider = "openai";
     request.config.token = "test-token";
     request.config.endpoint = server.Endpoint();
     request.config.model = "test-model";
@@ -340,7 +400,7 @@ TEST_CASE(ai_assistant_restart_ignores_input_from_before_stop)
     request.identity = "before-stop";
     request.pinyin_segments = {"ni"};
     request.config.enabled = true;
-    request.config.provider = "custom";
+    request.config.provider = "openai";
     request.config.token = "test-token";
     request.config.endpoint = server.Endpoint();
     request.config.model = "test-model";
@@ -365,7 +425,7 @@ TEST_CASE(ai_assistant_stop_cancels_active_transfer)
     request.identity = "test";
     request.pinyin_segments = {"ni"};
     request.config.enabled = true;
-    request.config.provider = "custom";
+    request.config.provider = "openai";
     request.config.token = "test-token";
     request.config.endpoint = server.Endpoint();
     request.config.model = "test-model";

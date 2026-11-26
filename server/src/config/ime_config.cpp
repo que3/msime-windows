@@ -23,7 +23,8 @@
 #include "engine/contracts/input_state_shortcuts.h"
 #include "statistics/stats_store.h"
 #include "voice-input/voice_providers.h"
-#include "ai/chat_request_params.h"
+#include "ai/ai_assistant_settings.h"
+#include "ai/chat_protocol.h"
 #include "cloud/bilibili_translation.h"
 
 using namespace ime_config_detail;
@@ -259,6 +260,19 @@ namespace
 {
 bool g_persist_asr_token_slot = false;
 bool g_persist_polish_token_slot = false;
+// 加载时发现的旧版 [ai_assistant] 残留，由 PersistAiAssistantMigration 写回 config.toml。
+struct AiAssistantMigration
+{
+    // 旧版那组不分服务商的 endpoint / model / token 已经搬进 openai 槽位，要把槽位落盘。
+    bool adopted = false;
+    // 旧 endpoint / model 键里还有值，要清空：它们在新版里没有含义，留着会在用户清空 openai 槽位后
+    // 又被搬回来。
+    bool clear_endpoint = false;
+    bool clear_model = false;
+    // provider 是已经不存在的服务商 id，要改写成归一后的值。
+    bool rewrite_provider = false;
+};
+AiAssistantMigration g_ai_assistant_migration;
 } // namespace
 
 namespace ime_config_detail
@@ -284,9 +298,6 @@ std::optional<std::filesystem::file_time_type> g_config_last_write_time;
 // 那时 last_write_time 相等但内容已经变了。只在时间戳没变时用它补一次判定。
 std::optional<std::uintmax_t> g_config_last_size;
 std::optional<uint64_t> g_config_last_content_hash;
-// ai_providers.json 的修改时间。服务商注册表不在 config.toml 里，只看 config.toml 的修改时间会漏掉它的变化。
-std::optional<std::filesystem::file_time_type> g_provider_store_last_write_time;
-bool g_provider_store_seen = false;
 } // namespace
 
 namespace ime_config_detail
@@ -347,31 +358,21 @@ bool IsValidTranslationTargetLanguage(const std::string &language)
 }
 } // namespace ime_config_detail
 
-namespace
-{
-const std::vector<std::string_view> &AiAssistantProviders()
-{
-    return AiAssistant::ProviderStore::BuiltinProviderIds();
-}
-
-// 服务商已下线的旧默认模型。用户配置里残留这些值时按空槽位处理，跟随当前默认值。
-bool IsRetiredAiAssistantDefaultModel(std::string_view provider, std::string_view model)
-{
-    return provider == "groq" && model == "llama-3.3-70b-versatile";
-}
-} // namespace
-
 namespace ime_config_detail
 {
-std::string AiAssistantTokenSlotKey(std::string_view provider)
+void ResolveAiAssistantActiveSlots()
 {
-    const std::string id = VoiceInput::NormalizeProviderId(provider);
-    for (const auto known : AiAssistantProviders())
-    {
-        if (id == known)
-            return "token_" + id;
-    }
-    return {};
+    g_ai_assistant.endpoint = g_ai_assistant.endpoints[g_ai_assistant.provider];
+    g_ai_assistant.model = g_ai_assistant.models[g_ai_assistant.provider];
+    g_ai_assistant.token = g_ai_assistant.tokens[g_ai_assistant.provider];
+}
+
+void ResolveAiAssistantPrompt()
+{
+    const std::string &slot = g_ai_assistant.prompt_id == "custom_2"   ? g_ai_assistant.prompt_custom_2
+                              : g_ai_assistant.prompt_id == "custom_3" ? g_ai_assistant.prompt_custom_3
+                                                                       : g_ai_assistant.prompt_custom_1;
+    g_ai_assistant.prompt = AiAssistant::EffectivePrompt(slot);
 }
 } // namespace ime_config_detail
 
@@ -431,14 +432,6 @@ void RememberConfigWriteTime()
         g_config_last_size.reset();
         g_config_last_content_hash.reset();
     }
-}
-
-void RememberProviderStoreWriteTime()
-{
-    std::error_code error;
-    const auto write_time = std::filesystem::last_write_time(AiAssistant::ProviderStore::StorePath(), error);
-    g_provider_store_last_write_time = error ? std::nullopt : std::optional(write_time);
-    g_provider_store_seen = true;
 }
 } // namespace ime_config_detail
 
@@ -989,111 +982,71 @@ bool LoadImeConfig()
         }
         PublishVoiceInput(std::move(voice));
         g_ai_assistant.enabled = tbl["ai_assistant"]["enabled"].value_or(false);
-        // The provider registry lives in the data directory (ai_providers.json) and has to be read
-        // before the active provider is validated: an id the user added there is not one of the
-        // built-in slots, and checking only those would reset it to deepseek on every load.
-        if (const auto stored = AiAssistant::ProviderStore::Load())
-        {
-            g_ai_assistant.providers = *stored;
-        }
-        else
-        {
-            g_ai_assistant.providers = AiAssistant::ProviderStore::SeedBuiltins();
-            AiAssistant::ProviderStore::Save(g_ai_assistant.providers);
-        }
-        RememberProviderStoreWriteTime();
-        g_ai_assistant.provider =
-            VoiceInput::NormalizeProviderId(tbl["ai_assistant"]["provider"].value_or(std::string("deepseek")));
-        const auto registered = [](const std::string &id) {
-            return std::any_of(g_ai_assistant.providers.begin(), g_ai_assistant.providers.end(),
-                               [&id](const AiAssistant::AiProvider &entry) { return entry.id == id; });
+        // 服务商只有 openai / claude。旧配置里别的 id（deepseek、jev、自建服务商……）一律按 openai 处理。
+        const std::string stored_ai_provider = tbl["ai_assistant"]["provider"].value_or(std::string());
+        g_ai_assistant.provider = ChatProtocol::NormalizeProvider(stored_ai_provider);
+        const auto trimmed = [](const std::string &value) {
+            const size_t begin = value.find_first_not_of(" \t\r\n");
+            if (begin == std::string::npos)
+                return std::string();
+            return value.substr(begin, value.find_last_not_of(" \t\r\n") - begin + 1);
         };
-        if (AiAssistantTokenSlotKey(g_ai_assistant.provider).empty() && !registered(g_ai_assistant.provider))
-            g_ai_assistant.provider = "deepseek";
-        // 生成式记的上次服务商只在它是合法 id 时才算数，旧配置里没有这个键时跟随当前 provider。
-        g_ai_assistant.generate_provider =
-            VoiceInput::NormalizeProviderId(tbl["ai_assistant"]["generate_provider"].value_or(std::string()));
-        const bool generate_known = AiAssistantTokenSlotKey(g_ai_assistant.generate_provider) != "" ||
-                                    std::any_of(g_ai_assistant.providers.begin(), g_ai_assistant.providers.end(),
-                                                [](const AiAssistant::AiProvider &entry) {
-                                                    return entry.id == g_ai_assistant.generate_provider;
-                                                });
-        if (!generate_known || g_ai_assistant.generate_provider == "jev")
-            g_ai_assistant.generate_provider =
-                g_ai_assistant.provider == "jev" ? std::string("deepseek") : g_ai_assistant.provider;
-        g_ai_assistant.token = tbl["ai_assistant"]["token"].value_or(std::string());
-        g_ai_assistant.tokens.clear();
-        for (const auto provider : AiAssistantProviders())
+        for (const std::string_view provider : AiAssistant::kProviderIds)
         {
             const std::string id(provider);
-            g_ai_assistant.tokens[id] =
-                VoiceInput::UsableToken(tbl["ai_assistant"][AiAssistantTokenSlotKey(id)].value_or(std::string()));
-        }
-        // Registry providers keep their token in config.toml as well, as token_<id>: that key is
-        // DPAPI-protected and survives template merges as a credential.
-        for (const auto &entry : g_ai_assistant.providers)
-        {
-            if (!AiAssistant::ProviderStore::IsBuiltinProvider(entry.id))
-                g_ai_assistant.tokens[entry.id] =
-                    VoiceInput::UsableToken(tbl["ai_assistant"]["token_" + entry.id].value_or(std::string()));
-        }
-        {
-            std::string &stored = g_ai_assistant.tokens[g_ai_assistant.provider];
-            if (stored.empty())
-                stored = VoiceInput::UsableToken(g_ai_assistant.token);
-            g_ai_assistant.token = stored;
-        }
-        g_ai_assistant.endpoint =
-            tbl["ai_assistant"]["endpoint"].value_or(std::string("https://api.deepseek.com/chat/completions"));
-        g_ai_assistant.model = tbl["ai_assistant"]["model"].value_or(std::string("deepseek-v4-flash"));
-        const AiAssistantConfig ai_defaults;
-        g_ai_assistant.endpoints = ai_defaults.endpoints;
-        g_ai_assistant.models = ai_defaults.models;
-        for (const auto provider : AiAssistantProviders())
-        {
-            const std::string id(provider);
-            const auto load_slot = [&](const std::string &key, const std::string &legacy, std::string &target) {
-                // 空值和服务商已下线的旧默认模型都表示「用默认值」：早于 #610 的版本会把默认值原样写盘。
-                const auto usable = [&](const std::string &value) {
-                    return !value.empty() && !(key == "model" && IsRetiredAiAssistantDefaultModel(id, value));
-                };
-                const std::string stored = tbl["ai_assistant"][key + "_" + id].value_or(std::string());
-                if (usable(stored))
-                    target = stored;
-                else if (id == g_ai_assistant.provider && usable(legacy))
-                    target = legacy;
+            const auto slot = [&](const char *field) {
+                return tbl["ai_assistant"][AiAssistant::SlotKey(field, id)].value_or(std::string());
             };
-            load_slot("endpoint", g_ai_assistant.endpoint, g_ai_assistant.endpoints[id]);
-            load_slot("model", g_ai_assistant.model, g_ai_assistant.models[id]);
+            g_ai_assistant.endpoints[id] = trimmed(slot("endpoint"));
+            g_ai_assistant.models[id] = trimmed(slot("model"));
+            // 旧模板的占位符（<YOUR_AI_TOKEN_OPENAI>）不是凭据。
+            g_ai_assistant.tokens[id] = ChatProtocol::UsableToken(slot("token"));
         }
-        g_ai_assistant.endpoint = g_ai_assistant.endpoints[g_ai_assistant.provider];
-        g_ai_assistant.model = g_ai_assistant.models[g_ai_assistant.provider];
-        // Registry-only providers have no endpoint_/model_ slot that survives an upgrade; their
-        // values come from the store.
-        AiAssistant::ProviderStore::ResolveActive(g_ai_assistant.active, g_ai_assistant.endpoint, g_ai_assistant.model,
-                                                  g_ai_assistant.provider, g_ai_assistant.providers);
-        const int ai_limit = tbl["ai_assistant"]["candidate_limit"].value_or(3);
-        g_ai_assistant.candidate_limit = ai_limit >= 1 && ai_limit <= 10 ? ai_limit : 3;
-        g_ai_assistant.thinking = tbl["ai_assistant"]["thinking"].value_or(std::string("disabled"));
-        if (!VoiceInput::IsValidThinkingLevel(g_ai_assistant.thinking))
-            g_ai_assistant.thinking = "disabled";
-        // 旧配置里没有这个键，缺省按 auto：本机地址与未知服务不带 response_format，
-        // 原生实现照旧带上，升级后行为对已有的云端用户不变。
+        {
+            // 旧版那组不分服务商的 endpoint / model / token，规则见 AiAssistant::ShouldAdoptLegacyEndpoint。
+            // 这里拿不到旧版出厂默认值，分不清地址是不是用户自己填的，所以只认「带着真 Token」这一条；
+            // 升级安装走模板合并（ime_config_template.cpp），那边有基线可比。
+            const std::string legacy_endpoint = trimmed(tbl["ai_assistant"]["endpoint"].value_or(std::string()));
+            const std::string legacy_model = trimmed(tbl["ai_assistant"]["model"].value_or(std::string()));
+            const std::string legacy_token =
+                ChatProtocol::UsableToken(tbl["ai_assistant"]["token"].value_or(std::string()));
+            const std::string openai = ChatProtocol::kProviderOpenAi;
+            const bool openai_slots_empty = g_ai_assistant.endpoints[openai].empty() &&
+                                            g_ai_assistant.models[openai].empty() &&
+                                            g_ai_assistant.tokens[openai].empty();
+            g_ai_assistant_migration = {};
+            if (AiAssistant::ShouldAdoptLegacyEndpoint(legacy_endpoint, openai_slots_empty, !legacy_token.empty(),
+                                                       false))
+            {
+                g_ai_assistant.endpoints[openai] = legacy_endpoint;
+                g_ai_assistant.models[openai] = legacy_model;
+                g_ai_assistant.tokens[openai] = legacy_token;
+                g_ai_assistant_migration.adopted = true;
+            }
+            g_ai_assistant_migration.clear_endpoint = !legacy_endpoint.empty();
+            g_ai_assistant_migration.clear_model = !legacy_model.empty();
+            g_ai_assistant_migration.rewrite_provider =
+                !stored_ai_provider.empty() && stored_ai_provider != g_ai_assistant.provider;
+        }
+        ResolveAiAssistantActiveSlots();
+        const int ai_limit = tbl["ai_assistant"]["candidate_limit"].value_or(AiAssistant::kDefaultCandidateLimit);
+        g_ai_assistant.candidate_limit =
+            ai_limit >= AiAssistant::kMinCandidateLimit && ai_limit <= AiAssistant::kMaxCandidateLimit
+                ? ai_limit
+                : AiAssistant::kDefaultCandidateLimit;
         g_ai_assistant.json_mode =
-            ChatCompletions::NormalizeJsonMode(tbl["ai_assistant"]["json_mode"].value_or(std::string("auto")));
-        const std::string legacy_ai_prompt = tbl["ai_assistant"]["prompt"].value_or(g_ai_assistant.prompt);
+            AiAssistant::NormalizeJsonMode(tbl["ai_assistant"]["json_mode"].value_or(std::string("auto")));
+        // prompt 键是「自定义一」的出厂内容：用户没改过自定义一时沿用它，改过之后它被清空。
+        const std::string factory_ai_prompt = tbl["ai_assistant"]["prompt"].value_or(std::string());
         g_ai_assistant.prompt_id = tbl["ai_assistant"]["prompt_id"].value_or(std::string("custom_1"));
-        if (g_ai_assistant.prompt_id != "custom_1" && g_ai_assistant.prompt_id != "custom_2" &&
-            g_ai_assistant.prompt_id != "custom_3")
+        if (!AiAssistant::IsValidPromptId(g_ai_assistant.prompt_id))
             g_ai_assistant.prompt_id = "custom_1";
         g_ai_assistant.prompt_custom_1 = tbl["ai_assistant"]["prompt_custom_1"].value_or(std::string());
         if (g_ai_assistant.prompt_custom_1.empty())
-            g_ai_assistant.prompt_custom_1 = legacy_ai_prompt;
+            g_ai_assistant.prompt_custom_1 = factory_ai_prompt;
         g_ai_assistant.prompt_custom_2 = tbl["ai_assistant"]["prompt_custom_2"].value_or(std::string());
         g_ai_assistant.prompt_custom_3 = tbl["ai_assistant"]["prompt_custom_3"].value_or(std::string());
-        g_ai_assistant.prompt = g_ai_assistant.prompt_id == "custom_2"   ? g_ai_assistant.prompt_custom_2
-                                : g_ai_assistant.prompt_id == "custom_3" ? g_ai_assistant.prompt_custom_3
-                                                                         : g_ai_assistant.prompt_custom_1;
+        ResolveAiAssistantPrompt();
         g_tencent_tmt.enabled = tbl["tencent_tmt"]["enabled"].value_or(false);
         g_tencent_tmt.secret_id = tbl["tencent_tmt"]["secret_id"].value_or(std::string());
         g_tencent_tmt.secret_key = tbl["tencent_tmt"]["secret_key"].value_or(std::string());
@@ -1213,6 +1166,35 @@ void PersistSeededVoiceInputTokenSlots()
     }
 }
 
+// 把加载时做的 [ai_assistant] 迁移写回 config.toml，这样它只发生一次：槽位落盘，旧键清空，
+// provider 改成归一后的 id。旧版的 token 键不动（凭据从不主动删），没有旧 endpoint 它不会再被读到。
+// 只在进程启动时调用：运行期间的重载发生在各个轮询线程上，那里不写配置；期间换进来的旧配置
+// （恢复备份）先按内存里的迁移结果生效，下次启动时落盘。
+void PersistAiAssistantMigration()
+{
+    const AiAssistantMigration migration = g_ai_assistant_migration;
+    g_ai_assistant_migration = {};
+    std::vector<ConfigValueUpdate> updates;
+    if (migration.adopted)
+    {
+        const std::string openai = ChatProtocol::kProviderOpenAi;
+        updates.push_back({"ai_assistant", AiAssistant::SlotKey("endpoint", openai),
+                           EscapeTomlBasicString(g_ai_assistant.endpoints[openai])});
+        updates.push_back({"ai_assistant", AiAssistant::SlotKey("model", openai),
+                           EscapeTomlBasicString(g_ai_assistant.models[openai])});
+        updates.push_back({"ai_assistant", AiAssistant::SlotKey("token", openai),
+                           EscapeTomlBasicString(g_ai_assistant.tokens[openai])});
+    }
+    if (migration.clear_endpoint)
+        updates.push_back({"ai_assistant", "endpoint", EscapeTomlBasicString("")});
+    if (migration.clear_model)
+        updates.push_back({"ai_assistant", "model", EscapeTomlBasicString("")});
+    if (migration.rewrite_provider)
+        updates.push_back({"ai_assistant", "provider", EscapeTomlBasicString(g_ai_assistant.provider)});
+    if (!updates.empty())
+        WriteConfiguredValues(updates);
+}
+
 void MigrateLegacyVoiceInputConfig()
 {
     VoiceInputConfig voice = SnapshotVoiceInput();
@@ -1282,7 +1264,6 @@ SchemeType ParseScheme(const std::string &value)
 void InvalidateImeConfigWriteTime()
 {
     g_config_last_write_time.reset();
-    g_provider_store_seen = false;
 }
 
 void InitImeConfig()
@@ -1326,6 +1307,7 @@ void InitImeConfig()
         }
         PublishVoiceInput(std::move(voice));
         PersistSeededVoiceInputTokenSlots();
+        PersistAiAssistantMigration();
         ProtectPlaintextCredentials();
 #ifdef FANY_DEBUG
         (void)0;
@@ -1367,15 +1349,7 @@ bool ReloadImeConfigIfChanged()
             config_changed = true;
         }
     }
-    bool store_changed = false;
-    if (!error && !config_changed && g_provider_store_seen)
-    {
-        std::error_code store_error;
-        const auto store_time = std::filesystem::last_write_time(AiAssistant::ProviderStore::StorePath(), store_error);
-        const auto current = store_error ? std::nullopt : std::optional(store_time);
-        store_changed = current != g_provider_store_last_write_time;
-    }
-    if (!config_changed && !store_changed)
+    if (!config_changed)
     {
         return false;
     }

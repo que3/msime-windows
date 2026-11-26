@@ -1,59 +1,40 @@
 #include "ai_assistant_request.h"
-#include "chat_completions.h"
-#include "chat_request_params.h"
+#include "ai_assistant_settings.h"
 
-#include "voice-input/voice_providers.h"
+#include <nlohmann/json.hpp>
 
 namespace AiAssistant::detail
 {
-nlohmann::json BuildRequestBody(const Request &request)
+bool IsReady(const AiAssistantConfig &config)
 {
-    const auto &config = request.config;
-    // Which vendor answers is a property of the endpoint, not of the label in the settings UI: a
-    // slot can hold any OpenAI-compatible endpoint, and DeepSeek's thinking.type makes MiniMax
-    // reject the request outright instead of silently returning no suggestion.
-    const auto vendor = VoiceInput::VendorForRequest(config.provider, config.endpoint);
-    const bool openai_reasoning = ChatCompletions::IsOpenAiReasoningRequest(config.provider, config.model);
-    const bool thinking = vendor == VoiceInput::ChatVendor::DeepSeek &&
-                          VoiceInput::IsValidThinkingLevel(config.thinking) && config.thinking != "disabled";
-    nlohmann::json input = {{"segmented_pinyin", request.pinyin_segments},
-                            {"context", request.context},
-                            {"candidate_limit", config.candidate_limit}};
-    nlohmann::json body = {
-        {"model", config.model},
-        {"stream", false},
-        {"messages",
-         {{{"role", "system"}, {"content", config.prompt}}, {{"role", "user"}, {"content", input.dump()}}}}};
-    // 本地部署与未知服务默认不带，见 ChatCompletions::JsonMode。
-    if (ChatCompletions::UsesJsonResponseFormat(config.json_mode, config.endpoint))
-        body["response_format"] = {{"type", "json_object"}};
-    if (!openai_reasoning)
-        body["temperature"] = 0.2;
-    // Reasoning tokens count against the output limit and can leave no room for JSON.
-    ChatCompletions::SetTokenLimit(body, config.provider, thinking || openai_reasoning ? 8192 : 512);
-    if (thinking)
-    {
-        body["thinking"] = {{"type", "enabled"}};
-        body["reasoning_effort"] = config.thinking;
-    }
-    else if (openai_reasoning)
-    {
-        body["reasoning_effort"] = ChatCompletions::kOpenAiReasoningEffort;
-    }
-    else if (vendor == VoiceInput::ChatVendor::DeepSeek)
-    {
-        // DeepSeek thinking can add hundreds of reasoning tokens and noticeably delay
-        // an IME suggestion. Every other service gets a plain OpenAI-compatible request.
-        body["thinking"] = {{"type", "disabled"}};
-    }
-    return body;
+    if (!config.enabled || config.model.empty())
+        return false;
+    return !ChatProtocol::NormalizeEndpoint(ChatProtocol::KindOfProvider(config.provider), config.endpoint).empty();
 }
 
-long RequestTimeoutMs(const AiAssistantConfig &config)
+bool ShouldRequest(const Request &request)
 {
-    return VoiceInput::UsesDeepSeekThinking(config.provider, config.endpoint, config.thinking) ||
-                   ChatCompletions::IsOpenAiReasoningRequest(config.provider, config.model)
-               ? ChatCompletions::kReasoningTimeoutMs
-               : ChatCompletions::kDefaultTimeoutMs;
+    return IsReady(request.config) && !request.pinyin_segments.empty();
+}
+
+ChatProtocol::Request BuildChatRequest(const Request &request)
+{
+    const auto &config = request.config;
+    const nlohmann::json input = {{"segmented_pinyin", request.pinyin_segments},
+                                  {"context", request.context},
+                                  {"candidate_limit", config.candidate_limit}};
+    ChatProtocol::Request chat;
+    chat.model = config.model;
+    chat.system = EffectivePrompt(config.prompt);
+    // context 是用户刚上屏的文本，可能在多字节字符中间被截断；非法 UTF-8 替换掉而不是抛异常。
+    chat.user = input.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    chat.max_tokens = kMaxOutputTokens;
+    chat.json_object = UsesJsonObject(ChatProtocol::KindOfProvider(config.provider), config.json_mode);
+    return chat;
+}
+
+std::string BuildRequestBody(const Request &request)
+{
+    return ChatProtocol::BuildBody(ChatProtocol::KindOfProvider(request.config.provider), BuildChatRequest(request));
 }
 } // namespace AiAssistant::detail
