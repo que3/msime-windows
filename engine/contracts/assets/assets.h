@@ -3,12 +3,10 @@
 #include <array>
 #include <string_view>
 namespace metasequoia::assets {
-inline constexpr int contract_version = 2;
+inline constexpr int contract_version = 3;
 inline constexpr char main_dictionary[] = "msime.db";
 inline constexpr char english_dictionary[] = "english.db";
 inline constexpr char other_dictionary[] = "others.db";
-inline constexpr char japanese_model[] = "dict_japanese.dat";
-inline constexpr char japanese_notice[] = "mozc_dictionary_oss_README.txt";
 inline constexpr char dictionary_manifest[] = "dictionary-manifest.json";
 inline constexpr char language_model[] = "sc.lm";
 inline constexpr char neural_model_desktop[] = "sentence-model-desktop.safetensors";
@@ -31,6 +29,8 @@ inline constexpr char notice_18[] = "licenses/libime-lm-NOTICE.md";
 inline constexpr char radical_decomposition[] = "radical/decomposition.txt";
 inline constexpr char user_journal[] = "msime_user.db";
 inline constexpr char pinyin_user_dictionary[] = "user_dict.dat";
+// Retired: not in assets.json and not shipped; kept only until its C++ users are removed.
+inline constexpr char japanese_model[] = "dict_japanese.dat";
 struct Helpcode { std::string_view schema; const char *path; };
 inline constexpr std::array<Helpcode, 6> helpcodes = {{
     {"lantian", helpcode_lantian},

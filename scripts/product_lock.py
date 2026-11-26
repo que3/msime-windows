@@ -39,10 +39,11 @@ DICTIONARY_REPOSITORY = "metasequoiaime/MSIME-Engine"
 # gitlink to compare against.
 REPOSITORIES: dict[str, str] = {}
 ROOT_COMPONENTS = ()
-ASSETS = {
-    "msime.db", "english.db", "others.db", "dict_japanese.dat",
-    "mozc_dictionary_oss_README.txt", "SHA256SUMS.txt",
-}
+# The Japanese sentence model (dict_japanese.dat) and its Mozc notice are still attached to the
+# dictionary release, but Japanese input was removed from this product, so they are neither locked
+# nor downloaded. The release's manifest keeps listing them; verify_assets only asks the manifest
+# about the files named here.
+ASSETS = {"msime.db", "english.db", "others.db", "SHA256SUMS.txt"}
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 TAG = re.compile(r"dict-[A-Za-z0-9._-]+\Z")
@@ -74,7 +75,7 @@ def validate(data: dict) -> dict:
     assets = dictionary.get("assets", {})
     expected_assets = ASSETS if dictionary['tag'] == LEGACY_DICTIONARY_TAG else ASSETS | {PRODUCT_MANIFEST}
     if set(assets) != expected_assets:
-        raise ValueError("Dictionary lock must include all databases, model, notice and checksums")
+        raise ValueError("Dictionary lock must include exactly the databases, the manifest and the checksums")
     for name, digest in assets.items():
         if not DIGEST.fullmatch(digest):
             raise ValueError(f"Invalid SHA256 for {name}")
@@ -142,31 +143,29 @@ def github_outputs(data: dict) -> str:
         f"dictionary_tag={data['dictionary']['tag']}\n"
 
 
+def asset_url(repository: str, tag: str, name: str) -> str:
+    """The public download address of one release asset; needs no token and no gh CLI."""
+    return f"https://github.com/{repository}/releases/download/{tag}/{name}"
+
+
 def fetch_dictionaries(staging: Path, data: dict) -> None:
     target = staging / "MetasequoiaImeDict" / "out"
     target.parent.mkdir(parents=True, exist_ok=True)
+    dictionary = data["dictionary"]
     # Verify the complete set before replacing any usable files in the staging tree.
     with tempfile.TemporaryDirectory(dir=target.parent) as temporary:
         incoming = Path(temporary)
-        command = ["gh", "release", "download", data["dictionary"]["tag"],
-                   "--repo", data["dictionary"]["repository"], "--dir", str(incoming)]
-        for name in sorted(data["dictionary"]["assets"]):
-            command.extend(["--pattern", name])
-        # gh hits api.github.com before the CDN; the nightly pipeline has seen
-        # connection drops mid-week, so give the download one retry before the
-        # digest verification below would fail the run anyway.
-        try:
-            subprocess.run(command, check=True)
-        except subprocess.CalledProcessError as error:
-            print(f"gh release download failed ({error.returncode}); retrying once", file=sys.stderr)
-            subprocess.run(command, check=True)
+        # Plain HTTPS from the release's public asset URLs rather than `gh release download`: the
+        # release is public, so requiring a logged-in gh CLI only kept machines without one from
+        # building. What makes the bytes trustworthy is the digest check below, not the transport.
+        # Each asset is retried on its own; the nightly pipeline has seen connections drop mid-week.
+        for name in sorted(dictionary["assets"]):
+            shared.download_with_retries(asset_url(dictionary["repository"], dictionary["tag"], name),
+                                         incoming / name)
         verify_assets(incoming, data)
         target.mkdir(exist_ok=True)
-        for name in sorted(data["dictionary"]["assets"]):
+        for name in sorted(dictionary["assets"]):
             shutil.copyfile(incoming / name, target / name)
-    notice = staging / "MetasequoiaImeDict" / "source" / "mozc_dictionary_oss" / "README.txt"
-    notice.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(target / "mozc_dictionary_oss_README.txt", notice)
 
 
 def api(endpoint: str) -> dict:

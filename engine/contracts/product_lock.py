@@ -8,6 +8,7 @@ consumer must compare its vendored copy byte-for-byte with this file in CI.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import re
 import subprocess
@@ -95,7 +96,9 @@ def download_with_retries(url: str, target: Path, *, attempts: int = 3, timeout:
                         temporary.write(chunk)
             os.replace(temporary_name, target)
             return
-        except (urllib.error.URLError, TimeoutError, OSError) as error:
+        # http.client.HTTPException covers a body cut short mid-transfer (IncompleteRead), which is
+        # neither a URLError nor an OSError and would otherwise escape with the temporary file left behind.
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
             last_error = error
             if temporary_name:
                 try:

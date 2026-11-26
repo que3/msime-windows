@@ -41,6 +41,12 @@ converts it from the ARPA corpus pinned in `language-model/lock.json`, which is 
 installer obtains it. A bundle producer can use the same script, or its own equivalent, as long
 as the bytes match that lock.
 
+Contract version 3 removes `dict_japanese.dat` and its Mozc notice: Japanese input was removed
+from the Windows product, so the model is neither packaged nor verified. As with version 2, a
+bundle built against the older inventory no longer verifies. `generate.py` still emits a
+`japanese_model` constant from its `RETIRED` table, outside the inventory, only so the C++ that
+has not been deleted yet keeps compiling; remove the table entry together with that code.
+
 `mutable-copy` files are immutable release inputs but writable runtime dictionaries after
 installation. `resource` files remain in the resource directory; `user` files remain under
 the user's durable data directory. `engine-assets-manifest.json` is versioned separately

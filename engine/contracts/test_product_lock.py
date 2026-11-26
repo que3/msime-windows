@@ -1,4 +1,5 @@
 import hashlib
+import http.client
 import io
 import tempfile
 import unittest
@@ -85,6 +86,44 @@ class ProductLockTests(unittest.TestCase):
                 product_lock.download_with_retries("https://example.invalid/asset", target, attempts=2, timeout=7)
             self.assertEqual(target.read_bytes(), b"new")
             self.assertEqual(attempts, 2)
+
+    def test_download_retries_a_body_cut_short_and_leaves_no_partial_file(self):
+        attempts = 0
+
+        class Truncated(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.close()
+
+            def read(self, *_):
+                raise http.client.IncompleteRead(b"par", 10)
+
+        class Complete(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.close()
+
+        def open_url(_url, timeout):
+            nonlocal attempts
+            attempts += 1
+            return Truncated() if attempts == 1 else Complete(b"whole")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "asset"
+            with patch.object(product_lock.urllib.request, "urlopen", side_effect=open_url):
+                product_lock.download_with_retries("https://example.invalid/asset", target, attempts=2, timeout=7)
+            self.assertEqual(target.read_bytes(), b"whole")
+            self.assertEqual(attempts, 2)
+            # The interrupted attempt must not leave its temporary file beside the asset.
+            self.assertEqual([path.name for path in Path(temporary).iterdir()], ["asset"])
+            with patch.object(product_lock.urllib.request, "urlopen", side_effect=lambda *_a, **_k: Truncated()):
+                with self.assertRaises(ValueError):
+                    product_lock.download_with_retries("https://example.invalid/asset", target, attempts=2, timeout=7)
+            self.assertEqual(target.read_bytes(), b"whole")
 
 
 if __name__ == "__main__":

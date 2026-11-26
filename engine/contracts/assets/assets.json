@@ -1,5 +1,5 @@
 {
-  "contract_version": 2,
+  "contract_version": 3,
   "archive": "engine-assets-desktop.zip",
   "manifest": "engine-assets-manifest.json",
   "assets": [
@@ -25,24 +25,6 @@
       "id": "other_dictionary",
       "path": "others.db",
       "role": "resource",
-      "source": "dictionary",
-      "profiles": [
-        "desktop"
-      ]
-    },
-    {
-      "id": "japanese_model",
-      "path": "dict_japanese.dat",
-      "role": "resource",
-      "source": "dictionary",
-      "profiles": [
-        "desktop"
-      ]
-    },
-    {
-      "id": "japanese_notice",
-      "path": "mozc_dictionary_oss_README.txt",
-      "role": "notice",
       "source": "dictionary",
       "profiles": [
         "desktop"

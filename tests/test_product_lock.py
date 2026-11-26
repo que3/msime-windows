@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -66,6 +67,24 @@ class ProductLockTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lock.validate(changed)
 
+    def test_the_japanese_model_is_no_longer_a_product_input(self):
+        # Japanese input was removed, so its model and the Mozc notice are neither locked nor
+        # downloaded. A lock that names them again is rejected: the asset set is exact, and a file
+        # that is locked is a file that gets fetched and shipped.
+        retired = {"dict_japanese.dat", "mozc_dictionary_oss_README.txt"}
+        self.assertFalse(retired & lock.ASSETS)
+        self.assertFalse(retired & set(self.data["dictionary"]["assets"]))
+        self.assertEqual(set(self.data["dictionary"]["assets"]),
+                         {"msime.db", "english.db", "others.db", "SHA256SUMS.txt", lock.PRODUCT_MANIFEST})
+        for name in retired:
+            changed = copy.deepcopy(self.data)
+            changed["dictionary"]["assets"][name] = "a" * 64
+            with self.assertRaises(ValueError):
+                lock.validate(changed)
+        # The remaining files still come from the upstream dictionary release.
+        self.assertEqual(self.data["dictionary"]["repository"], "metasequoiaime/MSIME-Engine")
+        self.assertEqual(self.data["dictionary"]["tag"], "dict-v1.0.0")
+
     def test_assets_cannot_escape_the_output_directory(self):
         self.data["dictionary"]["assets"]["../notice.txt"] = "a" * 64
         with self.assertRaises(ValueError):
@@ -80,14 +99,20 @@ class ProductLockTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             self.fixture_assets(directory)
-            for name in lock._product.DESKTOP_FILES:
-                (directory / name).write_bytes(b'MSJPDT1\0fixture' if name == 'dict_japanese.dat' else b'fixture')
+            # The published release lists five files in its manifest, the Japanese model and its
+            # notice among them. Only the locked ones are downloaded, so the other two are described
+            # by the manifest without existing on disk -- and verification must not ask for them.
+            published = {name: {'sha256': lock.sha256(directory / name), 'size': (directory / name).stat().st_size}
+                         for name in lock.ASSETS - {'SHA256SUMS.txt'}}
+            for name in lock._product.DESKTOP_OPTIONAL_FILES:
+                published[name] = {'sha256': hashlib.sha256(name.encode()).hexdigest(), 'size': 66 * 1024 * 1024}
+                self.assertFalse((directory / name).exists())
+            self.assertEqual(set(published), set(lock._product.DESKTOP_FILES))
             product = {'manifest_version': 1, 'format_version': 1, 'profile': 'desktop',
                        'source': {'repository': self.data['dictionary']['repository'],
                                   'commit': self.data['dictionary']['source_commit'], 'dirty': False},
                        'engine_compatibility': {'dictionary_format': 1, 'japanese_model_magic': 'MSJPDT1'},
-                       'files': {name: {'sha256': lock.sha256(directory / name), 'size': (directory / name).stat().st_size}
-                                 for name in lock._product.DESKTOP_FILES}}
+                       'files': published}
             manifest_path = directory / lock.PRODUCT_MANIFEST
             manifest_path.write_text(json.dumps(product))
             for name in (*lock.ASSETS, lock.PRODUCT_MANIFEST):
@@ -144,16 +169,44 @@ class ProductLockTests(unittest.TestCase):
             self.fixture_assets(target)
             before = {path.name: path.read_bytes() for path in target.iterdir()}
 
-            def corrupt_download(command, **kwargs):
-                incoming = Path(command[command.index("--dir") + 1])
-                for name, value in before.items():
-                    (incoming / name).write_bytes(value)
-                (incoming / "others.db").write_bytes(b"truncated")
+            def corrupt_download(url, destination, **kwargs):
+                name = Path(destination).name
+                Path(destination).write_bytes(b"truncated" if name == "others.db" else before[name])
 
-            with mock.patch.object(lock.subprocess, "run", side_effect=corrupt_download):
+            with mock.patch.object(lock.shared, "download_with_retries", side_effect=corrupt_download):
                 with self.assertRaises(ValueError):
                     lock.fetch_dictionaries(staging, self.data)
             self.assertEqual(before, {path.name: path.read_bytes() for path in target.iterdir()})
+
+    def test_dictionaries_are_fetched_over_plain_https_without_the_gh_cli(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            staging = Path(temporary)
+            source = staging / "release"
+            source.mkdir()
+            self.fixture_assets(source)
+            requested = []
+
+            def download(url, destination, **kwargs):
+                requested.append(url)
+                Path(destination).write_bytes((source / Path(destination).name).read_bytes())
+
+            # No subprocess at all: a machine without a logged-in gh CLI has to be able to build.
+            with mock.patch.object(lock.shared, "download_with_retries", side_effect=download), \
+                    mock.patch.object(lock.subprocess, "run", side_effect=AssertionError("gh must not be called")), \
+                    mock.patch.object(lock.subprocess, "check_output", side_effect=AssertionError("gh must not be called")):
+                lock.fetch_dictionaries(staging, self.data)
+
+            dictionary = self.data["dictionary"]
+            base = f"https://github.com/{dictionary['repository']}/releases/download/{dictionary['tag']}/"
+            self.assertEqual(sorted(requested), sorted(base + name for name in dictionary["assets"]))
+            self.assertTrue(base.startswith("https://github.com/metasequoiaime/MSIME-Engine/releases/download/dict-"))
+            target = staging / "MetasequoiaImeDict/out"
+            self.assertEqual({path.name for path in target.iterdir()}, set(dictionary["assets"]))
+            for name in dictionary["assets"]:
+                self.assertEqual((target / name).read_bytes(), (source / name).read_bytes())
+            # Nothing Japanese is requested, and the Mozc notice is no longer staged for packaging.
+            self.assertFalse(any("japanese" in url or "mozc" in url for url in requested))
+            self.assertFalse((staging / "MetasequoiaImeDict/source").exists())
 
     def test_the_engine_is_no_longer_an_external_input(self):
         # The engine is a directory of this repository, so the commit under test already pins it and
@@ -232,7 +285,8 @@ class ProductLockTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "manifest.json"
             commit = "1" * 40
-            subprocess.run(["python3", str(ROOT / "scripts/product_lock.py"), "manifest",
+            # sys.executable rather than "python3": a Windows checkout has no python3 on PATH.
+            subprocess.run([sys.executable, str(ROOT / "scripts/product_lock.py"), "manifest",
                             "--windows-commit", commit, "--output", str(output)], check=True)
             manifest = json.loads(output.read_text())
             self.assertEqual(manifest["repositories"]["windows"]["commit"], commit)
