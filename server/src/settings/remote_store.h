@@ -5,7 +5,7 @@
 //
 // 为什么自己写 SigV4 而不引入 aws-sdk-cpp：canonical request 只有两百行，而 SDK 会带来
 // 一整套凭证链、CMake 集成和平台依赖；仓库的 CONTRIBUTING 明确要求功能性 PR 不轻易加
-// 依赖。哈希与 HMAC 用 BCrypt，和 cloud/tencent_tmt.cpp 的做法一致。
+// 依赖。哈希与 HMAC 用 BCrypt。
 //
 // 所有实现都走 utils/network_proxy.cpp 的代理配置，和云输入、模型下载共用同一套开关。
 // TLS 校验始终开启，不提供"跳过校验"开关：自签证书的服务端应当把证书导入系统信任库。

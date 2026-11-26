@@ -4,18 +4,12 @@
 #include "ai/jev_client.h"
 #include "api_credential_test_request.h"
 
-#include "cloud/ai_translation.h"
-#include "cloud/aliyun_mt.h"
-#include "cloud/custom_translation.h"
-#include "cloud/bilibili_translation.h"
-#include "cloud/niutrans_translation.h"
-#include "cloud/tencent_tmt.h"
-#include "cloud/translation_gloss.h"
 #include "config/ai_provider.h"
 #include "config/ime_config.h"
 #include "voice-input/doubao_asr_client.h"
 #include "voice-input/voice_providers.h"
 #include "utils/network_proxy.h"
+#include "utils/secret_text.h"
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -47,7 +41,7 @@ struct HttpResponse
 std::string Value(const ApiCredentialTest::Request &request, const char *key)
 {
     const auto found = request.config.find(key);
-    return found == request.config.end() ? std::string{} : CloudTranslation::TrimSecret(found->second);
+    return found == request.config.end() ? std::string{} : SecretText::TrimSecret(found->second);
 }
 
 size_t WriteResponse(char *data, size_t size, size_t count, void *user)
@@ -205,7 +199,7 @@ ApiCredentialTest::Result TestChatOnce(const std::string &provider, const ApiCre
     {
         if (model.empty())
             return {false, "请先填写有效的模型名；Token 留空或填写有效值。"};
-        if (!request_token.empty() && !CloudTranslation::IsUsableSecret(request_token))
+        if (!request_token.empty() && !SecretText::IsUsableSecret(request_token))
             return {false, "Token 格式不对。"};
         InitCurl();
         const std::vector<std::string> candidates{"实施", "事实"};
@@ -215,7 +209,7 @@ ApiCredentialTest::Result TestChatOnce(const std::string &provider, const ApiCre
             return {true, "连接成功，选择器已返回有效的候选选择。"};
         return {false, "选择器未返回有效选择，请检查地址、Token、模型名和网络。"};
     }
-    if (AiAssistant::ProviderUsesToken(provider) && !CloudTranslation::IsUsableSecret(request_token))
+    if (AiAssistant::ProviderUsesToken(provider) && !SecretText::IsUsableSecret(request_token))
         return {false, "请先填写有效的 API Key。"};
     if (!IsHttpEndpoint(endpoint))
         return {false, "请填写以 http:// 或 https:// 开头的完整接口地址。"};
@@ -248,7 +242,7 @@ ApiCredentialTest::Result TestPolish(const ApiCredentialTest::Request &request)
     const std::string endpoint = Value(request, "endpoint");
     if (provider == "jev")
         return {false, "Jev 只能从已有候选中挑选，不能用于语音润色。"};
-    if (AiAssistant::ProviderUsesToken(provider) && !CloudTranslation::IsUsableSecret(token))
+    if (AiAssistant::ProviderUsesToken(provider) && !SecretText::IsUsableSecret(token))
         return {false, "请先填写有效的 API Key。"};
     if (!IsHttpEndpoint(endpoint))
         return {false, "请填写以 http:// 或 https:// 开头的完整接口地址。"};
@@ -281,30 +275,6 @@ ApiCredentialTest::Result TestPolish(const ApiCredentialTest::Request &request)
     if (ApiCredentialTest::detail::ParsePolishedText(*fetched.content).empty())
         return {false, "连接成功，但回复不是可用的润色文本，请检查该模型能否正常返回纯文本。"};
     return {true, "连接成功，API Key 和模型配置有效。"};
-}
-
-ApiCredentialTest::Result TestTranslationOnce(const ApiCredentialTest::Request &request)
-{
-    // 页面把当前生效的服务商、地址、Token 与模型原样传上来，测的就是用户眼前这一份。
-    // 字段全空说明是只发 service 的旧客户端，才回落到已保存的配置。
-    const auto configured = GetConfiguredTranslation();
-    const auto config =
-        Value(request, "provider").empty() && Value(request, "endpoint").empty() && Value(request, "token").empty() &&
-                Value(request, "model").empty()
-            ? AiTranslation::FromConfiguredTranslation(*configured)
-            : AiTranslation::FromFields(Value(request, "provider"), Value(request, "endpoint"), Value(request, "token"),
-                                        Value(request, "model"), Value(request, "json_mode"));
-    if (!AiTranslation::IsUsableConfig(config))
-    {
-        if (config.provider == "jev")
-            return {false, "Jev 只能从已有候选中挑选，不能用于翻译；请在「AI 与云联想」页换成生成式服务商。"};
-        return {false, "请先在「AI 与云联想」页面填写有效的接口地址、Token（Ollama 不需要）和模型。"};
-    }
-    std::string failure;
-    const auto translated = AiTranslation::TextTranslateBatch(config, {"测试"}, "zh", "en", &failure);
-    if (!translated.empty() && !translated.front().empty())
-        return {true, "连接成功，翻译服务配置有效。"};
-    return {false, "测试失败：" + (failure.empty() ? std::string("服务返回的译文无法解析") : failure)};
 }
 
 ApiCredentialTest::Result TestChat(const ApiCredentialTest::Request &request)
@@ -351,7 +321,7 @@ ApiCredentialTest::Result TestBatchAsr(const ApiCredentialTest::Request &request
     const std::string token = Value(request, "token");
     const std::string endpoint = Value(request, "endpoint");
     const std::string model = Value(request, "model");
-    if (!CloudTranslation::IsUsableSecret(token))
+    if (!SecretText::IsUsableSecret(token))
         return {false, "请先填写有效的 API Key。"};
     if (!IsHttpEndpoint(endpoint) || model.empty())
         return {false, "请填写以 http:// 或 https:// 开头的接口地址和模型名。"};
@@ -397,60 +367,11 @@ ApiCredentialTest::Result TestBatchAsr(const ApiCredentialTest::Request &request
     return {false, "测试失败：" + ErrorDetail(response)};
 }
 
-ApiCredentialTest::Result TestTranslation(const ApiCredentialTest::Request &request)
-{
-    std::vector<std::string> translated;
-    if (request.service == "translation.tencent")
-    {
-        const TencentTmt::Credentials credentials{Value(request, "secretId"), Value(request, "secretKey"),
-                                                  "ap-guangzhou"};
-        if (!CloudTranslation::IsUsableSecret(credentials.secret_id) ||
-            !CloudTranslation::IsUsableSecret(credentials.secret_key))
-            return {false, "请先填写有效的 SecretId 和 SecretKey。"};
-        translated = TencentTmt::TextTranslateBatch(credentials, {"测试"}, "zh", "en");
-    }
-    else if (request.service == "translation.aliyun")
-    {
-        const AliyunMt::Credentials credentials{Value(request, "accessKeyId"), Value(request, "accessKeySecret")};
-        if (!AliyunMt::IsUsableCredentials(credentials))
-            return {false, "请先填写有效的 AccessKey ID 和 AccessKey Secret。"};
-        translated = AliyunMt::TextTranslateBatch(credentials, {"测试"}, "zh", "en");
-    }
-    else if (request.service == "translation.bilibili")
-    {
-        const BilibiliTranslation::Config config{BilibiliTranslation::NormalizeModel(Value(request, "model"))};
-        std::string detail;
-        translated = BilibiliTranslation::TextTranslateBatch(config, {"测试"}, "zh", "en", &detail);
-        if (translated.empty() || translated.front().empty())
-            return {false, "测试失败：" + (detail.empty() ? std::string("服务未返回有效译文") : detail)};
-    }
-    else if (request.service == "translation.niutrans")
-    {
-        const NiuTransTranslation::Config config{Value(request, "appId"), Value(request, "apiKey")};
-        if (!NiuTransTranslation::IsUsableConfig(config))
-            return {false, "请先填写有效的 APP ID 和 API Key。"};
-        translated = NiuTransTranslation::TextTranslateBatch(config, {"测试"}, "zh", "en");
-    }
-    else
-    {
-        const CustomTranslation::Config config{Value(request, "endpoint"), Value(request, "apiKey")};
-        if (!CustomTranslation::IsSupportedEndpoint(config.endpoint))
-            return {false, "请先填写有效的翻译接口地址。"};
-        translated = CustomTranslation::TextTranslateBatch(config, {"测试"}, "ZH", "EN");
-    }
-    if (!translated.empty() && !translated.front().empty())
-        return {true, "连接成功，翻译服务配置有效。"};
-    return {false, "测试失败：服务未返回有效译文，请检查凭据、接口地址和网络。"};
-}
 } // namespace
 
 Result Run(const Request &request)
 {
-    // 翻译和联想的探测体都只构建一个匿名命名空间里的函数，Run 只做分发。
-    if (request.service == "translation.ai")
-        return TestTranslationOnce(request);
-    if (request.service.rfind("translation.", 0) == 0)
-        return TestTranslation(request);
+    // 各项探测体都是匿名命名空间里的函数，Run 只做分发。
     if (request.service == "voice.polish")
         return TestPolish(request);
     if (request.service == "ai.assistant")
@@ -462,7 +383,7 @@ Result Run(const Request &request)
         const bool legacy = Value(request, "authMode") == "legacy";
         const std::string app_id = Value(request, "appId");
         const std::string token = Value(request, "token");
-        if (!CloudTranslation::IsUsableSecret(token) || (legacy && !CloudTranslation::IsUsableSecret(app_id)))
+        if (!SecretText::IsUsableSecret(token) || (legacy && !SecretText::IsUsableSecret(app_id)))
             return {false, legacy ? "请先填写有效的 App ID 和 Access Token。" : "请先填写有效的 API Key。"};
         const std::string error = DoubaoAsrClient::TestCredentials(Value(request, "endpoint"), legacy, app_id, token,
                                                                    Value(request, "resourceId"));
@@ -482,7 +403,7 @@ ModelListResult FetchModels(const Request &request)
     const std::string provider = Value(request, "provider");
     const std::string token = AiAssistant::RequestToken(provider, Value(request, "token"));
     const std::string endpoint = Value(request, "endpoint");
-    if (AiAssistant::ProviderUsesToken(provider) && !CloudTranslation::IsUsableSecret(token))
+    if (AiAssistant::ProviderUsesToken(provider) && !SecretText::IsUsableSecret(token))
         return {false, "请先填写有效的 API Key。", {}};
     if (!IsHttpEndpoint(endpoint))
         return {false, "请先填写以 http:// 或 https:// 开头的接口地址。", {}};

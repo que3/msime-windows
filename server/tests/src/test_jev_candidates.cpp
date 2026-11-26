@@ -1,7 +1,6 @@
 #include "ai/jev_candidate_policy.h"
 #include "ai/ai_assistant_cache_key.h"
 #include "ai/ai_provider_store.h"
-#include "cloud/ai_translation.h"
 #include "ipc/traditional_variant_expansion_policy.h"
 #include "tests/includes/test_framework.h"
 
@@ -262,10 +261,9 @@ TEST_CASE(jev_accepts_a_configured_endpoint_but_only_over_http)
     REQUIRE(!Jev::Fetch("http://127.0.0.1:1", "", "{}").has_value());
 }
 
-TEST_CASE(jev_is_builtin_but_not_a_chat_translation_model)
+TEST_CASE(jev_is_a_builtin_provider)
 {
     REQUIRE(AiAssistant::ProviderStore::IsBuiltinProvider("jev"));
-    REQUIRE(!AiTranslation::IsUsableConfig({"jev", Jev::kEndpoint, "test-only", Jev::kModel}));
 }
 
 TEST_CASE(jev_promotion_keeps_latin_words_in_place)

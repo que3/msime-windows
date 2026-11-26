@@ -56,36 +56,18 @@ extern bool g_symbol_mode_triggered;
 extern bool g_jianpin_mode_triggered;
 extern bool g_y_mode_triggered;
 extern bool g_english_input_mode;
-// Glosses are a cache keyed by TranslationIdentity, not the current page's
-// results: the next keystroke's page mostly repeats the same words, and
-// rebuilding it without their glosses first shrank every row, then grew it back
-// once the lookup answered. Bounded like the cloud cache, and dropped whenever
-// the provider set changes (the target language is already in the identity).
-constexpr size_t kMaxCandidateTranslationGlosses = 2048;
-struct CandidateTranslationGloss
-{
-    std::string text;
-    // english.db glosses use ", " between synonyms of one sense; a cloud gloss is
-    // a sentence whose commas are punctuation, so only dictionary glosses may be
-    // trimmed at them.
-    bool from_dictionary = false;
-};
-extern std::unordered_map<std::string, CandidateTranslationGloss> g_candidate_translation_glosses;
-extern std::string g_candidate_translation_signature;
-extern bool g_translation_candidates_active;
-// 日期页：选中混输里的「📅日期」入口后，候选框换成整组日期时间格式。和译文页一样不动输入串，
-// 两者互斥，共用下面这份保存的候选与页码，退出时原样放回。
+// 日期页：选中混输里的「📅日期」入口后，候选框换成整组日期时间格式。不动输入串，进入时把原来的候选、
+// 页码与高亮位存进下面这几个变量，退出时原样放回。
 extern bool g_date_time_page_active;
 extern std::string g_date_time_page_keyword;
-extern std::vector<WordItem> g_translation_saved_items;
-extern int g_translation_saved_page_index;
-extern int g_translation_saved_selected_index;
-extern bool g_translation_saved_selection_started;
+extern std::vector<WordItem> g_sub_page_saved_items;
+extern int g_sub_page_saved_page_index;
+extern int g_sub_page_saved_selected_index;
+extern bool g_sub_page_saved_selection_started;
 extern bool g_dedicated_english_answer_pending;
 extern int g_authoritative_cn_mode;
 
-std::string TranslationIdentity(const EnglishIme::TranslationQuery &query);
-// 译文页或日期页正占着候选框：items 不是这次输入的候选，异步结果不能往里合并，也不能按会话扩展。
+// 日期页正占着候选框：items 不是这次输入的候选，异步结果不能往里合并，也不能按会话扩展。
 bool IsCandidateSubPageActive();
 // 把界面线程记下的鼠标操作落到 candidate_ui.selection_started。工作线程每取一个任务先调一次，
 // 这样排在鼠标操作之前入队的异步结果也看得到它。
@@ -135,15 +117,14 @@ AsyncRequestOrigin FindCloudRequestOrigin(const std::string &input, uint64_t gen
 AsyncRequestOrigin FindEnglishRequestOrigin(const std::string &input, uint64_t generation);
 AsyncRequestOrigin FindMixedRequestOrigin(const std::string &input, uint64_t generation);
 AsyncRequestOrigin FindAiRequestOrigin(const std::string &input, uint64_t generation);
-// 不属于当前候选列表的文字的输出形式：繁体字符集下做简转繁。这类文字有只有一条译义时
-// 直接上屏的那条译义、AI 上下文、按键原串。当前候选列表里的某条候选（含译文页上列出的译义）不要用它，
-// 用 CandidateOutputText；造词前缀用 creating_word.prefix_text。
+// 不属于当前候选列表的文字的输出形式：繁体字符集下做简转繁。这类文字有 AI 上下文、按键原串。
+// 当前候选列表里的某条候选不要用它，用 CandidateOutputText；造词前缀用 creating_word.prefix_text。
 std::string CandidateTextForOutput(const std::string &text);
-// 当前候选列表是 U 模式（部件拆字）的结果：唤醒标记仍在、输入串以大写 U 开头，且不在译文页上。
+// 当前候选列表是 U 模式（部件拆字）的结果：唤醒标记仍在、输入串以大写 U 开头。
 // 组合一旦被 reset_state 或 ClearSpecialModeTriggers 清掉就回 false，要在清之前判。
 bool IsRadicalCandidateListActive();
 // 当前显示的候选用的字形（"traditional" 或 "simplified"）：主列表是组页时记下的（CandidateListCharacterSet），
-// 译文页、日期页是当前配置。显示、上屏以及与显示文字比较的第一写法都按它取。只在任务线程上调用。
+// 日期页是当前配置。显示、上屏以及与显示文字比较的第一写法都按它取。只在任务线程上调用。
 // 选词时要在推进组合、为下一段重新组页之前取，之后读到的是下一张列表的字形。
 const std::string &ShownCandidateCharacterSet();
 // 当前候选列表里一条候选的显示与上屏文字，字形取 ShownCandidateCharacterSet。
@@ -192,7 +173,7 @@ void SyncShuangpinPreeditForms();
 void EnsureCandidatePageReady();
 std::wstring BuildUiLessCandidatePageW();
 void RefreshCandidatePageUi(bool show_window);
-// 异步来源（混输、重排、云/AI、专用英文、译文）的结果：重新组页并立即请求显示。不设合并窗口、不限帧数，
+// 异步来源（混输、重排、云/AI、专用英文）的结果：重新组页并立即请求显示。不设合并窗口、不限帧数，
 // 调用方只在可见内容真的变了时才来，内容没变的回包在调用方就返回了。
 void RefreshCandidatePageUiAsync();
 // 已经静默发布过重建页（PrepareCandidateList）时，异步来源用它请求把那一页画出来。
@@ -293,7 +274,7 @@ void RememberOrForgetSelectedTraditionalVariant(const FanyImeIpc::VariantChoiceS
 void ForgetTraditionalVariantsOfDeletedCandidate(const WordItem &item);
 
 // event_listener_keys.cpp
-// 把译文页或日期页换回进入之前的那一屏，进入之后切过字形时按当前字形换写法；都没打开时什么都不做。
+// 把日期页换回进入之前的那一屏，进入之后切过字形时按当前字形换写法；没打开时什么都不做。
 void ExitCandidateSubPage();
 // 选中「📅日期」入口：候选框换成 keyword 这组的全部格式。查不到格式时返回 false，候选框不动。
 bool EnterDateTimeCandidatePage(const std::string &keyword);
@@ -314,7 +295,7 @@ void PrepareCandidateList(uint64_t client_id, uint64_t activation_epoch);
 // 在它上面按当前字形换写法：候选的先后顺序不变；写法全归列表里别的底词的候选（「余」「馀」同在列表时的「馀」）
 // 切到繁体时不出现，切回简体也找不回来，要到下一次组页；高亮移到原来那个底词的写法组组首，新列表里没有它时
 // 移到第一页第一项。没展开过写法的列表（V 模式、日期时间等）连同页码与高亮原样不动。然后刷新本页、
-// 显示并推给 UI-less 宿主，返回 true；列表为空、在译文页或日期页上、列表不随字形变（见
+// 显示并推给 UI-less 宿主，返回 true；列表为空、在日期页上、列表不随字形变（见
 // FanyImeIpc::CandidateListFollowsCharacterSet）、属主已失效时什么都不做，返回 false。
 // 只在任务线程上调用。
 bool RespellCandidatesForCharacterSetChange();
@@ -340,7 +321,6 @@ void ResetRescoreRequeryBudget();
 void ApplyAiCandidate(const std::string &candidate, const std::string &identity, uint64_t generation,
                       const std::optional<metasequoia::OnlineQuery> &query);
 void ApplyEnglishCandidates(std::vector<WordItem> candidates, const std::string &input, uint64_t generation);
-void ApplyCandidateTranslations(std::vector<EnglishIme::TranslationResult> results, uint64_t generation, bool merge);
 void ApplyMixedCandidates(MixedCandidates::Result result, const std::string &input, uint64_t generation);
 void EnqueueStoreUserPhraseTask(const std::string &pinyin, const std::string &word, bool pinyin_is_canonical = false);
 bool ResolveCandidateItem(int one_based_index, WordItem &item);

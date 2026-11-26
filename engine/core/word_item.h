@@ -64,7 +64,7 @@ struct WordItem
     // 排序仍按 corrected_from 走，不受这一位影响。
     bool jianpin_expansion = false;
     // 只有整句联想（Google 解码器的 Fallback、kenlm 词格的 Generated）产出的那一行才置位。
-    // Generated/Fallback 同时被原样上屏、英文、日期、拆字、假名、译文等合成候选借用，
+    // Generated/Fallback 同时被原样上屏、英文、日期、拆字等合成候选借用，
     // 候选窗的〔Trigram〕/〔Unigram〕来源标签只认这个标记，不能单凭 source 判断。
     bool sentence_association = false;
     // 字母词（msime.db 的 latin_words：T恤、AA制）单独出的那一行。来源仍记 Database，上屏、推进组合、

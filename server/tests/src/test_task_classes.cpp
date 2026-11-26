@@ -95,7 +95,6 @@ TEST_CASE(task_classification_covers_every_task_type)
         {TaskType::ApplyCloudCandidate, TaskClass::Enrichment},
         {TaskType::ApplyAiCandidate, TaskClass::Enrichment},
         {TaskType::ApplyEnglishCandidates, TaskClass::Enrichment},
-        {TaskType::ApplyCandidateTranslations, TaskClass::Enrichment},
         {TaskType::ApplyMixedCandidates, TaskClass::Enrichment},
         {TaskType::StoreUserPhrase, TaskClass::Maintenance},
         {TaskType::ClientActivated, TaskClass::Foreground},

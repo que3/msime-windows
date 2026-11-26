@@ -52,7 +52,6 @@ void make_resources(const std::filesystem::path &path, const std::string &word)
             "English fixture failed");
     execute(path / assets::english_dictionary,
             "INSERT INTO english_words(word,display,weight) VALUES('hello','hello',10);");
-    std::ofstream(path / assets::translations) << "hello\t" << word << "翻译\n";
     std::ofstream(path / assets::helpcode_lantian) << word << "=aa\n拟=cc\n";
     std::ofstream(path / assets::helpcode_xiaohe) << word << "=cc\n拟=aa\n";
 }
@@ -597,9 +596,6 @@ void test_runtime_isolation()
     {
         QuanpinDictionary dictionary({}, paths_v2);
         require(dictionary.find_candidate("ni", "伱").has_value(), "Upgrade lost user phrase replay");
-        EnglishDictionary english(path_to_utf8(paths_v2.dictionary(assets::english_dictionary)), false,
-                                  path_to_utf8(paths_v2.resource(assets::translations)));
-        require(english.query_chinese_gloss("hello") == "你翻译", "Translation sidecar did not use resource path");
     }
     {
         QuanpinDictionary dictionary({}, paths_v2);

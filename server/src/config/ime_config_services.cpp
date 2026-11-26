@@ -1,5 +1,4 @@
-// 在线服务配置：语音输入（识别与润色的提供商、凭证槽位、热键）、AI 助手、翻译服务（腾讯 TMT、自定义翻译、小牛翻译）
-// 和这些服务共用的网络代理。哔哩哔哩 Index-Translate 不需要凭据，只存模型。
+// 在线服务配置：语音输入（识别与润色的提供商、凭证槽位、热键）、AI 助手，和这些服务共用的网络代理。
 #include "config/ime_config_internal.h"
 #include <algorithm>
 #include <cctype>
@@ -8,7 +7,6 @@
 #include <string>
 #include "config/ai_provider.h"
 #include "ai/chat_request_params.h"
-#include "cloud/bilibili_translation.h"
 #include "voice-input/voice_providers.h"
 
 using namespace ime_config_detail;
@@ -267,199 +265,6 @@ bool SetAiAssistantProviders(const std::vector<AiAssistant::AiProvider> &entries
         AiAssistant::ProviderStore::ResolveActive(g_ai_assistant.active, g_ai_assistant.endpoint, g_ai_assistant.model,
                                                   g_ai_assistant.provider, g_ai_assistant.providers);
     }
-    PublishTranslationConfig();
-    return true;
-}
-
-const TencentTmtConfig &GetConfiguredTencentTmt()
-{
-    return g_tencent_tmt;
-}
-
-bool SetConfiguredTencentTmtString(const std::string &key, const std::string &value)
-{
-    std::string *target = nullptr;
-    if (key == "secret_id")
-        target = &g_tencent_tmt.secret_id;
-    else if (key == "secret_key")
-        target = &g_tencent_tmt.secret_key;
-    else if (key == "region")
-        target = &g_tencent_tmt.region;
-    else if (key == "target_language" && IsValidTranslationTargetLanguage(value))
-        target = &g_tencent_tmt.target_language;
-    if (!target || !WriteConfiguredValue("tencent_tmt", key, EscapeTomlBasicString(value)))
-        return false;
-    *target = value;
-    PublishTranslationConfig();
-    return true;
-}
-
-const CustomTranslationConfig &GetConfiguredCustomTranslation()
-{
-    return g_custom_translation;
-}
-
-// 旧的 enabled 开关不再单独落盘，改成切换 [translation].provider：打开即选中该服务，关掉当前
-// 生效的服务回落到腾讯云，和旧版两个布尔都为 false 时的效果一致。
-static bool SetTranslationProviderFromLegacyBool(const std::string &provider, bool enabled)
-{
-    if (enabled)
-        return SetConfiguredTranslationString("provider", provider);
-    if (g_translation_provider != provider)
-        return true;
-    return SetConfiguredTranslationString("provider", "tencent");
-}
-
-bool SetConfiguredCustomTranslationBool(const std::string &key, bool value)
-{
-    return key == "enabled" && SetTranslationProviderFromLegacyBool("custom", value);
-}
-
-bool SetConfiguredCustomTranslationString(const std::string &key, const std::string &value)
-{
-    std::string *target = nullptr;
-    if (key == "endpoint")
-        target = &g_custom_translation.endpoint;
-    else if (key == "api_key")
-        target = &g_custom_translation.api_key;
-    if (!target || !WriteConfiguredValue("custom_translation", key, EscapeTomlBasicString(value)))
-        return false;
-    *target = value;
-    PublishTranslationConfig();
-    return true;
-}
-
-const AliyunMtConfig &GetConfiguredAliyunMt()
-{
-    return g_aliyun_mt;
-}
-
-bool SetConfiguredAliyunMtBool(const std::string &key, bool value)
-{
-    return key == "enabled" && SetTranslationProviderFromLegacyBool("aliyun", value);
-}
-
-bool SetConfiguredAliyunMtString(const std::string &key, const std::string &value)
-{
-    std::string *target = nullptr;
-    if (key == "secret_id")
-        target = &g_aliyun_mt.secret_id;
-    else if (key == "secret_key")
-        target = &g_aliyun_mt.secret_key;
-    if (!target || !WriteConfiguredValue("aliyun_mt", key, EscapeTomlBasicString(value)))
-        return false;
-    *target = value;
-    PublishTranslationConfig();
-    return true;
-}
-
-const NiuTransConfig &GetConfiguredNiuTrans()
-{
-    return g_niutrans;
-}
-
-bool SetConfiguredNiuTransBool(const std::string &key, bool value)
-{
-    return key == "enabled" && SetTranslationProviderFromLegacyBool("niutrans", value);
-}
-
-bool SetConfiguredNiuTransString(const std::string &key, const std::string &value)
-{
-    std::string *target = nullptr;
-    if (key == "app_id")
-        target = &g_niutrans.app_id;
-    else if (key == "apikey")
-        target = &g_niutrans.apikey;
-    if (!target || !WriteConfiguredValue("niutrans", key, EscapeTomlBasicString(value)))
-        return false;
-    *target = value;
-    PublishTranslationConfig();
-    return true;
-}
-
-const BilibiliTranslateConfig &GetConfiguredBilibiliTranslate()
-{
-    return g_bilibili_translate;
-}
-
-bool SetConfiguredBilibiliTranslateString(const std::string &key, const std::string &value)
-{
-    if (key != "model" || !BilibiliTranslation::IsSupportedModel(value) ||
-        !WriteConfiguredValue("bilibili_translate", key, EscapeTomlBasicString(value)))
-        return false;
-    g_bilibili_translate.model = value;
-    PublishTranslationConfig();
-    return true;
-}
-
-bool IsValidTranslationProvider(const std::string &provider)
-{
-    return provider == "tencent" || provider == "aliyun" || provider == "niutrans" || provider == "custom" ||
-           provider == "ai" || provider == "bilibili";
-}
-
-namespace
-{
-std::mutex g_translation_snapshot_mutex;
-std::shared_ptr<const TranslationConfig> g_translation_snapshot = std::make_shared<TranslationConfig>();
-} // namespace
-
-void ime_config_detail::PublishTranslationConfig()
-{
-    auto snapshot = std::make_shared<TranslationConfig>();
-    snapshot->provider = g_translation_provider;
-    snapshot->tencent = g_tencent_tmt;
-    snapshot->aliyun = g_aliyun_mt;
-    snapshot->custom = g_custom_translation;
-    snapshot->niutrans = g_niutrans;
-    snapshot->bilibili = g_bilibili_translate;
-    // 候选词翻译只走 Chat Completions，选择器（jev）没有 chat 接口。AI 联想处在选择器模式时，
-    // 复用「生成式上次用的那家」，这样选了排序也不会把翻译一起关掉。
-    const std::string &translation_provider =
-        g_ai_assistant.provider == "jev" ? g_ai_assistant.generate_provider : g_ai_assistant.provider;
-    const auto slot_value = [&translation_provider](const std::map<std::string, std::string> &slots,
-                                                    const std::string &fallback) {
-        const auto found = slots.find(translation_provider);
-        return found == slots.end() || found->second.empty() ? fallback : found->second;
-    };
-    const auto token = g_ai_assistant.tokens.find(translation_provider);
-    snapshot->ai = {
-        translation_provider,
-        slot_value(g_ai_assistant.endpoints, AiAssistant::ProviderStore::BuiltinDefaultEndpoint(translation_provider)),
-        token == g_ai_assistant.tokens.end() ? std::string() : token->second,
-        slot_value(g_ai_assistant.models, AiAssistant::ProviderStore::BuiltinDefaultModel(translation_provider)),
-        g_ai_assistant.json_mode};
-    std::lock_guard<std::mutex> lock(g_translation_snapshot_mutex);
-    g_translation_snapshot = std::move(snapshot);
-}
-
-std::shared_ptr<const TranslationConfig> GetConfiguredTranslation()
-{
-    std::lock_guard<std::mutex> lock(g_translation_snapshot_mutex);
-    return g_translation_snapshot;
-}
-
-bool SetConfiguredTranslationString(const std::string &key, const std::string &value)
-{
-    if (key != "provider" || !IsValidTranslationProvider(value))
-        return false;
-    // 旧布尔与 provider 一次写入；旧版不认识的提供方对应布尔保持 false。
-    const bool tencent = value == "tencent";
-    const bool aliyun = value == "aliyun";
-    const bool niutrans = value == "niutrans";
-    const bool custom = value == "custom";
-    if (!WriteConfiguredValues({{"translation", key, EscapeTomlBasicString(value)},
-                                {"tencent_tmt", "enabled", tencent ? "true" : "false"},
-                                {"aliyun_mt", "enabled", aliyun ? "true" : "false"},
-                                {"niutrans", "enabled", niutrans ? "true" : "false"},
-                                {"custom_translation", "enabled", custom ? "true" : "false"}}))
-        return false;
-    g_translation_provider = value;
-    g_tencent_tmt.enabled = tencent;
-    g_aliyun_mt.enabled = aliyun;
-    g_niutrans.enabled = niutrans;
-    g_custom_translation.enabled = custom;
-    PublishTranslationConfig();
     return true;
 }
 
@@ -719,11 +524,7 @@ static bool ApplyAiAssistantString(const std::string &key, const std::string &va
 
 bool SetConfiguredAiAssistantString(const std::string &key, const std::string &value)
 {
-    if (!ApplyAiAssistantString(key, value))
-        return false;
-    // 候选词翻译选了 AI 辅助时复用这里的服务商、地址、Token 与模型。
-    PublishTranslationConfig();
-    return true;
+    return ApplyAiAssistantString(key, value);
 }
 
 bool SetConfiguredAiAssistantProviderValue(std::string_view provider, std::string_view field, const std::string &value)
@@ -760,10 +561,7 @@ bool SetConfiguredAiAssistantProviderValue(std::string_view provider, std::strin
     // 与 ApplyAiAssistantString 的 endpoint/model 分支保持一致：active 与单值键都跟随注册表解析。
     AiAssistant::ProviderStore::ResolveActive(g_ai_assistant.active, g_ai_assistant.endpoint, g_ai_assistant.model,
                                               g_ai_assistant.provider, g_ai_assistant.providers);
-    // 注册表写失败时内存与 config.toml 已经改过，翻译快照仍要跟着更新，否则两边各说各话。
-    const bool saved = builtin || SaveAiProviderStore();
-    PublishTranslationConfig();
-    return saved;
+    return builtin || SaveAiProviderStore();
 }
 
 bool SetConfiguredAiAssistantBool(const std::string &key, bool value)

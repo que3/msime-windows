@@ -1,4 +1,4 @@
-// 按键处理：按键分类、组合编辑（光标/退格/插入）、译文副候选页、五笔顶字，以及 HandleImeKey 主流程。
+// 按键处理：按键分类、组合编辑（光标/退格/插入）、日期副候选页、五笔顶字，以及 HandleImeKey 主流程。
 #include "ipc/event_listener_internal.h"
 #include <Windows.h>
 #include <string>
@@ -8,7 +8,6 @@
 #include <utility>
 #include "ipc.h"
 #include "ipc/candidate_text_policy.h"
-#include "ipc/candidate_translation_policy.h"
 #include "ipc/input_key_policy.h"
 #include "engine/contracts/date_time_input.h"
 #include "engine/contracts/dictionary_lookup_keys.h"
@@ -703,7 +702,7 @@ struct ScopedServerKeyLatency
     }
 };
 
-// 把候选框换回 Ctrl+Enter 或选中「📅日期」之前的那一屏。子页期间输入串一个字都没动，session
+// 把候选框换回选中「📅日期」之前的那一屏。子页期间输入串一个字都没动，session
 // 里的候选还是原来那批，所以这里直接把存下来的 items / 页码 / 高亮位放回去。子页期间切过字形时，
 // 放回的列表还是按旧字形展开的写法，要按当前字形换写法，显示与上屏才跟得上切换。随后这颗按键
 // 继续走它本来的流程，就像子页从来没出现过一样。
@@ -713,18 +712,17 @@ void ExitCandidateSubPage()
     {
         return;
     }
-    g_translation_candidates_active = false;
     g_date_time_page_active = false;
     g_date_time_page_keyword.clear();
     auto &ui = Global::candidate_ui;
-    ui.set_items(std::move(g_translation_saved_items));
-    g_translation_saved_items.clear();
-    ui.page_index = g_translation_saved_page_index;
-    ui.selected_index_in_page = g_translation_saved_selected_index;
-    ui.selection_started = g_translation_saved_selection_started;
-    g_translation_saved_page_index = 0;
-    g_translation_saved_selected_index = 0;
-    g_translation_saved_selection_started = false;
+    ui.set_items(std::move(g_sub_page_saved_items));
+    g_sub_page_saved_items.clear();
+    ui.page_index = g_sub_page_saved_page_index;
+    ui.selected_index_in_page = g_sub_page_saved_selected_index;
+    ui.selection_started = g_sub_page_saved_selection_started;
+    g_sub_page_saved_page_index = 0;
+    g_sub_page_saved_selected_index = 0;
+    g_sub_page_saved_selection_started = false;
     RefreshCandidatePageUi(false);
     if (CandidateListCharacterSet() != GetConfiguredCharacterSet())
         RespellCandidatesForCharacterSetChange();
@@ -744,10 +742,10 @@ bool EnterDateTimeCandidatePage(const std::string &keyword)
         return false;
     }
     auto &ui = Global::candidate_ui;
-    g_translation_saved_items = ui.items;
-    g_translation_saved_page_index = ui.page_index;
-    g_translation_saved_selected_index = ui.selected_index_in_page;
-    g_translation_saved_selection_started = ui.selection_started;
+    g_sub_page_saved_items = ui.items;
+    g_sub_page_saved_page_index = ui.page_index;
+    g_sub_page_saved_selected_index = ui.selected_index_in_page;
+    g_sub_page_saved_selection_started = ui.selection_started;
     ui.set_items(std::move(items));
     g_date_time_page_active = true;
     g_date_time_page_keyword = keyword;
@@ -771,67 +769,6 @@ void RebuildDateTimeCandidatePage()
     }
     ui.selected_index_in_page = selected_index;
     RefreshCandidatePageUi(true);
-}
-
-// Ctrl+Enter：上屏高亮候选右边的那条译文（副候选）。Ctrl+数字：上屏指定序号候选的那条译文
-// （forced_index_in_page，0 起）。只有一条译义就直接上屏；有多条时把候选框整个换成这几条
-// 译义，空格/数字键照常选一条上屏（见 ProcessSelectionKey 的译文分支）。
-void HandleTranslationCommitKey(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id,
-                                int forced_index_in_page)
-{
-    // 拿不到译文时回 NavigationIgnored：这颗键已经被 TSF 吃掉了，必须给一条回复，
-    // 而且这条回复既不上屏也不给 wch 补标点。
-    Global::MsgTypeToTsf = Global::DataFromServerMsgType::NavigationIgnored;
-    if (IsCandidateSubPageActive() || IsUiLessMode() || !GetConfiguredCandidateTranslationsEnabled() ||
-        Global::candidate_ui.items.empty())
-    {
-        SendCurrentDataToClient(client_id, activation_epoch, request_id);
-        return;
-    }
-
-    // 和数字/空格选词一样，先等画面追上已发布的那一页，否则取到的是用户没看见的那条译文。
-    WaitForCandidateRenderSync(Global::Keycode);
-    EnsureCandidatePageReady();
-
-    auto &ui = Global::candidate_ui;
-    const int highlighted_position = (std::max)(0, ui.selected_index_in_page);
-    const int page_position = forced_index_in_page >= 0 ? forced_index_in_page : highlighted_position;
-    const size_t index = static_cast<size_t>(page_position);
-    if (index >= ui.page_glosses.size())
-    {
-        SendCurrentDataToClient(client_id, activation_epoch, request_id);
-        return;
-    }
-    const auto senses = FanyImeIpc::SplitTranslationGloss(wstring_to_string(ui.page_glosses[index]));
-    if (senses.empty())
-    {
-        SendCurrentDataToClient(client_id, activation_epoch, request_id);
-        return;
-    }
-
-    if (senses.size() == 1)
-    {
-        Global::MsgTypeToTsf = Global::DataFromServerMsgType::CommitExactText;
-        ui.selected_text = string_to_wstring(CandidateTextForOutput(senses.front()));
-        // Normal/CommitExactText 的回复由 SendCurrentDataToClient 负责收尾（ClearState）。
-        SendCurrentDataToClient(client_id, activation_epoch, request_id);
-        return;
-    }
-
-    g_translation_saved_items = ui.items;
-    g_translation_saved_page_index = ui.page_index;
-    g_translation_saved_selected_index = ui.selected_index_in_page;
-    g_translation_saved_selection_started = ui.selection_started;
-    std::vector<WordItem> translation_items;
-    translation_items.reserve(senses.size());
-    for (const auto &sense : senses)
-    {
-        translation_items.emplace_back(std::string{}, sense, 0, CandidateSource::Fallback);
-    }
-    ui.set_items(std::move(translation_items));
-    g_translation_candidates_active = true;
-    RefreshCandidatePageUi(true);
-    SendCurrentDataToClient(client_id, activation_epoch, request_id);
 }
 
 namespace
@@ -869,7 +806,7 @@ void HandleDictionaryLookupKey(uint64_t client_id, uint64_t activation_epoch, ui
     std::wstring word;
     if (GetConfiguredDrDictLookupCandidateHotkey() && !Global::candidate_ui.items.empty())
     {
-        // 和译文上屏一样，先等画面追上已发布的那一页，查的才是用户看见的那个高亮候选。
+        // 和数字/空格选词一样，先等画面追上已发布的那一页，查的才是用户看见的那个高亮候选。
         WaitForCandidateRenderSync(Global::Keycode);
         EnsureCandidatePageReady();
         const auto &ui = Global::candidate_ui;
@@ -1125,19 +1062,14 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         HandleDictionaryLookupKey(client_id, activation_epoch, request_id);
         return;
     }
-    if (FanyImeIpc::IsTranslationCommitKey(Global::Keycode, Global::ModifiersDown))
+    // Ctrl+Enter / Ctrl+数字：官方 TSF DLL 只在 config.toml 的 [general] candidate_translations 为 true 时才把
+    // 它们吃掉发过来。这个键现在由 Server 维护、加载配置时恒写成 false，正常收不到；DLL 的配置缓存还没刷新
+    // 的那一瞬仍可能发来，而且它在等这次的回复。这里没有要上屏的东西：回 NavigationIgnored（既不上屏也不给
+    // wch 补标点），组合和候选页原样留着。不能落进下面的普通选词分支——那样 Ctrl+1 会把第一个候选上屏。
+    if (FanyImeIpc::IsCandidateRowCommitChord(Global::Keycode, Global::ModifiersDown))
     {
-        HandleTranslationCommitKey(client_id, activation_epoch, request_id, -1);
-        return;
-    }
-    // Ctrl+数字：上屏指定序号候选的译文（Ctrl+Enter 上屏当前高亮那条），两条 chord 落到同一个
-    // 处理 branch。译文总开关（general.candidate_translations）关掉时 TSF 直接不吃它们，这里仍进
-    // 同一个 branch 回 NavigationIgnored——不要改成先判总开关再放行，那样会落到下面的普通选词分支，
-    // Ctrl+1 直接上屏第一个候选。
-    if (FanyImeIpc::IsTranslationDigitKey(Global::Keycode, Global::ModifiersDown))
-    {
-        const uint32_t digit_position = FanyImeIpc::TranslationDigitPosition(Global::Keycode, Global::ModifiersDown);
-        HandleTranslationCommitKey(client_id, activation_epoch, request_id, static_cast<int>(digit_position) - 1);
+        Global::MsgTypeToTsf = Global::DataFromServerMsgType::NavigationIgnored;
+        SendCurrentDataToClient(client_id, activation_epoch, request_id);
         return;
     }
     // 横排候选的左右键在这里决定是移高亮还是移光标（规则见 ShouldArrowMoveCandidateSelection）。
@@ -1154,7 +1086,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
             ui.current_page_start() + ui.selected_index_in_page, ui.item_total_count);
     }
 
-    // 译文页、日期页只认选词和翻页/移动高亮。其它任何键都先把候选框换回原来那一屏，然后照常处理，
+    // 日期页只认选词和翻页/移动高亮。其它任何键都先把候选框换回原来那一屏，然后照常处理，
     // 所以退格、字母、回车、标点在子页上的表现和没打开过它时完全一致。
     if (IsCandidateSubPageActive())
     {

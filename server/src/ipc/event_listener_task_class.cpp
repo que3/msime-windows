@@ -54,7 +54,6 @@ TaskClass ClassifyTask(TaskType type)
     case TaskType::ApplyCloudCandidate:
     case TaskType::ApplyAiCandidate:
     case TaskType::ApplyEnglishCandidates:
-    case TaskType::ApplyCandidateTranslations:
     case TaskType::ApplyMixedCandidates:
     case TaskType::ApplyRescoredOrder:
     case TaskType::RefreshWithEnrichment:

@@ -192,97 +192,6 @@ TEST_CASE(config_round_trips_under_non_ascii_profile_path)
     fs::remove_all(unique_root, ec);
 }
 
-TEST_CASE(candidate_translation_show_pos_defaults_and_round_trips)
-{
-    namespace fs = std::filesystem;
-    const fs::path unique_root = MakeProfileRoot() / L"translation-pos";
-    const fs::path data_dir = unique_root / L"metasequoiaime";
-    const fs::path config_path = data_dir / L"config.toml";
-    std::error_code ec;
-    fs::remove_all(unique_root, ec);
-    fs::create_directories(data_dir, ec);
-    REQUIRE(!ec);
-
-    {
-        ScopedConfigLocation location(unique_root);
-        // No template: exercise the reader's fallback independently of template merging.
-        WriteText(config_path, "[general]\ncandidate_translations = true\n");
-        InitImeConfig();
-        REQUIRE(GetConfiguredCandidateTranslationShowPos());
-
-        for (const bool show : {false, true, false})
-        {
-            REQUIRE(SetConfiguredCandidateTranslationShowPos(show));
-            REQUIRE_EQ(GetConfiguredCandidateTranslationShowPos(), show);
-            const auto stored = toml::parse(ReadText(config_path));
-            REQUIRE_EQ(stored["general"]["candidate_translation_show_pos"].value_or(!show), show);
-            InitImeConfig();
-            REQUIRE_EQ(GetConfiguredCandidateTranslationShowPos(), show);
-        }
-        for (const bool enabled : {false, true})
-        {
-            REQUIRE(SetConfiguredCandidateTranslationsEnabled(enabled));
-            InitImeConfig();
-            REQUIRE_EQ(GetConfiguredCandidateTranslationsEnabled(), enabled);
-            REQUIRE(!GetConfiguredCandidateTranslationShowPos());
-        }
-
-        for (const std::string value : {"\"false\"", "1", "[]"})
-        {
-            REQUIRE(SetConfiguredCandidateTranslationShowPos(false));
-            WriteText(config_path, "[general]\ncandidate_translation_show_pos = " + value + "\n");
-            InitImeConfig();
-            REQUIRE(GetConfiguredCandidateTranslationShowPos());
-        }
-        REQUIRE(SetConfiguredCandidateTranslationShowPos(false));
-        WriteText(config_path, "[general]\ncandidate_translations = false\n");
-        InitImeConfig();
-        REQUIRE(GetConfiguredCandidateTranslationShowPos());
-    }
-
-    fs::remove_all(unique_root, ec);
-}
-
-TEST_CASE(candidate_translation_single_sense_defaults_and_round_trips)
-{
-    namespace fs = std::filesystem;
-    const fs::path unique_root = MakeProfileRoot() / L"translation-single-sense";
-    const fs::path data_dir = unique_root / L"metasequoiaime";
-    const fs::path config_path = data_dir / L"config.toml";
-    std::error_code ec;
-    fs::remove_all(unique_root, ec);
-    fs::create_directories(data_dir, ec);
-    REQUIRE(!ec);
-
-    {
-        ScopedConfigLocation location(unique_root);
-        WriteText(config_path, "[general]\ncandidate_translations = true\n");
-        InitImeConfig();
-        REQUIRE(!GetConfiguredCandidateTranslationSingleSense());
-
-        for (const bool single : {true, false, true})
-        {
-            REQUIRE(SetConfiguredCandidateTranslationSingleSense(single));
-            REQUIRE_EQ(GetConfiguredCandidateTranslationSingleSense(), single);
-            const auto stored = toml::parse(ReadText(config_path));
-            REQUIRE_EQ(stored["general"]["candidate_translation_single_sense"].value_or(!single), single);
-            InitImeConfig();
-            REQUIRE_EQ(GetConfiguredCandidateTranslationSingleSense(), single);
-        }
-
-        // toml++ reads a non-zero integer as true, so only non-numeric junk falls back to the default.
-        for (const std::string value : {"\"true\"", "[]", "{}"})
-        {
-            REQUIRE(SetConfiguredCandidateTranslationSingleSense(true));
-            WriteText(config_path, "[general]\ncandidate_translation_single_sense = " + value + "\n");
-            InitImeConfig();
-            REQUIRE(!GetConfiguredCandidateTranslationSingleSense());
-        }
-    }
-
-    fs::remove_all(unique_root, ec);
-}
-
 TEST_CASE(english_first_page_count_defaults_validates_and_round_trips)
 {
     namespace fs = std::filesystem;
@@ -369,9 +278,10 @@ TEST_CASE(config_reload_detects_a_change_that_keeps_the_same_timestamp)
     fs::remove_all(unique_root, ec);
 }
 
-// 官方 TSF DLL 自己读 config.toml 的 [input] mode。日语输入移除后，用户配置里残留的 "japanese" 和中日英
-// 循环开关要在加载时改写到文件里，其余内容（注释、别的键、已不认识的旧键）一个字节都不动。
-TEST_CASE(config_load_neutralizes_removed_japanese_keys_on_disk)
+// 官方 TSF DLL 自己读 config.toml 的 [input] mode 和 [general] candidate_translations。日语输入和候选词翻译
+// 移除后，用户配置里残留的 "japanese"、中日英循环开关和翻译开关要在加载时改写到文件里，其余内容（注释、
+// 别的键、已不认识的旧键）一个字节都不动。
+TEST_CASE(config_load_neutralizes_removed_feature_keys_on_disk)
 {
     namespace fs = std::filesystem;
     const fs::path unique_root = MakeProfileRoot() / L"neutralize";
@@ -382,10 +292,14 @@ TEST_CASE(config_load_neutralizes_removed_japanese_keys_on_disk)
     fs::create_directories(data_dir, ec);
     REQUIRE(!ec);
 
-    const std::string residual = "# 用户注释\n[input]\nmode = \"Japanese\" # 旧版写的\nschema = \"quanpin\"\n"
+    const std::string residual = "# 用户注释\n[general]\ncandidate_translations = true # 开过翻译\n"
+                                 "candidate_translation_show_pos = true\n"
+                                 "[input]\nmode = \"Japanese\" # 旧版写的\nschema = \"quanpin\"\n"
                                  "japanese_schema = \"romaji\"\n[keybindings]\ntrilingual_cycle = true\n"
                                  "[utility]\nr_mode = true\n";
-    const std::string neutral = "# 用户注释\n[input]\nmode = \"chinese\" # 旧版写的\nschema = \"quanpin\"\n"
+    const std::string neutral = "# 用户注释\n[general]\ncandidate_translations = false # 开过翻译\n"
+                                "candidate_translation_show_pos = true\n"
+                                "[input]\nmode = \"chinese\" # 旧版写的\nschema = \"quanpin\"\n"
                                 "japanese_schema = \"romaji\"\n[keybindings]\ntrilingual_cycle = false\n"
                                 "[utility]\nr_mode = true\n";
     REQUIRE_EQ(NeutralizeRemovedFeatureConfig(residual), neutral);
@@ -394,9 +308,13 @@ TEST_CASE(config_load_neutralizes_removed_japanese_keys_on_disk)
     REQUIRE_EQ(NeutralizeRemovedFeatureConfig("[input]\nschema = \"wubi\"\n"),
                std::string("[input]\nschema = \"wubi\"\n"));
     REQUIRE_EQ(NeutralizeRemovedFeatureConfig("mode = \"japanese\" {{{"), std::string("mode = \"japanese\" {{{"));
-    // 别的分节里同名的键不是输入模式。
-    const std::string other_section = "[frequency_adjustment]\nmode = \"japanese\"\n";
+    // 别的分节里同名的键不是输入模式，也不是 DLL 读的那个开关。
+    const std::string other_section = "[frequency_adjustment]\nmode = \"japanese\"\n[appearance]\n"
+                                      "candidate_translations = true\n";
     REQUIRE_EQ(NeutralizeRemovedFeatureConfig(other_section), other_section);
+    // 没有这个键时 DLL 当作 false，不往配置里插。
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig("[general]\nfloating_toolbar = true\n"),
+               std::string("[general]\nfloating_toolbar = true\n"));
 
     {
         ScopedConfigLocation location(unique_root);
@@ -565,109 +483,6 @@ TEST_CASE(ai_provider_retired_default_model_follows_new_default)
         InitImeConfig();
         REQUIRE_EQ(GetConfiguredAiAssistant().model, defaults.models.at("groq"));
         REQUIRE_EQ(GetConfiguredAiAssistant().models.at("groq"), defaults.models.at("groq"));
-    }
-    fs::remove_all(unique_root, ec);
-}
-
-// [translation].provider 是候选词翻译的唯一来源；旧配置只有三个 enabled 布尔，升级时按
-// niutrans > custom > tencent 推导，并把布尔按 provider 归一，降级回旧版时选择不丢。
-TEST_CASE(translation_provider_migrates_from_legacy_enabled_flags)
-{
-    namespace fs = std::filesystem;
-    const fs::path unique_root = MakeProfileRoot() / L"translation-provider";
-    const fs::path data_dir = unique_root / L"metasequoiaime";
-    std::error_code ec;
-    fs::remove_all(unique_root, ec);
-    SeedTemplate(data_dir);
-    // 旧版配置：没有 [translation]，只有 niutrans.enabled。
-    WriteText(data_dir / L"config.toml",
-              "[niutrans]\nenabled = true\napp_id = \"legacy-app\"\napikey = \"legacy-key\"\n");
-    {
-        ScopedConfigLocation location(unique_root);
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("niutrans"));
-        REQUIRE(GetConfiguredNiuTrans().enabled);
-        REQUIRE(!GetConfiguredCustomTranslation().enabled);
-        REQUIRE_EQ(GetConfiguredTranslation()->niutrans.app_id, std::string("legacy-app"));
-
-        // 非法值被拒绝，保持原值。
-        REQUIRE(!SetConfiguredTranslationString("provider", "not-a-provider"));
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("niutrans"));
-
-        // 切到 AI 辅助：provider 落盘，旧布尔同步写回 false。
-        REQUIRE(SetConfiguredTranslationString("provider", "ai"));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("ai"));
-        REQUIRE(!GetConfiguredNiuTrans().enabled);
-        REQUIRE(!GetConfiguredCustomTranslation().enabled);
-        REQUIRE(!GetConfiguredTencentTmt().enabled);
-
-        // AI 辅助页改模型后，翻译快照立刻跟着变，不用等重载。
-        REQUIRE(SetConfiguredAiAssistantString("model", "translation-model"));
-        REQUIRE_EQ(GetConfiguredTranslation()->ai.model, std::string("translation-model"));
-
-        // 输出格式策略与翻译快照共用一份：改一次两边都读到，落盘后重载仍是它。
-        REQUIRE(SetConfiguredAiAssistantString("json_mode", "off"));
-        REQUIRE_EQ(GetConfiguredTranslation()->ai.json_mode, std::string("off"));
-        REQUIRE(!SetConfiguredAiAssistantString("json_mode", "not-a-mode"));
-        REQUIRE_EQ(GetConfiguredTranslation()->ai.json_mode, std::string("off"));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->ai.json_mode, std::string("off"));
-        REQUIRE(SetConfiguredAiAssistantString("json_mode", "auto"));
-
-        // 切到阿里云：provider 与快照里的凭据一起更新，旧布尔同步写回 false。
-        REQUIRE(SetConfiguredAliyunMtString("secret_id", "LTAIlegacy"));
-        REQUIRE(SetConfiguredTranslationString("provider", "aliyun"));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("aliyun"));
-        REQUIRE(GetConfiguredAliyunMt().enabled);
-        REQUIRE(!GetConfiguredNiuTrans().enabled);
-        REQUIRE_EQ(GetConfiguredTranslation()->aliyun.secret_id, std::string("LTAIlegacy"));
-
-        // 切到自定义 DeepLX：布尔随之更新。
-        REQUIRE(SetConfiguredTranslationString("provider", "custom"));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("custom"));
-        REQUIRE(GetConfiguredCustomTranslation().enabled);
-        REQUIRE(!GetConfiguredNiuTrans().enabled);
-        REQUIRE(!GetConfiguredAliyunMt().enabled);
-
-        // 旧的 enabled 开关改为切换 provider；关掉当前服务回落到腾讯云，并显式打开腾讯云门禁。
-        REQUIRE(SetConfiguredNiuTransBool("enabled", true));
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("niutrans"));
-        REQUIRE(SetConfiguredCustomTranslationBool("enabled", false));
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("niutrans"));
-        REQUIRE(SetConfiguredNiuTransBool("enabled", false));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("tencent"));
-        REQUIRE(GetConfiguredTencentTmt().enabled);
-    }
-    fs::remove_all(unique_root, ec);
-}
-
-// 旧版只有 tencent_tmt.enabled = true 时才向腾讯云发请求。三个布尔都关的旧配置升级后推导为
-// 腾讯云，但门禁保持关闭，不能因为升级就把候选词发出去。
-TEST_CASE(translation_provider_migration_keeps_tencent_gate)
-{
-    namespace fs = std::filesystem;
-    const fs::path unique_root = MakeProfileRoot() / L"translation-tencent-gate";
-    const fs::path data_dir = unique_root / L"metasequoiaime";
-    std::error_code ec;
-    fs::remove_all(unique_root, ec);
-    SeedTemplate(data_dir);
-    WriteText(data_dir / L"config.toml", "[tencent_tmt]\nenabled = false\nsecret_id = \"AKIDreal\"\n"
-                                         "secret_key = \"real-key\"\n[niutrans]\nenabled = false\n"
-                                         "[custom_translation]\nenabled = false\n");
-    {
-        ScopedConfigLocation location(unique_root);
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("tencent"));
-        REQUIRE(!GetConfiguredTranslation()->tencent.enabled);
-
-        // 用户在设置页明确选择腾讯云后才打开。
-        REQUIRE(SetConfiguredTranslationString("provider", "tencent"));
-        InitImeConfig();
-        REQUIRE(GetConfiguredTranslation()->tencent.enabled);
     }
     fs::remove_all(unique_root, ec);
 }
@@ -1719,26 +1534,26 @@ TEST_CASE(credentials_are_stored_encrypted_and_plaintext_is_migrated)
 
         // 旧版本留下的明文凭证在启动时被换成密文，值不变。
         std::string text = ReadText(config_path);
-        const std::string placeholder = "secret_key = \"<YOUR_TENCENT_SECRET_KEY>\"";
+        const std::string placeholder = "s3_secret_key = \"\"";
         const size_t at = text.find(placeholder);
         REQUIRE(at != std::string::npos);
-        text.replace(at, placeholder.size(), "secret_key = \"legacy-plain-secret\"");
+        text.replace(at, placeholder.size(), "s3_secret_key = \"legacy-plain-secret\"");
         WriteText(config_path, text);
         InitImeConfig();
         REQUIRE(ReadText(config_path).find("legacy-plain-secret") == std::string::npos);
-        REQUIRE_EQ(GetConfiguredTencentTmt().secret_key, std::string("legacy-plain-secret"));
+        REQUIRE_EQ(GetConfiguredSync().s3_secret_key, std::string("legacy-plain-secret"));
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTencentTmt().secret_key, std::string("legacy-plain-secret"));
+        REQUIRE_EQ(GetConfiguredSync().s3_secret_key, std::string("legacy-plain-secret"));
 
         // 解不开的密文（别的账户或机器写的）当作没填，不能把密文本身当 token 用。
         text = ReadText(config_path);
-        const size_t key_at = text.find("secret_key = \"dpapi:");
+        const size_t key_at = text.find("s3_secret_key = \"dpapi:");
         REQUIRE(key_at != std::string::npos);
         const size_t line_end = text.find('\n', key_at);
-        text.replace(key_at, line_end - key_at, "secret_key = \"dpapi:AAAA\"");
+        text.replace(key_at, line_end - key_at, "s3_secret_key = \"dpapi:AAAA\"");
         WriteText(config_path, text);
         InitImeConfig();
-        REQUIRE(GetConfiguredTencentTmt().secret_key.empty());
+        REQUIRE(GetConfiguredSync().s3_secret_key.empty());
     }
 
     fs::remove_all(unique_root, ec);

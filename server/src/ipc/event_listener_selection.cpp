@@ -189,57 +189,6 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
     static bool isNeedUpdateWeight = false;
     isNeedUpdateWeight = false;
 
-    if (g_translation_candidates_active)
-    {
-        // 译文页：选中的就是要上屏的完整文本，既不调频也不造词，更不能把译文当候选词学进库。
-        const bool translation_page = HasCandidatePage();
-        std::optional<FanyImeIpc::CandidateChoice> translation_choice;
-        if (translation_page)
-        {
-            if (forced_index_in_page >= 0)
-                translation_choice = CommitCandidateAt(forced_index_in_page);
-            else if (keycode == VK_SPACE)
-                translation_choice = CommitCandidateHighlighted();
-            else if (keycode >= '1' && keycode <= '9')
-                translation_choice = CommitCandidateSlot(static_cast<int>(keycode - '1'));
-        }
-        else if (forced_index_in_page < 0 && (keycode == VK_SPACE || (keycode >= '1' && keycode <= '9')))
-        {
-            WaitForCandidateRenderSync(keycode);
-        }
-
-        EnsureCandidatePageReady();
-        auto &ui = Global::candidate_ui;
-        int index = forced_index_in_page >= 0
-                        ? forced_index_in_page
-                        : (keycode == VK_SPACE ? ui.selected_index_in_page : static_cast<int>(keycode - '1'));
-        std::wstring selected;
-        bool valid = false;
-        if (translation_choice)
-        {
-            index = translation_choice->index_in_page;
-            selected = translation_choice->page->snapshot->page_words[static_cast<std::size_t>(index)];
-            valid = true;
-        }
-        else if (!translation_page && index >= 0 && static_cast<size_t>(index) < ui.page_words.size())
-        {
-            selected = ui.page_words[static_cast<std::size_t>(index)];
-            valid = true;
-        }
-        if (!valid)
-        {
-            // 这一页没有这个序号：什么都不上屏，译文页原样留着。走 SELECT_BY_NUMBER 的
-            // TSF 路径只认 Normal / OutofRange 两种回复，这里必须是后者。
-            Global::MsgTypeToTsf = Global::DataFromServerMsgType::OutofRange;
-            return;
-        }
-        // 同理，上屏必须回 Normal：_HandleCandidateFinalize 只在 Normal 时写入文本，
-        // 而且它写的就是 candidate_string 本身，不会再补标点。
-        Global::MsgTypeToTsf = Global::DataFromServerMsgType::Normal;
-        ui.selected_text = std::move(selected);
-        return;
-    }
-
     const bool is_space = keycode == VK_SPACE;
     const bool is_digit_selection = keycode >= '1' && keycode <= '9';
     const bool is_direct_selection = forced_index_in_page >= 0;
@@ -348,7 +297,7 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
         }
         // 首词命中率（任务 10-14-stats-first-word-hit-rate）：所有真正上屏的中文候选提交在这里
         // 计一次分母，首选（第 1 页第 1 位，即 is_first_page_first）同时 +1 分子。英文模式
-        // 与合成候选（表情/颜文字/日期格式/U 模式/译文页）按 CountsTowardFirstWordSelection
+        // 与合成候选（表情/颜文字/日期格式/U 模式）按 CountsTowardFirstWordSelection
         // 的 source 门排除；普通路径的「造词中间段」这次键不上屏，在下面 isNeedCreateWord 判定后
         // 才记账，避免多算未上屏的段。
         // 五笔四码唯一自动上屏由调用方关掉 count_first_word：那一刻码表只有一个候选，用户没有做选择，

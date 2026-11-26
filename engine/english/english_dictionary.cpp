@@ -1,11 +1,6 @@
-#include "../contracts/assets/assets.h"
 #include "english_dictionary.h"
-#include "../core/data_path.h"
 
 #include <algorithm>
-#include <cctype>
-#include <filesystem>
-#include <fstream>
 #include <limits>
 #include <spdlog/spdlog.h>
 #include <utility>
@@ -57,14 +52,12 @@ std::vector<WordItem> QueryPrefix(sqlite3_stmt *statement, const std::string &pr
 }
 } // namespace
 
-EnglishDictionary::EnglishDictionary(std::string db_path, bool initialize_schema, std::string translations_path)
-    : translations_path_(std::move(translations_path)), db_path_(std::move(db_path))
+EnglishDictionary::EnglishDictionary(std::string db_path, bool initialize_schema) : db_path_(std::move(db_path))
 {
     if (initialize_schema)
     {
         (void)ensure_schema(db_path_);
     }
-    load_custom_translations();
 }
 
 EnglishDictionary::~EnglishDictionary()
@@ -89,132 +82,6 @@ std::vector<WordItem> EnglishDictionary::query_mixed_prefix(const std::string &p
 bool EnglishDictionary::ready()
 {
     return ensure_query_statement();
-}
-
-namespace
-{
-std::string QueryGloss(sqlite3_stmt *statement, const std::string &key)
-{
-    sqlite3_reset(statement);
-    sqlite3_clear_bindings(statement);
-    if (sqlite3_bind_text(statement, 1, key.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK)
-        return {};
-    std::string result;
-    if (sqlite3_step(statement) == SQLITE_ROW)
-    {
-        const auto *value = reinterpret_cast<const char *>(sqlite3_column_text(statement, 0));
-        if (value != nullptr)
-            result = value;
-    }
-    sqlite3_reset(statement);
-    return result;
-}
-} // namespace
-
-std::string EnglishDictionary::query_chinese_gloss(const std::string &english)
-{
-    const auto custom = custom_en_zh_.find(english);
-    if (custom != custom_en_zh_.end())
-        return custom->second;
-    return english.empty() || !ensure_gloss_statements() ? std::string{} : QueryGloss(en_zh_statement_, english);
-}
-
-std::string EnglishDictionary::query_english_gloss(const std::string &chinese)
-{
-    const auto custom = custom_zh_en_.find(chinese);
-    if (custom != custom_zh_en_.end())
-        return custom->second;
-    return chinese.empty() || !ensure_gloss_statements() ? std::string{} : QueryGloss(zh_en_statement_, chinese);
-}
-
-bool EnglishDictionary::upsert_gloss(const std::string &db_path, bool chinese_to_english, const std::string &key,
-                                     const std::string &gloss)
-{
-    if (db_path.empty() || key.empty() || gloss.empty() || !ensure_schema(db_path))
-        return false;
-
-    sqlite3 *database = nullptr;
-    if (sqlite3_open_v2(db_path.c_str(), &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK)
-    {
-        if (database != nullptr)
-            sqlite3_close(database);
-        return false;
-    }
-    sqlite3_busy_timeout(database, 250);
-    sqlite3_stmt *statement = nullptr;
-    const char *sql = chinese_to_english ? "INSERT OR REPLACE INTO zh_en_glosses(chinese,english_gloss) VALUES(?1,?2)"
-                                         : "INSERT OR REPLACE INTO en_zh_glosses(english,chinese_gloss) VALUES(?1,?2)";
-    bool ok = sqlite3_prepare_v2(database, sql, -1, &statement, nullptr) == SQLITE_OK &&
-              sqlite3_bind_text(statement, 1, key.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
-              sqlite3_bind_text(statement, 2, gloss.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK &&
-              sqlite3_step(statement) == SQLITE_DONE;
-    if (statement != nullptr)
-        sqlite3_finalize(statement);
-    sqlite3_close(database);
-    return ok;
-}
-
-void EnglishDictionary::load_custom_translations()
-{
-    custom_en_zh_.clear();
-    custom_zh_en_.clear();
-    if (db_path_.empty())
-        return;
-
-    const auto sidecar = translations_path_.empty() ? metasequoia::path_from_utf8(db_path_.c_str()).parent_path() /
-                                                          metasequoia::assets::translations
-                                                    : metasequoia::path_from_utf8(translations_path_.c_str());
-    std::ifstream input(sidecar, std::ios::binary);
-    if (!input)
-        return;
-
-    std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
-        static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF)
-    {
-        text.erase(0, 3);
-    }
-
-    size_t begin = 0;
-    while (begin < text.size())
-    {
-        size_t end = text.find_first_of("\r\n", begin);
-        if (end == std::string::npos)
-            end = text.size();
-        std::string line = text.substr(begin, end - begin);
-        if (end < text.size() && text[end] == '\r' && end + 1 < text.size() && text[end + 1] == '\n')
-            begin = end + 2;
-        else
-            begin = end == text.size() ? text.size() : end + 1;
-
-        while (!line.empty() && std::isspace(static_cast<unsigned char>(line.front())))
-            line.erase(line.begin());
-        while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back())))
-            line.pop_back();
-        if (line.empty() || line.front() == '#')
-            continue;
-
-        const auto tab = line.find('\t');
-        if (tab == std::string::npos || tab == 0 || tab + 1 >= line.size())
-            continue;
-        std::string source = line.substr(0, tab);
-        std::string gloss = line.substr(tab + 1);
-        while (!source.empty() && std::isspace(static_cast<unsigned char>(source.back())))
-            source.pop_back();
-        while (!gloss.empty() && std::isspace(static_cast<unsigned char>(gloss.front())))
-            gloss.erase(gloss.begin());
-        while (!gloss.empty() && std::isspace(static_cast<unsigned char>(gloss.back())))
-            gloss.pop_back();
-        if (source.empty() || gloss.empty())
-            continue;
-
-        const bool chinese_source =
-            std::any_of(source.begin(), source.end(), [](unsigned char ch) { return ch >= 0x80; });
-        if (chinese_source)
-            custom_zh_en_[std::move(source)] = std::move(gloss);
-        else
-            custom_en_zh_[std::move(source)] = std::move(gloss);
-    }
 }
 
 bool EnglishDictionary::ensure_schema(const std::string &db_path)
@@ -356,39 +223,12 @@ bool EnglishDictionary::ensure_mixed_query_statement()
     return true;
 }
 
-bool EnglishDictionary::ensure_gloss_statements()
-{
-    if (en_zh_statement_ != nullptr && zh_en_statement_ != nullptr)
-        return true;
-    if (!ensure_query_statement())
-        return false;
-    if (sqlite3_prepare_v2(db_, "SELECT chinese_gloss FROM en_zh_glosses WHERE english=?1", -1, &en_zh_statement_,
-                           nullptr) != SQLITE_OK ||
-        sqlite3_prepare_v2(db_, "SELECT english_gloss FROM zh_en_glosses WHERE chinese=?1", -1, &zh_en_statement_,
-                           nullptr) != SQLITE_OK)
-    {
-        close_database();
-        return false;
-    }
-    return true;
-}
-
 void EnglishDictionary::close_database()
 {
     if (mixed_query_statement_ != nullptr)
     {
         sqlite3_finalize(mixed_query_statement_);
         mixed_query_statement_ = nullptr;
-    }
-    if (en_zh_statement_ != nullptr)
-    {
-        sqlite3_finalize(en_zh_statement_);
-        en_zh_statement_ = nullptr;
-    }
-    if (zh_en_statement_ != nullptr)
-    {
-        sqlite3_finalize(zh_en_statement_);
-        zh_en_statement_ = nullptr;
     }
     if (query_statement_ != nullptr)
     {

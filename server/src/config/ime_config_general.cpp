@@ -1,4 +1,4 @@
-// 通用功能开关：诊断日志、输入统计、中英与表情混输、候选翻译、云候选、整句联想、各工具模式与剪贴板历史。
+// 通用功能开关：诊断日志、输入统计、中英与表情混输、云候选、整句联想、各工具模式与剪贴板历史。
 #include "config/ime_config_internal.h"
 #include <atomic>
 #include <string>
@@ -76,45 +76,6 @@ bool SetConfiguredEnglishCandidatesEnabled(bool enabled)
         return false;
     }
     g_english_candidates_enabled = enabled;
-    return true;
-}
-
-bool GetConfiguredCandidateTranslationsEnabled()
-{
-    return g_candidate_translations_enabled;
-}
-
-bool SetConfiguredCandidateTranslationsEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("general", "candidate_translations", enabled ? "true" : "false"))
-        return false;
-    g_candidate_translations_enabled = enabled;
-    return true;
-}
-
-bool GetConfiguredCandidateTranslationShowPos()
-{
-    return g_candidate_translation_show_pos.load(std::memory_order_relaxed);
-}
-
-bool SetConfiguredCandidateTranslationShowPos(bool show)
-{
-    if (!WriteConfiguredValue("general", "candidate_translation_show_pos", show ? "true" : "false"))
-        return false;
-    g_candidate_translation_show_pos.store(show, std::memory_order_relaxed);
-    return true;
-}
-
-bool GetConfiguredCandidateTranslationSingleSense()
-{
-    return g_candidate_translation_single_sense.load(std::memory_order_relaxed);
-}
-
-bool SetConfiguredCandidateTranslationSingleSense(bool single)
-{
-    if (!WriteConfiguredValue("general", "candidate_translation_single_sense", single ? "true" : "false"))
-        return false;
-    g_candidate_translation_single_sense.store(single, std::memory_order_relaxed);
     return true;
 }
 

@@ -58,12 +58,9 @@ cn_en_mixed_input = true
 cn_en_mixed_input_min_chars = 5
 # 首页最多展示的英文候选数，范围 1–3；保留中文首选，小候选页会减少英文项
 cn_en_mixed_input_first_page_count = 1
-# 在竖排候选窗口中显示中英文互译（每项最多两个简短释义）
+# 内部键，请勿手动修改：由输入法后台程序维护，设置页里没有对应的开关，手动改的值会在下次加载配置时被改回。
+# 它决定候选窗显示期间 Ctrl+Enter / Ctrl+数字 是否交给输入法处理；目前恒为 false，这两组按键原样交给应用。
 candidate_translations = false
-# 在候选译文中显示 n.、v. 等词性标记，关闭后仅显示释义
-candidate_translation_show_pos = true
-# 候选译文只显示第一条释义，关闭时最多显示两条
-candidate_translation_single_sense = false
 # 中文输入状态下输入恰好等于 emoji 关键词时显示 emoji 候选（排在候选项列表最后，不做前缀匹配）
 emoji_mixed_input = false
 # 中文输入状态下显示颜文字前缀候选（排在 emoji 之后）
@@ -127,63 +124,7 @@ sentence_collocation_weak_penalty = -100.0
 sentence_collocation_rear_penalty = -18.0
 
 #
-# 腾讯云机器翻译（竖排候选项本地词库未命中时的补全）
-# enabled 布尔仅为旧版兼容保留，实际生效方由 [translation].provider 决定。
-#
-[tencent_tmt]
-enabled = false
-# 请自行填写腾讯云密钥，不要把真实密钥写进仓库。
-secret_id = "<YOUR_TENCENT_SECRET_ID>"
-secret_key = "<YOUR_TENCENT_SECRET_KEY>"
-region = "ap-guangzhou"
-# 候选词翻译/背单词目标语种：en / fr / ja / es / ru / de / ko / th / vi / it
-target_language = "en"
-
-#
-# 阿里云机器翻译（通用版）。secret_id / secret_key 填 AccessKey ID 与 AccessKey Secret。
-# enabled 仅为旧版兼容保留，实际生效方由 [translation].provider 决定。
-#
-[aliyun_mt]
-enabled = false
-secret_id = "<YOUR_ALIYUN_ACCESS_KEY_ID>"
-secret_key = "<YOUR_ALIYUN_ACCESS_KEY_SECRET>"
-
-#
-# 自定义 DeepLX 兼容翻译服务。endpoint 必须填写完整的 POST 接口地址。
-# api_key 留空时不发送 Authorization 请求头。
-#
-[custom_translation]
-enabled = false
-endpoint = ""
-api_key = ""
-
-#
-# 小牛翻译（NiuTrans）机器翻译。app_id 与 apikey 在“控制台->API应用”中查看。
-# enabled 布尔仅为旧版兼容保留，实际生效方由 [translation].provider 决定。
-#
-[niutrans]
-enabled = false
-app_id = ""
-apikey = ""
-
-#
-# 哔哩哔哩 Index-Translate 免费翻译接口（https://index-translate.bilibili.com），不需要凭据。
-# model 可选 Index-Translate-2B | Index-Translate-9B | Index-Translate-35B-A3B。
-#
-[bilibili_translate]
-model = "Index-Translate-2B"
-
-#
-# 候选词翻译当前生效的在线提供方：bilibili | tencent | aliyun | niutrans | custom | ai。
-# bilibili 是出厂默认；ai 表示复用 AI 辅助当前服务商的接口地址、Token 与模型。
-# 留空表示按 [tencent_tmt]/[aliyun_mt]/[custom_translation]/[niutrans] 的旧 enabled 布尔自动推导，
-# 在设置页选择过一次后会写入具体值。
-#
-[translation]
-provider = "bilibili"
-
-#
-# 网络代理：云输入、模型下载、AI 联想、翻译、语音识别等需要联网的功能共用。
+# 网络代理：云输入、模型下载、AI 联想、语音识别等需要联网的功能共用。
 # proxy_mode：system 跟随系统代理设置 / none 不使用代理（直连）/ custom 使用下面的 HTTP 代理。
 # proxy_server：custom 模式的 HTTP 代理地址，形如 127.0.0.1:7890；留空时按 system 处理。
 #

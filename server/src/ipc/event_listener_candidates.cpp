@@ -21,7 +21,6 @@
 #include "engine/common/helpcode_utils.h"
 #include "engine/quanpin/quanpin_query.h"
 #include "engine/user_dictionary/user_dictionary_journal.h"
-#include "cloud/cloud_translation.h"
 #include "english/english_ime.h"
 #include "config/ime_config.h"
 #include "ai/jev_candidate_policy.h"
@@ -51,65 +50,6 @@ const ShuangpinProfile &ConfiguredShuangpinProfile()
 }
 
 std::string BuildCurrentCandidatePage();
-void PrepareCandidateTranslationRequest();
-
-std::string g_candidate_translation_scope;
-
-bool BuildTranslationQuery(const WordItem &item, EnglishIme::TranslationQuery &query)
-{
-    // Dictionary keys remain simplified even when the visible candidate is
-    // converted to traditional Chinese at render/commit time.
-    const std::string visible = item.word;
-    if (visible.empty())
-        return false;
-    if (item.source == CandidateSource::Emoji || item.source == CandidateSource::Kaomoji ||
-        item.source == CandidateSource::Symbol || item.source == CandidateSource::DateTime)
-        return false;
-    if (item.source == CandidateSource::EnglishDictionary && !item.pinyin.empty())
-    {
-        query = {item.pinyin, EnglishIme::TranslationDirection::EnglishToChinese};
-        return true;
-    }
-
-    bool has_ascii_letter = false;
-    bool english = true;
-    std::string normalized;
-    normalized.reserve(visible.size());
-    for (const unsigned char ch : visible)
-    {
-        if (ch >= 'A' && ch <= 'Z')
-        {
-            normalized.push_back(static_cast<char>(ch + ('a' - 'A')));
-            has_ascii_letter = true;
-        }
-        else if (ch >= 'a' && ch <= 'z')
-        {
-            normalized.push_back(static_cast<char>(ch));
-            has_ascii_letter = true;
-        }
-        else if (ch == ' ' || ch == '-' || ch == '\'')
-        {
-            normalized.push_back(static_cast<char>(ch));
-        }
-        else
-        {
-            english = false;
-            break;
-        }
-    }
-    if (english && has_ascii_letter)
-    {
-        query = {std::move(normalized), EnglishIme::TranslationDirection::EnglishToChinese};
-        return true;
-    }
-    if (HelpcodeUtils::count_han_chars(visible) > 0)
-    {
-        query = {visible, EnglishIme::TranslationDirection::ChineseToEnglish};
-        return true;
-    }
-    return false;
-}
-
 bool IsQuickPhraseInput(const std::string &raw)
 {
     return g_quick_phrase_triggered && raw.size() > 1 && raw.front() == 'K' &&
@@ -276,13 +216,9 @@ std::string BuildCurrentCandidatePage()
     ui.clear_page();
     const SchemeType current_scheme = g_inputSession->current_scheme_type();
     const bool uppercase_all_helpcodes = current_scheme == SchemeType::Quanpin;
-    // 副候选框里装的是译文，不是这次输入的候选：助记码、云/AI 角标和「右侧译文」都不适用，
-    // 而且 g_candidate_translation_glosses 还留着原候选的译文，照常查会把译文再标注一遍。
-    const bool translation_page = g_translation_candidates_active;
-    const bool show_helpcodes =
-        !translation_page && ((current_scheme == SchemeType::Shuangpin && IsConfiguredShuangpinHelpcodeHintShown()) ||
-                              (current_scheme == SchemeType::Quanpin && GetConfiguredQuanpinHelpcodeEnabled() &&
-                               GetConfiguredShowQuanpinHelpcodeInCandidateWindow()));
+    const bool show_helpcodes = (current_scheme == SchemeType::Shuangpin && IsConfiguredShuangpinHelpcodeHintShown()) ||
+                                (current_scheme == SchemeType::Quanpin && GetConfiguredQuanpinHelpcodeEnabled() &&
+                                 GetConfiguredShowQuanpinHelpcodeInCandidateWindow());
     // U 模式（部件拆字反查）：候选上反显该字的注音。annotation 在这个模式下专属注音，辅助码
     // 提示不在该模式出现（候选来源是 Generated，本来也不走辅助码的整句规则）。
     const bool radical_mode = IsRadicalCandidateListActive();
@@ -294,8 +230,6 @@ std::string BuildCurrentCandidatePage()
     const std::string ai_badge = AiSuggestionBadge(GetConfiguredCandidateAiBadgeStyle());
     const bool show_sentence_source_badge = GetConfiguredAssocSentenceSourceBadge();
     const bool show_autocorrect_marker = GetConfiguredQuanpinAutocorrectMarker();
-    const bool show_translation_pos = GetConfiguredCandidateTranslationShowPos();
-    const bool single_translation_sense = GetConfiguredCandidateTranslationSingleSense();
     // 徽标开启时才解析模型包的来源标签，每次组页解析一次，不逐候选查。标签由目录条目
     // 自己声明（万象/八股/墨奇），各家互不冒名；激活值留空时不产生整句候选，徽章分支
     // 不会被走到。
@@ -380,26 +314,9 @@ std::string BuildCurrentCandidatePage()
         }
         view.fixed_position = item.fixed_position > 0;
         ApplyFixedPositionBadge(view, show_fixed_badge, fixed_badge_style);
-        std::string raw_translation;
-        bool dictionary_translation = false;
-        EnglishIme::TranslationQuery translation_query;
-        if (!translation_page && BuildTranslationQuery(item, translation_query))
-        {
-            const auto gloss = g_candidate_translation_glosses.find(TranslationIdentity(translation_query));
-            if (gloss != g_candidate_translation_glosses.end())
-            {
-                raw_translation = gloss->second.text;
-                dictionary_translation = gloss->second.from_dictionary;
-            }
-        }
-        view.translation = FanyImeIpc::FormatTranslationGlossForDisplay(
-            raw_translation, show_translation_pos, single_translation_sense,
-            single_translation_sense && dictionary_translation);
         const std::string visible = view.text + view.annotation + view.badge;
         const int display_length = static_cast<int>(utf8::distance(visible.begin(), visible.end()));
         candidate_string += CandidateViewHtml(view);
-        // Ctrl+Enter consumes the original senses, independently of display preferences.
-        ui.page_glosses.push_back(string_to_wstring(raw_translation));
         ui.page_views.push_back(std::move(view));
         maxCount = (std::max)(maxCount, display_length);
         ui.page_words.push_back(string_to_wstring(word));
@@ -422,63 +339,6 @@ std::string BuildCurrentCandidatePage()
     return candidate_string;
 }
 
-void PrepareCandidateTranslationRequest()
-{
-    const bool enabled = GetConfiguredCandidateTranslationsEnabled() && !IsUiLessMode();
-    auto &ui = Global::candidate_ui;
-    if (IsCandidateSubPageActive())
-    {
-        // 译文页、日期页不再查译文。已经取出的 glosses 也不能清，退出子模式后原候选还要用。
-        return;
-    }
-    if (!enabled)
-    {
-        g_candidate_translation_glosses.clear();
-    }
-    if (!enabled || ui.items.empty())
-    {
-        // An empty page (English mode between keystrokes, or the end of a
-        // composition) only cancels the pending lookups; the cache stays for
-        // the next page.
-        if (!g_candidate_translation_signature.empty())
-        {
-            g_candidate_translation_signature.clear();
-            EnglishIme::ClearTranslations();
-            CloudTranslation::Clear();
-        }
-        return;
-    }
-    const std::string scope = CloudTranslation::ActiveProviderScope();
-    if (scope != g_candidate_translation_scope)
-    {
-        g_candidate_translation_scope = scope;
-        g_candidate_translation_glosses.clear();
-    }
-
-    std::vector<EnglishIme::TranslationQuery> queries;
-    std::string signature;
-    const int start = ui.current_page_start();
-    const int count = ui.current_page_count();
-    for (int i = 0; i < count; ++i)
-    {
-        EnglishIme::TranslationQuery query;
-        if (!BuildTranslationQuery(ui.items[start + i], query))
-            continue;
-        const std::string identity = TranslationIdentity(query);
-        signature += std::to_string(identity.size()) + ":" + identity;
-        if (std::none_of(queries.begin(), queries.end(), [&](const auto &existing) {
-                return existing.key == query.key && existing.direction == query.direction;
-            }))
-            queries.push_back(std::move(query));
-    }
-
-    if (signature == g_candidate_translation_signature)
-        return;
-    g_candidate_translation_signature = std::move(signature);
-    CloudTranslation::Clear();
-    EnglishIme::RequestTranslations(std::move(queries), GetConfiguredTencentTmt().target_language == "en");
-}
-
 // Copy the page the worker just finished into an immutable value for the CandidatePages module. This is the single
 // build point: set_items() and clear_page() are only intermediate steps of a rebuild, so publishing there would hand
 // the UI a half-built page.
@@ -498,7 +358,7 @@ FanyImeIpc::CandidatePage BuildCandidatePageValue(const std::wstring &candidate_
         ui.has_next_page() || (ui.is_current_page_full() && FanyNamedPipe::CanExpandCandidatesKeepingPagePosition());
     if (Global::candidate_expand_panel_open.load(std::memory_order_acquire) && !IsUiLessMode())
     {
-        // 展开面板只显示文字，徽标、辅助码与译文仍只在首行（当前页）上。
+        // 展开面板只显示文字，徽标与辅助码仍只在首行（当前页）上。
         const size_t start = static_cast<size_t>(ui.current_page_start() + ui.current_page_count());
         const size_t end = (std::min)(ui.items.size(), start + kExpandedCandidateLimit);
         snapshot->expanded_start = static_cast<int>(start);
@@ -521,7 +381,6 @@ FanyImeIpc::CandidatePage BuildCandidatePageValue(const std::wstring &candidate_
 FanyImeIpc::CandidatePage BuildPublishableCandidatePage()
 {
     RefreshJevSelection();
-    PrepareCandidateTranslationRequest();
     const std::string candidate_string = BuildCurrentCandidatePage();
     // Host-drawn UI wants plain words (Microsoft IME style), not helpcodes.
     const std::wstring published = IsUiLessMode() ? BuildUiLessCandidatePageW() : string_to_wstring(candidate_string);
@@ -639,7 +498,7 @@ bool g_candidate_list_spelled_by_character_set = false;
 
 bool CandidateListAcceptsExpansion()
 {
-    // 译文页、日期页是一份固定的列表，session 里再多的候选也不属于它。
+    // 日期页是一份固定的列表，session 里再多的候选也不属于它。
     return !IsCandidateSubPageActive() &&
            !IsSpecialModeCompositionActive(GlobalIme::composition.raw_input_with_cases) && g_inputSession;
 }
@@ -845,7 +704,7 @@ void PrepareCandidateList(uint64_t client_id, uint64_t activation_epoch)
     {
         g_date_time_page_active = false;
         g_date_time_page_keyword.clear();
-        g_translation_saved_items.clear();
+        g_sub_page_saved_items.clear();
     }
     std::string pinyin = wstring_to_string(Global::PinyinString);
     const std::string current_input = g_inputSession->get_pinyin_sequence_with_cases();

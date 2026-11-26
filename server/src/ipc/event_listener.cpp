@@ -29,7 +29,6 @@
 #include "window/caret_state_indicator_policy.h"
 #include "utils/ime_utils.h"
 #include "cloud/cloud_ime.h"
-#include "cloud/cloud_translation.h"
 #include "ai/ai_assistant.h"
 #include "english/english_ime.h"
 #include "config/ime_config.h"
@@ -76,29 +75,19 @@ std::atomic<std::uint64_t> g_candidate_ui_interaction_generation{0};
 
 namespace event_listener_detail
 {
-std::unordered_map<std::string, CandidateTranslationGloss> g_candidate_translation_glosses;
-std::string g_candidate_translation_signature;
-
-// 副候选框：Ctrl+Enter 在高亮候选有多条译义时，把候选框整个换成那几条译义，让空格/
-// 数字键像选普通候选一样选一条上屏。输入串一个字都没动，所以退出这个子模式时把原来的
+// 日期页（副候选框）：选中混输里的「📅日期」入口后，候选框整个换成那一组日期时间格式，让空格/
+// 数字键像选普通候选一样选一条上屏。输入串一个字都没动，所以退出这个子页时把原来的
 // items / 页码 / 高亮位原样放回去就行，不需要重新查词。
-bool g_translation_candidates_active = false;
 bool g_date_time_page_active = false;
 std::string g_date_time_page_keyword;
-std::vector<WordItem> g_translation_saved_items;
-int g_translation_saved_page_index = 0;
-int g_translation_saved_selected_index = 0;
-bool g_translation_saved_selection_started = false;
-
-std::string TranslationIdentity(const EnglishIme::TranslationQuery &query)
-{
-    return GetConfiguredTencentTmt().target_language + ":" +
-           (query.direction == EnglishIme::TranslationDirection::EnglishToChinese ? "e:" : "z:") + query.key;
-}
+std::vector<WordItem> g_sub_page_saved_items;
+int g_sub_page_saved_page_index = 0;
+int g_sub_page_saved_selected_index = 0;
+bool g_sub_page_saved_selection_started = false;
 
 bool IsCandidateSubPageActive()
 {
-    return g_translation_candidates_active || g_date_time_page_active;
+    return g_date_time_page_active;
 }
 
 void LatchCandidateUiInteraction()
@@ -147,9 +136,6 @@ void ApplyUiLessFromPacket(const FanyImeNamedpipeData &pipe_data)
 
     if (!wasUiLess && IsUiLessMode())
     {
-        g_candidate_translation_signature.clear();
-        g_candidate_translation_glosses.clear();
-        EnglishIme::ClearTranslations();
         // A prior non-UILess session may have left the candidate HWND visible;
         // hide it immediately when the host takes over drawing.
         ::is_global_wnd_cand_shown = false;
@@ -796,14 +782,13 @@ bool IsRadicalCandidateListActive()
 {
     return g_inputSession &&
            FanyImeIpc::IsRadicalCandidateList(/*radical_mode_triggered=*/g_radical_mode_triggered,
-                                              /*translation_page_active=*/g_translation_candidates_active,
                                               /*raw=*/g_inputSession->get_pinyin_sequence_with_cases());
 }
 
 const std::string &ShownCandidateCharacterSet()
 {
     // 主列表按记下的字形展开过写法，显示与上屏要用同一个字形，所以读记下的值。
-    // 译文页、日期页的项没有展开过写法，切换字形时也不换写法（见 RespellCandidatesForCharacterSetChange），
+    // 日期页的项没有展开过写法，切换字形时也不换写法（见 RespellCandidatesForCharacterSetChange），
     // 读当前配置才能让这一页跟着切换后的字形显示。
     return IsCandidateSubPageActive() ? GetConfiguredCharacterSet() : FanyNamedPipe::CandidateListCharacterSet();
 }
@@ -1067,18 +1052,12 @@ void ClearState()
     UpdateCloudInput("");
     UpdateEnglishInput("");
     g_dedicated_english_answer_pending = false;
-    // The gloss cache survives the composition: the next one starts from the
-    // same common words, and its first frame should already carry them.
-    g_candidate_translation_signature.clear();
-    g_translation_candidates_active = false;
     g_date_time_page_active = false;
     g_date_time_page_keyword.clear();
-    g_translation_saved_items.clear();
-    g_translation_saved_page_index = 0;
-    g_translation_saved_selected_index = 0;
-    g_translation_saved_selection_started = false;
-    EnglishIme::ClearTranslations();
-    CloudTranslation::Clear();
+    g_sub_page_saved_items.clear();
+    g_sub_page_saved_page_index = 0;
+    g_sub_page_saved_selected_index = 0;
+    g_sub_page_saved_selection_started = false;
     UpdateMixedInput({});
     UpdateAiInput("");
     /* Clear dict engine state */

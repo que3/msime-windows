@@ -10,7 +10,7 @@ TEST_CASE(dr_dict_lookup_keys_need_the_exact_modifiers)
     // Shift = 1, Ctrl = 2, Alt = 4: Ctrl+Shift+Enter 查高亮候选，Ctrl+Alt+Enter 查预编辑。
     REQUIRE(IsCandidateLookupKey(kEnter, 0b011));
     REQUIRE(IsPreeditLookupKey(kEnter, 0b110));
-    // 与 Ctrl+Enter（译文上屏）、Shift+Enter（上屏全拼）、普通回车互不重叠。
+    // 与 Ctrl+Enter、Shift+Enter（上屏全拼）、普通回车互不重叠。
     for (unsigned modifiers = 0; modifiers < 8; ++modifiers)
     {
         REQUIRE(!(IsCandidateLookupKey(kEnter, modifiers) && IsPreeditLookupKey(kEnter, modifiers)));

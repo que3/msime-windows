@@ -42,6 +42,16 @@ constexpr bool IsPinyinCommitKey(uint32_t keycode, uint32_t modifiers_down)
     return keycode == 0x0D && (modifiers_down & kKeyModifierMask) == kModifierShift;
 }
 
+// Ctrl+Enter 与 Ctrl+1..9（小键盘数字在 Server 入口已归一成主键盘数字）。官方 TSF DLL 在 config.toml 的
+// [general] candidate_translations 为 true 时，会在候选窗显示期间把这两类 chord 吃掉、当作候选键发来，并等
+// 这次的回复。只认形状：Shift、Alt 按着时仍是宿主的键。
+constexpr bool IsCandidateRowCommitChord(uint32_t keycode, uint32_t modifiers_down)
+{
+    const bool enter = keycode == 0x0D;
+    const bool digit = keycode >= static_cast<uint32_t>('1') && keycode <= static_cast<uint32_t>('9');
+    return (enter || digit) && (modifiers_down & kKeyModifierMask) == kModifierControl;
+}
+
 inline std::string EnteredPinyinText(const std::string &raw, std::string quanpin, bool convert_shuangpin)
 {
     if (!convert_shuangpin || quanpin.empty())

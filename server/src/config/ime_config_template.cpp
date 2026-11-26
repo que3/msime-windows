@@ -40,6 +40,14 @@ bool AssignmentHoldsRealCredential(const std::string &assignment_id, const std::
     return !VoiceInput::IsPlaceholderToken(UnquoteTomlScalar(raw_value));
 }
 
+// 已移除的在线翻译服务各自的配置分节。里面的凭证不再有任何功能读取，升级合并时随整节一起丢弃，
+// 不靠下面的凭证兜底重放回新配置。
+bool IsRemovedServiceSection(const std::string &section)
+{
+    static const std::set<std::string> kSections = {"tencent_tmt", "aliyun_mt", "niutrans", "custom_translation"};
+    return kSections.count(section) != 0;
+}
+
 // 把用户填过真值的凭证逐条重放到 text 上：有键改值，无键则在其分节里插入。幂等——重放已经等于
 // 目标值的凭证不改变结果。既给正常合并兜底（新模板漏掉某个凭证键的模板漂移），也给损坏配置的抢救
 // 路径兜底（整体合并失败、只能回退到出厂模板时，仍保住 token）。
@@ -53,6 +61,10 @@ std::string ReapplyRealCredentials(std::string text, const std::map<std::string,
         }
         const size_t separator = entry.first.find('\x01');
         const std::string section = separator == std::string::npos ? std::string() : entry.first.substr(0, separator);
+        if (IsRemovedServiceSection(section))
+        {
+            continue;
+        }
         const std::string key = separator == std::string::npos ? entry.first : entry.first.substr(separator + 1);
         if (!ReplaceTomlValuePreservingFormatting(text, section, key, entry.second))
         {
@@ -63,13 +75,12 @@ std::string ReapplyRealCredentials(std::string text, const std::map<std::string,
 }
 
 // 这些键改过出厂默认值，但新默认只给新装用户：老用户的值哪怕仍等于旧默认，也是他一直在用的行为
-// （辅助码、语音、翻译供应商、横竖排……），升级时按「没动过就跟随新默认」翻掉，等于替他改了设置。
+// （辅助码、语音、横竖排……），升级时按「没动过就跟随新默认」翻掉，等于替他改了设置。
 // 以后改模板里某个已有键的默认值、又不想推给老用户时，把键加进这里。
 bool KeepsPreviousDefaultOnUpgrade(const std::string &assignment_id)
 {
     static const std::set<std::string> kIds = {
         MakeTomlAssignmentId("general", "emoji_mixed_input"),
-        MakeTomlAssignmentId("general", "candidate_translations"),
         MakeTomlAssignmentId("general", "floating_toolbar_font_size"),
         // 0.14.0 起新装默认把符号、快捷短语、日期时间混进候选，并去掉候选第三位的「📅日期」入口；
         // 老用户的候选列表不因升级多出或少掉东西。
@@ -90,12 +101,6 @@ bool KeepsPreviousDefaultOnUpgrade(const std::string &assignment_id)
         // 新装默认本地离线识别；老用户多半已在豆包上填好 Token，不能升级一次就被换到一个还没下载的本地模型。
         MakeTomlAssignmentId("voice_input", "asr_provider"),
         MakeTomlAssignmentId("ai_assistant", "enabled"),
-        MakeTomlAssignmentId("tencent_tmt", "enabled"),
-        MakeTomlAssignmentId("aliyun_mt", "enabled"),
-        MakeTomlAssignmentId("niutrans", "enabled"),
-        // 新装默认用哔哩哔哩免费翻译；老用户可能已在别家填好凭据，升级不能替用户换服务商，
-        // 也不能把候选词发给一个用户没选过的服务。
-        MakeTomlAssignmentId("translation", "provider"),
     };
     return kIds.count(assignment_id) != 0;
 }
@@ -122,18 +127,14 @@ std::string MergeTomlIntoTemplate(const std::string &template_text, std::map<std
     {
         user_values[radical_mode_id] = unicode_mode->second;
     }
+    // [general] candidate_translations 现在是 Server 内部维护的键（见 NeutralizeRemovedFeatureConfig），
+    // 用户旧配置里的值不带进新配置，跟模板走。
+    user_values.erase(MakeTomlAssignmentId("general", "candidate_translations"));
     // 顿号自定义加 / 时，老配置里没有这个键：升级用户保持原来只有 \ 出顿号，/ 默认开只给新装用户。
     const auto enumeration_comma_slash_id = MakeTomlAssignmentId("input", "enumeration_comma_slash");
     if (!user_values.empty() && user_values.find(enumeration_comma_slash_id) == user_values.end())
     {
         user_values[enumeration_comma_slash_id] = "false";
-    }
-    // 很老的配置没有 [translation].provider，靠各家 enabled 布尔推导服务商。模板里的新默认不能替它
-    // 补上，否则推导结果被 bilibili 盖掉；补成空串，加载时照旧推导。
-    const auto translation_provider_id = MakeTomlAssignmentId("translation", "provider");
-    if (!user_values.empty() && user_values.find(translation_provider_id) == user_values.end())
-    {
-        user_values[translation_provider_id] = "\"\"";
     }
     struct ValuePatch
     {
@@ -334,6 +335,14 @@ std::string MergeConfigIntoTemplate(const std::string &template_text, const std:
     return MergeTomlIntoTemplate(template_text, ParseTomlAssignments(user_text), ParseTomlAssignments(baseline_text));
 }
 
+namespace
+{
+// [general] candidate_translations 的取值。候选词翻译移除后，这个键只剩一个读者：官方 TSF DLL 在它为 true
+// 时把候选窗显示期间的 Ctrl+Enter / Ctrl+数字交给 Server。目前 Server 没有东西可以用这两类 chord 上屏，
+// 所以恒为 false；以后要让它跟随别的状态，改这里和调用它的 NeutralizeRemovedFeatureConfig。
+constexpr bool kCandidateRowCommitChordsEnabled = false;
+} // namespace
+
 std::string NeutralizeRemovedFeatureConfig(const std::string &text)
 {
     toml::table tbl;
@@ -358,6 +367,13 @@ std::string NeutralizeRemovedFeatureConfig(const std::string &text)
     if (tbl["keybindings"]["trilingual_cycle"].value_or(false))
     {
         ReplaceTomlValuePreservingFormatting(result, "keybindings", "trilingual_cycle", "false");
+    }
+    // 键不存在时 DLL 当作 false，所以只在取值不一致时改写，不往没有这个键的配置里插。
+    if (const auto chords = tbl["general"]["candidate_translations"].value<bool>();
+        chords && *chords != kCandidateRowCommitChordsEnabled)
+    {
+        ReplaceTomlValuePreservingFormatting(result, "general", "candidate_translations",
+                                             kCandidateRowCommitChordsEnabled ? "true" : "false");
     }
     return result != text && TomlTextIsParseable(result) ? result : text;
 }

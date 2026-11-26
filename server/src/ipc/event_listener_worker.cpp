@@ -149,9 +149,6 @@ struct Task
     std::vector<WordItem> english_candidates;
     std::string english_input;
     uint64_t english_generation = 0;
-    std::vector<EnglishIme::TranslationResult> translation_results;
-    uint64_t translation_generation = 0;
-    bool translation_merge = false;
     MixedCandidates::Result mixed_result;
     std::string mixed_input;
     uint64_t mixed_generation = 0;
@@ -545,12 +542,6 @@ void WorkerThread()
 
         case TaskType::ApplyEnglishCandidates: {
             ApplyEnglishCandidates(std::move(task.english_candidates), task.english_input, task.english_generation);
-            break;
-        }
-
-        case TaskType::ApplyCandidateTranslations: {
-            ApplyCandidateTranslations(std::move(task.translation_results), task.translation_generation,
-                                       task.translation_merge);
             break;
         }
 
@@ -1019,7 +1010,7 @@ void WorkerThread()
             };
             if (!g_inputSession)
                 break;
-            // 守卫和 ApplyRescoredOrder 一致：造词/译文页占着、用户已开始选词、候选页已经
+            // 守卫和 ApplyRescoredOrder 一致：造词/日期页占着、用户已开始选词、候选页已经
             // 不在了，都不该拿引擎结果去覆盖界面。英文输入没有可重排的
             // 拼音整句，而且 PrepareCandidateList 在英文模式下会故意发出空页，直接跳过。
             // 五笔本身没有拼音整句，但开了拼音混输时同一个混合查询会把全拼词典的整句一并
@@ -1144,20 +1135,6 @@ void EnqueueEnglishCandidates(std::vector<WordItem> candidates, const std::strin
         task.english_generation = generation;
         task.client_id = origin.client_id;
         task.activation_epoch = origin.activation_epoch;
-        PushTaskLocked(std::move(task));
-    }
-    pipe_queueCv.notify_one();
-}
-
-void EnqueueCandidateTranslations(std::vector<EnglishIme::TranslationResult> results, uint64_t generation, bool merge)
-{
-    {
-        std::lock_guard lock(queueMutex);
-        Task task;
-        task.type = TaskType::ApplyCandidateTranslations;
-        task.translation_results = std::move(results);
-        task.translation_generation = generation;
-        task.translation_merge = merge;
         PushTaskLocked(std::move(task));
     }
     pipe_queueCv.notify_one();

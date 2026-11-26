@@ -93,7 +93,7 @@ class CandidatePages
         surface_.request_show();
     }
 
-    // An asynchronous result (mixed input, rerank, cloud/AI, gloss) for the current input: publish and paint now.
+    // An asynchronous result (mixed input, rerank, cloud/AI) for the current input: publish and paint now.
     // There is no coalescing window and no per-input frame budget — callers only reach here when the visible list
     // really changed, and holding a real change back leaves the screen behind the list. Returns false when the page
     // belongs to another input, or a latched interaction or a selection blocks async updates.

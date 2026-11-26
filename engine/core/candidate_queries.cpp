@@ -21,7 +21,7 @@ local_modes::LocalQueryResult CandidateQueries::local(LocalInputMode mode, const
     switch (mode)
     {
     case LocalInputMode::Radical:
-        // 拆字表是会话级资源：按会话的 RuntimePaths 解析，和 other_dictionary、translations 一致。
+        // 拆字表是会话级资源：按会话的 RuntimePaths 解析，和 other_dictionary 一致。
         result.candidates = local_modes::query_radical(paths_.resource(assets::radical_decomposition),
                                                        preedit.substr(1), scheme, shuangpin_profile_);
         return result;
@@ -197,8 +197,7 @@ EnglishDictionary &CandidateQueries::english_dictionary()
     if (!english_dictionary_)
     {
         english_dictionary_ =
-            std::make_unique<EnglishDictionary>(path_to_utf8(paths_.dictionary(assets::english_dictionary)), false,
-                                                path_to_utf8(paths_.resource(assets::translations)));
+            std::make_unique<EnglishDictionary>(path_to_utf8(paths_.dictionary(assets::english_dictionary)), false);
     }
     return *english_dictionary_;
 }

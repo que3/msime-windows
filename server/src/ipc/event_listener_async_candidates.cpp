@@ -1,4 +1,4 @@
-// 异步候选结果回到任务线程后的合并：云联想、AI 联想、神经重排、专用英文、译文，以及混输
+// 异步候选结果回到任务线程后的合并：云联想、AI 联想、神经重排、专用英文，以及混输
 // （英文、emoji、颜文字、日期时间）。
 #include "ipc/event_listener_internal.h"
 #include <Windows.h>
@@ -12,13 +12,10 @@
 #include "ipc/candidate_selection_policy.h"
 #include "ipc/candidate_requery_policy.h"
 #include "ipc/candidate_rescore_budget.h"
-#include "ipc/translation_page_visibility.h"
 #include "ipc/candidate_ui_owner.h"
 #include "ipc/traditional_variant_expansion_policy.h"
 #include "global/globals.h"
 #include "engine/user_dictionary/user_dictionary_journal.h"
-#include "cloud/cloud_translation.h"
-#include "cloud/translation_gloss.h"
 #include "ai/ai_assistant.h"
 #include "ai/jev_candidate_policy.h"
 #include "english/english_ime.h"
@@ -91,7 +88,7 @@ void ApplyCloudCandidate(const std::string &candidate, const std::string &pinyin
     if (!GetConfiguredCloudCandidatesEnabled())
         return;
     // A callback can become stale after enqueueing, while earlier key tasks run.
-    // 译文页占用着同一份 items，异步候选必须等它退出再合并，否则会把译文冲掉。
+    // 日期页占用着同一份 items，异步候选必须等它退出再合并，否则会把那一页冲掉。
     if (FindCloudRequestOrigin(pinyin, generation).client_id == 0 || !g_inputSession || !CanMergeAsyncCandidates())
         return;
 
@@ -195,7 +192,7 @@ void ApplyRescoredOrder()
 {
     if (!g_inputSession || !CanMergeAsyncCandidates())
         return;
-    // 造词界面和译文页各自占着 items，重排不该去动它们。
+    // 造词界面和日期页各自占着 items，重排不该去动它们。
     if (GlobalIme::composition.creating_word.active)
         return;
     if (Global::candidate_ui.items.empty())
@@ -346,71 +343,6 @@ void ApplyEnglishCandidates(std::vector<WordItem> candidates, const std::string 
     g_dedicated_english_answer_pending = false;
     RefreshCandidatePageUiAsync();
     PushUiLessCandidatesToOwner();
-}
-
-void ApplyCandidateTranslations(std::vector<EnglishIme::TranslationResult> results, uint64_t generation, bool merge)
-{
-    if (!EnglishIme::IsTranslationCurrent(generation) || !GetConfiguredCandidateTranslationsEnabled() ||
-        IsUiLessMode() || g_candidate_translation_signature.empty() || IsCandidateSubPageActive())
-        return;
-
-    std::vector<EnglishIme::TranslationQuery> misses;
-    // The page reads its glosses from g_candidate_translation_glosses when it is
-    // built, so an unchanged map means the page on screen is already current.
-    // Most lookups on a new keystroke hit words the previous page already
-    // glossed; repainting for them cost a full candidate frame per keystroke.
-    bool glosses_changed = false;
-    std::vector<std::string> changed_keys;
-    for (auto &result : results)
-    {
-        std::string gloss = std::move(result.gloss);
-        // Merged results come from the cloud; an unmerged result carries the english.db
-        // gloss unless it was empty and the cloud cache had to fill in.
-        const bool from_dictionary = !merge && !gloss.empty();
-        if (gloss.empty() && !merge)
-            gloss = CloudTranslation::LookupCache(result.key, result.direction);
-        const std::string identity = TranslationIdentity({result.key, result.direction});
-        if (!gloss.empty())
-        {
-            auto existing = g_candidate_translation_glosses.find(identity);
-            if (existing != g_candidate_translation_glosses.end() && existing->second.text == gloss &&
-                existing->second.from_dictionary == from_dictionary)
-                continue;
-            if (g_candidate_translation_glosses.size() >= kMaxCandidateTranslationGlosses &&
-                existing == g_candidate_translation_glosses.end())
-                g_candidate_translation_glosses.clear();
-            g_candidate_translation_glosses[identity] = {std::move(gloss), from_dictionary};
-            glosses_changed = true;
-            changed_keys.push_back(result.key);
-        }
-        else if (!merge)
-        {
-            // The authoritative lookup found nothing: drop what an earlier
-            // configuration may have cached for this word.
-            if (g_candidate_translation_glosses.erase(identity) > 0)
-            {
-                glosses_changed = true;
-                changed_keys.push_back(result.key);
-            }
-            const bool cloud_translatable = result.direction == EnglishIme::TranslationDirection::EnglishToChinese
-                                                ? CloudTranslation::IsCloudTranslatableEnglish(result.key)
-                                                : CloudTranslation::IsCloudTranslatableChinese(result.key);
-            if (cloud_translatable)
-                misses.push_back({result.key, result.direction});
-        }
-    }
-    const FanyImeIpc::CandidateUiOwner owner = SnapshotCandidateUiOwner();
-    std::vector<std::string> page_words;
-    page_words.reserve(Global::candidate_ui.page_words.size());
-    for (const std::wstring &word : Global::candidate_ui.page_words)
-        page_words.push_back(wstring_to_string(word));
-    const bool visible_gloss_changed =
-        page_words.empty() || FanyImeIpc::AnyTranslatedKeyOnPage(page_words, changed_keys);
-    if (glosses_changed && visible_gloss_changed && owner &&
-        IsPipeActivationCurrent(owner.client_id, owner.activation_epoch))
-        RefreshCandidatePageUiAsync();
-    if (!merge)
-        CloudTranslation::RequestMisses(std::move(misses), generation);
 }
 
 namespace

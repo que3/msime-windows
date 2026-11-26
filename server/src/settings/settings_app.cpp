@@ -360,12 +360,6 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
 
     const VoiceInputConfig &voice = GetConfiguredVoiceInput();
     const AiAssistantConfig &ai = GetConfiguredAiAssistant();
-    const TencentTmtConfig &tencent_tmt = GetConfiguredTencentTmt();
-    const CustomTranslationConfig &custom_translation = GetConfiguredCustomTranslation();
-    const AliyunMtConfig &aliyun_mt = GetConfiguredAliyunMt();
-    const NiuTransConfig &niutrans = GetConfiguredNiuTrans();
-    const BilibiliTranslateConfig &bilibili_translate = GetConfiguredBilibiliTranslate();
-    const auto translation = GetConfiguredTranslation();
     const NetworkProxyConfig network_proxy = GetConfiguredNetworkProxy();
     const SyncConfig sync = GetConfiguredSync();
     const FrequencyAdjustmentConfig &frequency = GetConfiguredFrequencyAdjustment();
@@ -475,9 +469,6 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"floating_toolbar_auto_hide_delay", GetConfiguredFloatingToolbarAutoHideDelay()},
             {"floating_toolbar_shadow", GetConfiguredFloatingToolbarShadow()},
             {"cn_en_mixed_input", GetConfiguredEnglishCandidatesEnabled()},
-            {"candidate_translations", GetConfiguredCandidateTranslationsEnabled()},
-            {"candidate_translation_show_pos", GetConfiguredCandidateTranslationShowPos()},
-            {"candidate_translation_single_sense", GetConfiguredCandidateTranslationSingleSense()},
             {"cn_en_mixed_input_min_chars", GetConfiguredEnglishMixedInputMinChars()},
             {"cn_en_mixed_input_first_page_count", GetConfiguredEnglishMixedInputFirstPageCount()},
             {"emoji_mixed_input", GetConfiguredEmojiMixedInputEnabled()},
@@ -707,20 +698,6 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"prompt_custom_1", ai.prompt_custom_1},
             {"prompt_custom_2", ai.prompt_custom_2},
             {"prompt_custom_3", ai.prompt_custom_3}}},
-          {"tencent_tmt",
-           {{"secret_id", tencent_tmt.secret_id},
-            {"secret_key", tencent_tmt.secret_key},
-            {"region", tencent_tmt.region},
-            {"target_language", tencent_tmt.target_language}}},
-          {"aliyun_mt", {{"enabled", aliyun_mt.enabled}, {"secret_id", aliyun_mt.secret_id},
-                         {"secret_key", aliyun_mt.secret_key}}},
-          {"custom_translation",
-           {{"enabled", custom_translation.enabled},
-            {"endpoint", custom_translation.endpoint},
-            {"api_key", custom_translation.api_key}}},
-          {"niutrans", {{"enabled", niutrans.enabled}, {"app_id", niutrans.app_id}, {"apikey", niutrans.apikey}}},
-          {"bilibili_translate", {{"model", bilibili_translate.model}}},
-          {"translation", {{"provider", translation->provider}}},
           {"network", {{"proxy_mode", network_proxy.mode}, {"proxy_server", network_proxy.server}}},
           {"sync",
            {{"enabled", sync.enabled},
@@ -968,12 +945,6 @@ bool ApplyConfigUpdate(const json::object &data)
                                                        json::value_to<bool>(data.at("value")));
     if (path == "general.cn_en_mixed_input")
         return SetConfiguredEnglishCandidatesEnabled(json::value_to<bool>(data.at("value")));
-    if (path == "general.candidate_translations")
-        return SetConfiguredCandidateTranslationsEnabled(json::value_to<bool>(data.at("value")));
-    if (path == "general.candidate_translation_show_pos")
-        return SetConfiguredCandidateTranslationShowPos(json::value_to<bool>(data.at("value")));
-    if (path == "general.candidate_translation_single_sense")
-        return SetConfiguredCandidateTranslationSingleSense(json::value_to<bool>(data.at("value")));
     if (path == "general.cn_en_mixed_input_min_chars")
         return SetConfiguredEnglishMixedInputMinChars(static_cast<int>(data.at("value").as_int64()));
     if (path == "general.cn_en_mixed_input_first_page_count")
@@ -1124,49 +1095,6 @@ bool ApplyConfigUpdate(const json::object &data)
         if (value.is_int64())
             return SetConfiguredAiAssistantInt(key, static_cast<int>(value.as_int64()));
         return false;
-    }
-    if (path.rfind("tencent_tmt.", 0) == 0)
-    {
-        const json::value &value = data.at("value");
-        return value.is_string() && SetConfiguredTencentTmtString(path.substr(std::string("tencent_tmt.").size()),
-                                                                  json::value_to<std::string>(value));
-    }
-    if (path == "aliyun_mt.enabled")
-        return SetConfiguredAliyunMtBool("enabled", json::value_to<bool>(data.at("value")));
-    if (path.rfind("aliyun_mt.", 0) == 0)
-    {
-        const json::value &value = data.at("value");
-        return value.is_string() && SetConfiguredAliyunMtString(path.substr(std::string("aliyun_mt.").size()),
-                                                                json::value_to<std::string>(value));
-    }
-    if (path == "custom_translation.enabled")
-        return SetConfiguredCustomTranslationBool("enabled", json::value_to<bool>(data.at("value")));
-    if (path.rfind("custom_translation.", 0) == 0)
-    {
-        const json::value &value = data.at("value");
-        return value.is_string() &&
-               SetConfiguredCustomTranslationString(path.substr(std::string("custom_translation.").size()),
-                                                    json::value_to<std::string>(value));
-    }
-    if (path == "niutrans.enabled")
-        return SetConfiguredNiuTransBool("enabled", json::value_to<bool>(data.at("value")));
-    if (path.rfind("niutrans.", 0) == 0)
-    {
-        const json::value &value = data.at("value");
-        return value.is_string() && SetConfiguredNiuTransString(path.substr(std::string("niutrans.").size()),
-                                                                json::value_to<std::string>(value));
-    }
-    if (path.rfind("bilibili_translate.", 0) == 0)
-    {
-        const json::value &value = data.at("value");
-        return value.is_string() &&
-               SetConfiguredBilibiliTranslateString(path.substr(std::string("bilibili_translate.").size()),
-                                                    json::value_to<std::string>(value));
-    }
-    if (path == "translation.provider")
-    {
-        const json::value &value = data.at("value");
-        return value.is_string() && SetConfiguredTranslationString("provider", json::value_to<std::string>(value));
     }
     if (path.rfind("network.", 0) == 0)
     {

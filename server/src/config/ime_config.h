@@ -151,73 +151,7 @@ struct AiAssistantConfig
 候选按推荐程度降序排列，数量不超过指定上限；没有合理结果时返回空数组。)PROMPT";
 };
 
-struct TencentTmtConfig
-{
-    bool enabled = false;
-    std::string secret_id;
-    std::string secret_key;
-    std::string region = "ap-guangzhou";
-    // Language shown beside Chinese candidates. Tencent TMT language codes:
-    // en / fr / ja / es / ru / de / ko / th / vi / it.
-    std::string target_language = "en";
-};
-
-struct AliyunMtConfig
-{
-    bool enabled = false;
-    // 键名沿用 secret_id / secret_key，才会被 IsCredentialKey 加密保存。
-    std::string secret_id;
-    std::string secret_key;
-};
-
-struct CustomTranslationConfig
-{
-    bool enabled = false;
-    // Full URL of a DeepLX-compatible POST endpoint.
-    std::string endpoint;
-    // Optional bearer token used by private or protected deployments.
-    std::string api_key;
-};
-
-struct NiuTransConfig
-{
-    bool enabled = false;
-    // 控制台->API应用 中的应用唯一标识与 apikey。
-    std::string app_id;
-    std::string apikey;
-};
-
-// [bilibili_translate] 段：哔哩哔哩 Index-Translate 免费接口，不需要凭据，只选模型。
-struct BilibiliTranslateConfig
-{
-    std::string model = "Index-Translate-2B";
-};
-
-// 候选词翻译读取的整份配置快照。provider 来自 [translation].provider，旧配置没有这个键时由
-// [tencent_tmt]/[aliyun_mt]/[custom_translation]/[niutrans] 的 enabled 布尔在加载时推导；其余字段是各提供方
-// 配置的副本，ai 复用 AI 辅助当前服务商。配置加载和相关设置写入后整份替换，翻译 worker 与
-// 候选线程只读快照，不直接读会被重载改写的各段全局字符串。
-struct TranslationConfig
-{
-    // tencent | aliyun | niutrans | custom | ai | bilibili
-    std::string provider = "tencent";
-    TencentTmtConfig tencent;
-    AliyunMtConfig aliyun;
-    CustomTranslationConfig custom;
-    NiuTransConfig niutrans;
-    BilibiliTranslateConfig bilibili;
-    struct Ai
-    {
-        std::string provider;
-        std::string endpoint;
-        std::string token;
-        std::string model;
-        // 从 [ai_assistant].json_mode 带过来，翻译请求与 AI 联想用同一条策略。
-        std::string json_mode = "auto";
-    } ai;
-};
-
-// [network] 段：云输入、模型下载、AI、翻译、语音等所有出站请求共用的代理设置。
+// [network] 段：云输入、模型下载、AI、语音等所有出站请求共用的代理设置。
 struct NetworkProxyConfig
 {
     std::string mode = "system"; // system（跟随系统）| none（直连）| custom（自定义 HTTP 代理）
@@ -265,9 +199,12 @@ bool NotifyImeServerStopForBackup();
 // 其余跟随新默认值；模板里没有的旧键被丢弃。baseline 为空时一律保留用户值。
 std::string MergeConfigIntoTemplate(const std::string &template_text, const std::string &user_text,
                                     const std::string &baseline_text);
-// 官方 TSF DLL 会绕过 Server 直接读 config.toml 里的少数键，其中 [input] mode = "japanese" 让它进入日语
-// 按键模式。日语输入和中日英循环已经移除，用户配置里残留的这些值在每次加载配置时改写掉（mode 改回
-// "chinese"，[keybindings] trilingual_cycle 改回 false），DLL 和 Server 对状态的认识才一致。
+// 官方 TSF DLL 会绕过 Server 直接读 config.toml 里的少数键：[input] mode = "japanese" 让它进入日语按键
+// 模式，[general] candidate_translations = true 让它在候选窗显示期间吃掉 Ctrl+Enter / Ctrl+数字、当作候选键
+// 发给 Server。日语输入、中日英循环和候选词翻译都已移除，用户配置里残留的这些值在每次加载配置时改写掉
+// （mode 改回 "chinese"，[keybindings] trilingual_cycle 与 candidate_translations 改回 false），DLL 和 Server
+// 对状态的认识才一致。candidate_translations 这个键本身保留在模板里，由 Server 内部维护，见
+// kCandidateRowCommitChordsEnabled。
 // 返回改写后的文本；没有要改的、或文本解析不过时原样返回。只动这几个值，其余内容与格式不变。
 std::string NeutralizeRemovedFeatureConfig(const std::string &text);
 bool ReloadImeConfigIfChanged();
@@ -555,12 +492,6 @@ bool GetConfiguredFloatingToolbarShadow();
 bool SetConfiguredFloatingToolbarShadow(bool enabled);
 bool GetConfiguredEnglishCandidatesEnabled();
 bool SetConfiguredEnglishCandidatesEnabled(bool enabled);
-bool GetConfiguredCandidateTranslationsEnabled();
-bool SetConfiguredCandidateTranslationsEnabled(bool enabled);
-bool GetConfiguredCandidateTranslationShowPos();
-bool SetConfiguredCandidateTranslationShowPos(bool show);
-bool GetConfiguredCandidateTranslationSingleSense();
-bool SetConfiguredCandidateTranslationSingleSense(bool single);
 int GetConfiguredEnglishMixedInputMinChars();
 bool SetConfiguredEnglishMixedInputMinChars(int min_chars);
 int GetConfiguredEnglishMixedInputFirstPageCount();
@@ -791,22 +722,6 @@ const AiAssistantConfig &GetConfiguredAiAssistant();
 // keeps the active provider valid (falls back to the first entry when it disappeared) and
 // re-resolves the active endpoint/model/token.
 bool SetAiAssistantProviders(const std::vector<AiAssistant::AiProvider> &entries);
-const TencentTmtConfig &GetConfiguredTencentTmt();
-bool SetConfiguredTencentTmtString(const std::string &key, const std::string &value);
-const CustomTranslationConfig &GetConfiguredCustomTranslation();
-bool SetConfiguredCustomTranslationBool(const std::string &key, bool value);
-bool SetConfiguredCustomTranslationString(const std::string &key, const std::string &value);
-const AliyunMtConfig &GetConfiguredAliyunMt();
-bool SetConfiguredAliyunMtBool(const std::string &key, bool value);
-bool SetConfiguredAliyunMtString(const std::string &key, const std::string &value);
-const NiuTransConfig &GetConfiguredNiuTrans();
-bool SetConfiguredNiuTransBool(const std::string &key, bool value);
-bool SetConfiguredNiuTransString(const std::string &key, const std::string &value);
-const BilibiliTranslateConfig &GetConfiguredBilibiliTranslate();
-bool SetConfiguredBilibiliTranslateString(const std::string &key, const std::string &value);
-bool IsValidTranslationProvider(const std::string &provider);
-std::shared_ptr<const TranslationConfig> GetConfiguredTranslation();
-bool SetConfiguredTranslationString(const std::string &key, const std::string &value);
 // Snapshot by value: download threads and the cloud worker read it while the settings host rewrites it.
 NetworkProxyConfig GetConfiguredNetworkProxy();
 bool SetConfiguredNetworkString(const std::string &key, const std::string &value);

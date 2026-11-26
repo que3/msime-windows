@@ -943,7 +943,7 @@ TEST_CASE(stats_store_upsert_first_word_selection_increments_independently)
 
 // The Chinese-candidate gate (the policy half of the capture): engine-ranked
 // Chinese output counts; mixed-in English, emoji-style synthetic lists, date
-// formats, translation glosses and the raw-fallback placeholder do not.
+// formats and the raw-fallback placeholder do not.
 TEST_CASE(stats_capture_policy_counts_toward_first_word_selection)
 {
     using MsimeStats::CountsTowardFirstWordSelection;
@@ -968,7 +968,7 @@ TEST_CASE(stats_capture_policy_counts_toward_first_word_selection)
     item.source = CandidateSource::Collocation;
     REQUIRE(CountsTowardFirstWordSelection(item));
 
-    // 整句联想是引擎输出，计入；同名 Fallback 的合成项（.raw 占位、译文页）不计。
+    // 整句联想是引擎输出，计入；同名 Fallback 的合成项（.raw 占位）不计。
     item.source = CandidateSource::Fallback;
     item.sentence_association = true;
     REQUIRE(CountsTowardFirstWordSelection(item));

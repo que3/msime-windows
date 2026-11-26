@@ -20,7 +20,6 @@ enum class TaskType
     ApplyCloudCandidate,
     ApplyAiCandidate,
     ApplyEnglishCandidates,
-    ApplyCandidateTranslations,
     ApplyMixedCandidates,
     StoreUserPhrase,
     ClientActivated,
