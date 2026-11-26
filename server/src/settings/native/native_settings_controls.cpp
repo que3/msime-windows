@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <regex>
 #include <sstream>
 #include <utility>
@@ -3880,5 +3881,412 @@ std::string TintSvg(const std::string &markup, const D2D1_COLOR_F &color)
             tinted.insert(svg + 4, opacity);
     }
     return tinted;
+}
+
+// ---------------------------------------------------------------------------------
+// HelpTip
+// ---------------------------------------------------------------------------------
+namespace
+{
+// 一次性的线程定时器：悬停延时用。回调在 UI 线程的消息循环里触发。
+// 表故意不析构：页面连同它的控件活到进程退出，那时静态对象的析构顺序不由我们定，控件析构里
+// 撤定时器不能碰到一张已经销毁的表。
+std::map<UINT_PTR, std::function<void()>> &OneShots()
+{
+    static auto *timers = new std::map<UINT_PTR, std::function<void()>>();
+    return *timers;
+}
+
+void CALLBACK OneShotProc(HWND, UINT, UINT_PTR id, DWORD)
+{
+    KillTimer(nullptr, id);
+    auto &timers = OneShots();
+    const auto found = timers.find(id);
+    if (found == timers.end())
+        return;
+    const std::function<void()> callback = std::move(found->second);
+    timers.erase(found);
+    if (callback)
+        callback();
+}
+
+UINT_PTR StartOneShot(UINT milliseconds, std::function<void()> callback)
+{
+    const UINT_PTR id = SetTimer(nullptr, 0, milliseconds, &OneShotProc);
+    if (id)
+        OneShots()[id] = std::move(callback);
+    return id;
+}
+
+void CancelOneShot(UINT_PTR &id)
+{
+    if (!id)
+        return;
+    KillTimer(nullptr, id);
+    OneShots().erase(id);
+    id = 0;
+}
+
+// 图标：24 DIP 见方的命中区里一个 16 DIP 的圆圈。
+constexpr float kHelpTipBox = 24.0f;
+constexpr float kHelpTipRing = 16.0f;
+// 提示框：最宽 280 DIP，文字 12px / 1.6，圆角与输入框一致。
+constexpr float kHelpTipMaxWidth = 280.0f;
+constexpr float kHelpTipPaddingX = 12.0f;
+constexpr float kHelpTipPaddingY = 8.0f;
+constexpr float kHelpTipRadius = 6.0f;
+// 提示框与图标之间留的空，中间伸出一个指向图标的小尖角（边长 kHelpTipPointer 的方块转 45°）。
+constexpr float kHelpTipGap = 9.0f;
+constexpr float kHelpTipPointer = 8.0f;
+constexpr float kHelpTipEdge = 8.0f;
+// 自绘标题栏的高度：提示框不往它上面盖，放不下就翻到图标下方。
+constexpr float kHelpTipTopLimit = 40.0f;
+// --dropdown-menu-shadow 是给整张菜单用的，提示框小得多，按这个比例收一收。
+constexpr float kHelpTipShadowScale = 0.4f;
+} // namespace
+
+struct HelpTip::Shared
+{
+    HelpTip *owner = nullptr;
+    bool open = false;
+};
+
+class HelpTip::Bubble : public msimeui::Visual
+{
+  public:
+    void Show(const std::wstring &text, const RectF &anchor, bool animate)
+    {
+        TextStyle style;
+        style.size = kFontCaption;
+        style.lineHeight = kLineHeightCaption;
+        style.wrap = true;
+        text_.Set(text, style);
+        anchor_ = anchor;
+        const double now = msimeui::NowMs();
+        if (animate)
+            fade_.Start(0.0f, 1.0f, 120.0, msimeui::Easing::Ease(), now);
+        else
+            fade_.Snap(1.0f);
+        InvalidateMeasure();
+        if (window_)
+            window_->RequestAnimationFrame();
+    }
+
+    SizeF Measure(const SizeF &availableSize) override
+    {
+        const float border = CssBorder();
+        const float chrome = (kHelpTipPaddingX + border) * 2.0f;
+        textWidth_ = std::max(0.0f, std::min(kHelpTipMaxWidth, availableSize.width) - chrome);
+        const SizeF text = text_.Measure(textWidth_);
+        // 一行放得下时收紧到文字宽度，放不下才折行。
+        textWidth_ = std::min(textWidth_, std::ceil(text.width));
+        return {textWidth_ + chrome, text.height + (kHelpTipPaddingY + border) * 2.0f};
+    }
+
+    void Arrange(const RectF &finalRect) override
+    {
+        bounds_ = finalRect;
+    }
+
+    // 弹出层的布局：水平方向对准图标中心并收在窗口内，优先放在图标上方，上方放不下就放到下方。
+    void LayoutOverlay(const SizeF &viewportSize) override
+    {
+        const SizeF size =
+            MeasureInLayout({std::max(0.0f, viewportSize.width - kHelpTipEdge * 2.0f), viewportSize.height});
+        const float centered = anchor_.x + (anchor_.width - size.width) * 0.5f;
+        const float x =
+            std::clamp(centered, kHelpTipEdge, std::max(kHelpTipEdge, viewportSize.width - size.width - kHelpTipEdge));
+        float y = anchor_.y - size.height - kHelpTipGap;
+        below_ = y < kHelpTipTopLimit;
+        if (below_)
+            y = anchor_.y + anchor_.height + kHelpTipGap;
+        y = std::min(y, std::max(kHelpTipEdge, viewportSize.height - size.height - kHelpTipEdge));
+        ArrangeInLayout({x, y, size.width, size.height});
+    }
+
+    void Render(msimeui::DeviceResources &dr) override
+    {
+        if (text_.Text().empty())
+            return;
+        const Palette &p = CurrentPalette();
+        const double now = window_ ? window_->GetFrameTime() : msimeui::NowMs();
+        const float opacity = fade_.Value(now);
+        if (fade_.IsRunning(now) && window_)
+            window_->RequestAnimationFrame();
+        const RectF box = Snap(dr, bounds_);
+        const float border = CssBorder();
+        const msimeui::ShadowPass passes[2] = {
+            {p.menuShadow[0].sigma, p.menuShadow[0].alpha, 0.0f, p.menuShadow[0].offsetY},
+            {p.menuShadow[1].sigma, p.menuShadow[1].alpha, 0.0f, p.menuShadow[1].offsetY}};
+        shadow_.Render(dr.GetRenderTarget(), box, kHelpTipRadius, passes, 2, kHelpTipShadowScale, opacity);
+        PushOpacity(dr, opacity);
+        // --tooltip-bg 带一点透明度；提示框盖在页面内容上，按窗口底色合成成不透明色，下面的字不会透上来。
+        const D2D1_COLOR_F fill = Over(p.tooltipBg, p.chromeBg);
+        // 尖角：先画一个骑在框边上的菱形，再画框体把它在框内的半边盖住，最后把框边上被菱形顶开的那一段
+        // 描边抹掉，看上去就是框体伸出来的一个角。提示框被窗口边缘挤偏时，它仍然指着图标。
+        const float half = kHelpTipPointer * 0.70710678f;
+        const float reach = kHelpTipRadius + half + 2.0f;
+        const float pointerX = std::clamp(anchor_.x + anchor_.width * 0.5f, box.x + reach,
+                                          std::max(box.x + reach, box.x + box.width - reach));
+        const float edgeY = below_ ? box.y : box.y + box.height;
+        if (ID2D1RenderTarget *target = dr.GetRenderTarget(); target && box.width >= reach * 2.0f)
+        {
+            D2D1_MATRIX_3X2_F previous;
+            target->GetTransform(&previous);
+            target->SetTransform(D2D1::Matrix3x2F::Rotation(45.0f, D2D1::Point2F(pointerX, edgeY)) * previous);
+            const RectF diamond = {pointerX - kHelpTipPointer * 0.5f, edgeY - kHelpTipPointer * 0.5f, kHelpTipPointer,
+                                   kHelpTipPointer};
+            FillRounded(dr, diamond, 1.0f, fill);
+            StrokeRounded(dr, diamond, 1.0f, p.tooltipBorder, border);
+            target->SetTransform(previous);
+        }
+        FillRounded(dr, box, kHelpTipRadius, fill);
+        StrokeRounded(dr, box, kHelpTipRadius, p.tooltipBorder, border);
+        if (box.width >= reach * 2.0f)
+            FillRect(dr, {pointerX - half + border, below_ ? box.y : edgeY - border, (half - border) * 2.0f, border},
+                     fill);
+        text_.Draw(dr, {box.x + kHelpTipPaddingX + border, box.y + kHelpTipPaddingY + border}, p.tooltipText,
+                   textWidth_);
+        PopOpacity(dr);
+    }
+
+    // 不参与命中测试：指针仍然算在图标（或它下面的控件）上，焦点也不会落到提示框。
+    bool HitTest(const PointF &) const override
+    {
+        return false;
+    }
+
+    msimeui::Visual *FindVisualAt(const PointF &) override
+    {
+        return nullptr;
+    }
+
+    msimeui::Visual *FindFocusableAt(const PointF &) override
+    {
+        return nullptr;
+    }
+
+    msimeui::Visual *FindFirstFocusableDescendant() override
+    {
+        return nullptr;
+    }
+
+  private:
+    TextLayout text_;
+    RectF anchor_ = {};
+    float textWidth_ = 0.0f;
+    // 上方放不下、翻到了图标下面：尖角改从上边伸出。
+    bool below_ = false;
+    msimeui::Tween fade_{0.0f};
+    msimeui::ShadowCache shadow_;
+};
+
+HelpTip::HelpTip(std::wstring text)
+    : text_(std::move(text)), bubble_(std::make_shared<Bubble>()), shared_(std::make_shared<Shared>())
+{
+    shared_->owner = this;
+}
+
+HelpTip::~HelpTip()
+{
+    // 只撤掉自己的定时器。窗口这时可能已经销毁，不能再碰 window_；还挂在弹出层里的提示框由场景持有，
+    // 它的关闭回调只认 shared_。
+    CancelDelay();
+    shared_->owner = nullptr;
+}
+
+void HelpTip::SetText(std::wstring text)
+{
+    if (text == text_)
+        return;
+    text_ = std::move(text);
+    if (IsOpen())
+        Close();
+}
+
+const std::wstring &HelpTip::GetText() const
+{
+    return text_;
+}
+
+bool HelpTip::IsOpen() const
+{
+    return shared_->open;
+}
+
+RectF HelpTip::GetTipBounds() const
+{
+    return IsOpen() ? bubble_->GetBounds() : RectF{};
+}
+
+void HelpTip::SetHoverDelay(UINT milliseconds)
+{
+    hoverDelayMs_ = milliseconds;
+}
+
+RectF HelpTip::IconRect() const
+{
+    return {bounds_.x + (bounds_.width - kHelpTipRing) * 0.5f, bounds_.y + (bounds_.height - kHelpTipRing) * 0.5f,
+            kHelpTipRing, kHelpTipRing};
+}
+
+SizeF HelpTip::Measure(const SizeF &)
+{
+    return {kHelpTipBox, kHelpTipBox};
+}
+
+void HelpTip::Arrange(const RectF &finalRect)
+{
+    // 图标被挪走了（所在页面滚动、重新排版）：提示框指着的已经不是它，收起来。
+    const bool moved = finalRect.x != bounds_.x || finalRect.y != bounds_.y;
+    bounds_ = finalRect;
+    if (moved && IsOpen())
+        Close();
+}
+
+void HelpTip::Render(msimeui::DeviceResources &dr)
+{
+    const Palette &p = CurrentPalette();
+    const bool hot = hovered_ || pressed_ || IsOpen();
+    const D2D1_COLOR_F color = hot ? p.accent : p.textMuted;
+    const RectF ring = Snap(dr, IconRect());
+    if (hot)
+        FillRounded(dr, ring, ring.width * 0.5f, p.accentSoft);
+    StrokeRounded(dr, ring, ring.width * 0.5f, color, std::max(CssBorder(), 1.2f));
+    TextStyle glyph;
+    glyph.size = 11.0f;
+    glyph.weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+    DrawTextInRect(dr, L"?", glyph, ring, color, true);
+}
+
+bool HelpTip::IsFocusable() const
+{
+    return true;
+}
+
+void HelpTip::OnFocusChanged(bool focused)
+{
+    focused_ = focused;
+    // 焦点离开（点了别处、窗口失去焦点）时收起；获得焦点本身不弹出，弹出由点击或回车决定。
+    if (!focused && IsOpen() && !hovered_)
+        Close();
+}
+
+bool HelpTip::OnMouseDown(const POINT &point, WPARAM)
+{
+    pressed_ = HitSelf(window_, *this, point);
+    InvalidateVisual();
+    return pressed_;
+}
+
+bool HelpTip::OnMouseUp(const POINT &point, WPARAM)
+{
+    if (!pressed_)
+        return false;
+    pressed_ = false;
+    InvalidateVisual();
+    if (HitSelf(window_, *this, point))
+    {
+        // 点一下立刻显示，再点一下收起：触屏没有悬停，靠这个。
+        if (IsOpen())
+            Close();
+        else
+            Open();
+    }
+    return true;
+}
+
+void HelpTip::OnMouseEnter()
+{
+    hovered_ = true;
+    InvalidateVisual();
+    if (IsOpen() || delayTimer_)
+        return;
+    if (hoverDelayMs_ == 0)
+    {
+        Open();
+        return;
+    }
+    std::weak_ptr<Shared> weak = shared_;
+    delayTimer_ = StartOneShot(hoverDelayMs_, [weak]() {
+        const auto shared = weak.lock();
+        if (!shared || !shared->owner)
+            return;
+        shared->owner->delayTimer_ = 0;
+        if (shared->owner->hovered_)
+            shared->owner->Open();
+    });
+}
+
+void HelpTip::OnMouseLeave()
+{
+    hovered_ = false;
+    pressed_ = false;
+    CancelDelay();
+    if (IsOpen())
+        Close();
+    InvalidateVisual();
+}
+
+bool HelpTip::OnKeyDown(WPARAM key, LPARAM)
+{
+    if (key == VK_RETURN || key == VK_SPACE)
+    {
+        if (IsOpen())
+            Close();
+        else
+            Open();
+        return true;
+    }
+    if (key == VK_ESCAPE && IsOpen())
+    {
+        Close();
+        return true;
+    }
+    return false;
+}
+
+// 点在图标上时不让窗口先把弹出层清掉：提示框开着的那一下点击是「再点一次收起」，由 OnMouseUp 处理。
+bool HelpTip::KeepsPopupsOpenOnClick() const
+{
+    return IsOpen();
+}
+
+void HelpTip::CancelDelay()
+{
+    CancelOneShot(delayTimer_);
+}
+
+void HelpTip::Open()
+{
+    CancelDelay();
+    msimeui::Scene *scene = window_ ? window_->GetScene() : nullptr;
+    if (!scene || text_.empty() || IsOpen())
+        return;
+    bubble_->Show(text_, IconRect(), true);
+    std::weak_ptr<Shared> weak = shared_;
+    scene->AddPopup(bubble_, [weak]() {
+        // 被别处清掉（点击别处、切换页面、弹出对话框）。
+        if (const auto shared = weak.lock())
+        {
+            shared->open = false;
+            if (shared->owner)
+                shared->owner->InvalidateVisual();
+        }
+    });
+    shared_->open = true;
+    scene->RelayoutPopups();
+    InvalidateVisual();
+}
+
+void HelpTip::Close()
+{
+    CancelDelay();
+    if (!IsOpen())
+        return;
+    shared_->open = false;
+    if (msimeui::Scene *scene = window_ ? window_->GetScene() : nullptr)
+        scene->RemovePopup(bubble_.get(), false);
+    InvalidateVisual();
 }
 } // namespace native_settings

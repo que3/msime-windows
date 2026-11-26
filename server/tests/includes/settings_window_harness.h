@@ -80,6 +80,12 @@ class SettingsWindowHarness
         Send(WM_MOUSEMOVE, MK_LBUTTON, x, y);
     }
 
+    // The pointer moves with no button down: hover enters and leaves.
+    void Move(float x, float y)
+    {
+        Send(WM_MOUSEMOVE, 0, x, y);
+    }
+
     void Release(float x, float y)
     {
         Send(WM_LBUTTONUP, 0, x, y);
