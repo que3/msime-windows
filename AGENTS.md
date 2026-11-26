@@ -1,8 +1,22 @@
 # AGENTS.md — 水杉输入法 Windows 端
 
-组织级边界与跨平台规则见 [组织 AGENTS.md](https://github.com/metasequoiaime/.github/blob/main/AGENTS.md)。本文件规定本仓的目录职责、组件之间的边界，以及产品级的构建与发布约定。
+> **本仓库是 fork（`que3/msime-windows`），基于上游 `metasequoiaime/MSIME-Windows` 的 tag `v0.14.1`。** 目标是离线优先：安装后不主动联网，AI 相关功能只连用户自己填写的地址。动手之前先读下面的[「本 fork 的硬约束」](#本-fork-的硬约束)和 [docs/fork-notes.md](docs/fork-notes.md)。本文件里讲上游 CI、dev-build / nightly workflow、SignPath、`develop` 与 `main` 分支模型的段落描述的是上游，本 fork 没有运行那些流程，各段开头都有标注。
 
-本仓默认分支是 `develop`，日常改动从 `develop` 切分支并合回 `develop`；`main` 是发布分支，只在发版时由维护者从 `develop` 合入，`release.yml` 也只监听 `main`。特性分支直接提到 `main` 会被 `Branch guard` 拦下。规则见[组织 AGENTS.md 的分支模型](https://github.com/metasequoiaime/.github/blob/main/AGENTS.md#分支模型)。
+组织级边界与跨平台规则见上游的 [组织 AGENTS.md](https://github.com/metasequoiaime/.github/blob/main/AGENTS.md)。本文件规定本仓的目录职责、组件之间的边界，以及产品级的构建与发布约定。
+
+（上游）上游仓库的默认分支是 `develop`，日常改动从 `develop` 切分支并合回 `develop`；`main` 是发布分支，只在发版时由维护者从 `develop` 合入，`release.yml` 也只监听 `main`。特性分支直接提到 `main` 会被 `Branch guard` 拦下。规则见[组织 AGENTS.md 的分支模型](https://github.com/metasequoiaime/.github/blob/main/AGENTS.md#分支模型)。本 fork 的改造在 `feat/offline-local-first` 分支上进行，不走这条发布链。
+
+## 本 fork 的硬约束
+
+- **不许改 `windows/`，不许改 DLL↔Server 的线上协议。** 安装包里的 TSF DLL 是上游官方 v0.14.1 已签名的原文件（游戏反作弊只认公网受信任签名，本 fork 没有证书），本地改了 `windows/` 也进不了安装包，改了协议则官方 DLL 会和新 Server 对不上。具体到文件：
+  - `windows/` 下任何文件都不改。
+  - `engine/contracts/` 里 DLL 也在用的头文件不改线格式：`windows_ipc.h`、`ipc_negotiation.h`、`ipc_protocol_limits.h`、`temporary_japanese_input.h`、`trilingual_input.h`、`voice_composition_pipe.h`、`key_chord.h`、`input_state_shortcuts.h`、`mid_sentence_helpcode.h`、`direct_helpcode.h`、`v_mode_input.h`、`uiless_page.h`、`preedit_caret_map.h`、`candidate_digit_key.h`、`date_time_input.h`、`enumeration_comma.h`、`dictionary_lookup_keys.h`、`punctuation/` 等。opcode 编号、能力位、结构体布局、payload 语义都保持原样。
+  - Server 可以不再「启用」某个功能，但必须继续按旧协议对 DLL 说话（例如日语模式的 `InputModeChanged` 恒发 `"0"`，握手里不再声明 `TrilingualCycle` / `TemporaryJapaneseLongVowel` 能力位）。
+  - `engine/contracts/webview/`（设置窗口内部的消息契约，DLL 不用）可以改，改了用 `python engine/contracts/webview/generate.py` 重新生成并同步 `fixtures.json`。
+- **官方 DLL 会绕过 Server 直接读 `config.toml` 里的少数键**（见 `windows/src/Utils/FanyUtils.cpp`）：`[input] default_ime_mode`、`punctuation_lock`、`[input] mode`、`[language_bar] *`、`[keybindings] *`、`[general] candidate_translations`、`vim_mode_apps`。删掉一个功能时，不仅要从模板删键，Server 加载配置时还要把用户配置里残留的值改写掉（`input.mode = "japanese"`、`keybindings.trilingual_cycle = true`），保证 DLL 和 Server 对状态的认识一致。`[general] candidate_translations` 是 Server 内部维护的开关（决定 DLL 是否把 `Ctrl + Enter` / `Ctrl + 数字` 转给 Server，供 AI 第二行的 `ctrl` 选择方式使用），不进设置页，不要手改。
+- **不许新增自动联网。** 安装后除了「用户点击下载模型」和「检查更新」之外不主动连任何外网；AI 联想和语音文本润色只连用户填写的地址；语音识别只在本机。会联网的代码路径清单在 [docs/fork-notes.md](docs/fork-notes.md#联网规则)，新增或改动任何网络请求都要同步那份清单和 [PRIVACY.md](PRIVACY.md)，并且走 `server/src/utils/network_proxy.*`。
+- **不引入新的第三方依赖**，不改 `.github/` 和 `vendor/`。
+- 本 fork 已移除日语输入、候选词翻译、云候选、云端语音识别、内置 AI 服务商与 Jev。设置页、候选窗、悬浮工具栏、托盘菜单里不能残留它们的文字、开关、下拉项、搜索关键词或入口。
 
 Windows 端的全部一方源码在本仓。**合仓改变的是仓库数量，不是运行时结构**：DLL 与 Server 仍是两个进程、隔着版本化的命名管道；`ui/` 仍是不依赖输入法业务的通用 GUI 库。不要因为它们现在在同一棵树里，就在组件之间直接互相 include 或共享全局状态。
 
@@ -10,11 +24,11 @@ Windows 端的全部一方源码在本仓。**合仓改变的是仓库数量，�
 
 | 目录 | 职责 | 本目录的规则 |
 |---|---|---|
-| `windows/` | TSF 文本服务 DLL：按键预判、焦点、edit session、管道客户端 | [windows/AGENTS.md](windows/AGENTS.md) |
+| `windows/` | TSF 文本服务 DLL：按键预判、焦点、edit session、管道客户端。**本 fork 只读**：内容与上游 v0.14.1 一致，安装包用的是上游官方已签名的 DLL，不从这里编译 | [windows/AGENTS.md](windows/AGENTS.md)（上游文档，作为读懂 DLL 行为的参考） |
 | `server/` | 常驻后端：候选状态、配置、词库、管道服务，以及候选窗、悬浮工具栏、托盘菜单和设置窗口（均由 `msimeui` 以 Direct2D 绘制） | [server/AGENTS.md](server/AGENTS.md) |
 | `engine/` | 输入引擎：输入会话、候选查询、辅助码、跨进程契约、语音模块 | [engine/AGENTS.md](engine/AGENTS.md) |
 | `ui/` | 通用 Win32 / Direct2D / DirectWrite 控件库 `msimeui` | [ui/AGENTS.md](ui/AGENTS.md) |
-| `installer/` | 收集产物、自签名、Inno Setup 打包 | [installer/README.md](installer/README.md) |
+| `installer/` | 收集产物、Inno Setup 打包（本 fork 的发布包不签名） | [installer/README.md](installer/README.md) |
 | `log/` | 日志采集库 | — |
 | `skins/` | 外部皮肤合集，每个子目录一个 `skin.toml` 皮肤包；除素材授权未核实的外随安装包装到数据目录，同名且改过的旧版改名 `.bak` 保留 | [skins/README.md](skins/README.md) |
 | `examples/skin-examples/` | 外部皮肤制作样例、字段说明、预览页与安装脚本；本目录单独采用 MIT 授权 | [examples/skin-examples/README.md](examples/skin-examples/README.md) |
@@ -26,7 +40,7 @@ Windows 端的全部一方源码在本仓。**合仓改变的是仓库数量，�
 
 ## 组件之间的边界
 
-- **协议的唯一来源是 `engine/contracts/`**。IPC 线格式、opcode、语音分帧和设置窗口的消息定义（`engine/contracts/webview/`，名字是历史遗留）都在那里，`windows/` 和 `server/` 各自引用同一份头文件。不要在任何一侧重新定义或复制一份。
+- **协议的唯一来源是 `engine/contracts/`**。IPC 线格式、opcode、语音分帧和设置窗口的消息定义（`engine/contracts/webview/`，名字是历史遗留）都在那里，`windows/` 和 `server/` 各自引用同一份头文件。不要在任何一侧重新定义或复制一份。在本 fork 里，DLL 用到的那部分契约是冻结的（见上面的硬约束）：已发布的官方 DLL 是按 v0.14.1 的头文件编出来的，改头文件只会让 Server 单方面走样。
 - **`ui/` 不许反向依赖产品**。它不读 Server 配置、IPC、引擎、词库或全局输入状态；业务通过数据和回调接入。`ui/scripts/check-boundary.py` 在 CI 里检查已知的反向依赖，新增依赖会红。
 - **界面只有 Direct2D 一套**。候选窗、悬浮工具栏、托盘菜单的 HWND、尺寸、位置、DPI、Z-order 和绘制在 `server/src/window/`（presenter 用 `ui/` 的 `msimeui` 控件）；设置窗口是独立进程 `server/src/settings/`，界面在 `server/src/settings/native/`，用到的图片资源在 `server/assets/settings/`，安装到数据目录的 `assets\settings\`。WebView2 与 `ui-html/` 已移除，不要再引入浏览器内核或网页前端。
 - **候选与输入状态的权威在 Server 和引擎**，界面只负责展示和发出用户动作，不要在 presenter 或设置窗口里复制状态机。
@@ -39,9 +53,20 @@ Server 当前仍使用引擎的兼容 `InputSession`，尚未迁移公共 `Sessi
 
 ## 构建
 
-**用户想编译验证但没装工具链时，优先用 dev-build workflow 而不是让用户装 vcpkg**：特性分支 push 自动触发，PR 会自动跑一次，或 `gh workflow run dev-build.yml --ref <分支> -f component=all` 手动触发，然后 `gh run watch` 等它，`gh run download <runId> -n dev-installer` 拿安装包与证书，安装步骤见 [CONTRIBUTING.md](CONTRIBUTING.md#没有本地工具链时dev-build-workflow)。develop 和 main 不触发；版本号带 `-dev.<日期>.<commit>`，与正式发布隔离。推送 `win7*` 分支不触发，win7有[专门的仓库](https://github.com/metasequoiaime/msime-win7)。
+**本 fork 的本地构建。** 日常只编 `server/`（设置程序、Watchdog、各面板和引擎随它一起编出来），不编 `windows/`。仓库里的 CMake preset 写的是 Visual Studio 2026；用 Visual Studio 2022（验证过 Build Tools 17.4 + Windows SDK 10.0.26100 + vcpkg）时不要用 preset、也不要改 preset 文件，显式指定生成器：
 
-**三条对外通道的签名方式完全不同，改签名相关代码前先看清是哪一条。** 正式发布用真实证书或 SignPath；`nightly.yml` 每周一、三、六从 `develop` 出包，用仓库 secret 里那张固定自签名证书，公钥是提交在仓库里的 `installer/nightly-signing.cer`；`dev-build.yml` 每次运行现场生成证书。三个 subject 互不相同，`import-dev-trust.ps1` 和 `import-nightly-trust.ps1` 各自按自己的 subject 清理，不要把它们混成一份。详见 [installer/README.md](installer/README.md#三个通道怎么选)。
+```powershell
+$toolchain = ($env:VCPKG_ROOT -replace '\\', '/') + '/scripts/buildsystems/vcpkg.cmake'
+cmake -S server -B server/build-release -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$toolchain" -DVCPKG_TARGET_TRIPLET=x64-windows
+cmake --build server/build-release --config Release --target MetasequoiaImeServer --parallel        # 打包用的全部可执行文件
+cmake --build server/build-release --config Release --target MetasequoiaImeServerTests --parallel   # 单元测试
+```
+
+configure 前要设好 `VCPKG_ROOT` 和 `BOOST_ROOT`（Boost 用 vcpkg 的 `x64-windows-static-md` triplet 装，原因见 [server/AGENTS.md](server/AGENTS.md) 的 Boost 一节）。编译输出很长，重定向到日志文件再搜 `error C|error LNK|fatal error`。完整的打包与发布步骤见 [docs/fork-notes.md](docs/fork-notes.md#构建打包与发布)。下面两段讲的 dev-build workflow 和三条签名通道是上游的，本 fork 没有运行。
+
+（上游）**用户想编译验证但没装工具链时，优先用 dev-build workflow 而不是让用户装 vcpkg**：特性分支 push 自动触发，PR 会自动跑一次，或 `gh workflow run dev-build.yml --ref <分支> -f component=all` 手动触发，然后 `gh run watch` 等它，`gh run download <runId> -n dev-installer` 拿安装包与证书，安装步骤见 [CONTRIBUTING.md](CONTRIBUTING.md#没有本地工具链时dev-build-workflow)。develop 和 main 不触发；版本号带 `-dev.<日期>.<commit>`，与正式发布隔离。推送 `win7*` 分支不触发，win7有[专门的仓库](https://github.com/metasequoiaime/msime-win7)。
+
+（上游）**三条对外通道的签名方式完全不同，改签名相关代码前先看清是哪一条。** 正式发布用真实证书或 SignPath；`nightly.yml` 每周一、三、六从 `develop` 出包，用仓库 secret 里那张固定自签名证书，公钥是提交在仓库里的 `installer/nightly-signing.cer`；`dev-build.yml` 每次运行现场生成证书。三个 subject 互不相同，`import-dev-trust.ps1` 和 `import-nightly-trust.ps1` 各自按自己的 subject 清理，不要把它们混成一份。详见 [installer/README.md](installer/README.md#三个通道怎么选)。
 
 每个组件是独立的 CMake 工程，各自带 `vcpkg.json` 和 preset，从仓库根目录指定 `-S`：
 
@@ -80,6 +105,7 @@ cmake -S ui      -B ui/build -A x64                # GUI 框架
 - **更新检查读本 fork 的 GitHub Releases**（`releases/latest`），仓库只写在 `server/src/settings/update_channel.h` 的 `kReleaseRepositorySlug` 一处；没有官网清单和下载镜像。发版时 tag 用 `v<版本>`，安装包资产名用 `MetasequoiaIME_Setup_v<版本>.exe`，自动下载靠 GitHub 给资产算的 SHA256 `digest`。
 - **版本号真源仍是根目录的 `version.txt`**，Server 侧的二进制在 configure 时读它；安装包版本由 `Compile-Installer.ps1 -TargetVersion` 传入。`scripts/apply_version.py` 只改 `windows/` 的版本资源，本 fork 不跑它。
 - **安装器不联网**，向导里也没有「联网功能」页。
+- **发版是手工的**：本地构建、打包、核对，然后把安装包上传到 `que3/msime-windows` 的 GitHub Release（非草稿、非 pre-release、是 Latest）。命令序列和发布后的核对项见 [docs/fork-notes.md](docs/fork-notes.md#构建打包与发布)。
 - 下面「正式发布（CI）」一节和 `.github/workflows/` 描述的是上游的发布流水线（编译并签名自己的 TSF DLL），本 fork 没有照它改过，不能直接用。
 
 ## 产品输入清单
@@ -91,6 +117,8 @@ cmake -S ui      -B ui/build -A x64                # GUI 框架
 - 发布门禁 `verify-published` 要求清单里每个提交都能从各自仓库默认分支到达，只在发布路径执行，不进 CI。理由见 [docs/product-release.md](docs/product-release.md)。
 
 ## 正式发布（CI）
+
+> 这一节到文末「提交」之前讲的是上游的发布流水线，本 fork 没有运行它，保留原文是为了读懂 `scripts/ci/` 下那些脚本的来历（其中 `embed-server-manifest.ps1`、`install-inno-language.ps1` 本 fork 的本地打包也在用）。
 
 本地测试打包见 [windows/AGENTS.md](windows/AGENTS.md) 的构建与验证。对外发布走 `.github/workflows/release.yml`，产出的就是历来挂在本仓 Release 上的 `MetasequoiaIME_Setup_v<版本>.exe`。
 

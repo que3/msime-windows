@@ -1,26 +1,26 @@
 # Metasequoia IME Server(水杉输入法 Server 端)
 
-This is the server end of [MSIME-Windows](https://github.com/metasequoiaime/MSIME-Windows).
+This is the server end of [MSIME-Windows](https://github.com/metasequoiaime/MSIME-Windows). In the fork `que3/msime-windows` every functional change lives here; see [`AGENTS.md`](AGENTS.md) and [`../docs/fork-notes.md`](../docs/fork-notes.md) first.
 
 ## How to build
 
 ### Prerequisites
 
-- Visual Studio 2026
+- Visual Studio 2026 (what the CMake presets and the `scripts\l*.ps1` helpers below expect), or Visual Studio 2022 with the generator passed explicitly as shown in [`../docs/fork-notes.md`](../docs/fork-notes.md)
 - CMake
 - vcpkg
 - Python3.10+
 - Boost
 
-Make sure vcpkg and Boost are installed by **Scoop**.
+The steps below assume vcpkg and Boost were installed by **Scoop**; otherwise set `VCPKG_ROOT` and `BOOST_ROOT`.
 
 ### Build steps(For Dev)
 
 Clone the product and provision the reviewed dictionary release from its root:
 
 ```powershell
-git clone --recursive https://github.com/metasequoiaime/MSIME-Windows.git
-cd MSIME-Windows
+git clone --recursive https://github.com/que3/msime-windows.git
+cd msime-windows
 python scripts/product_lock.py fetch-dictionaries --staging-root .
 if ($LASTEXITCODE -ne 0) { throw 'Dictionary verification failed' }
 $devLocalData = Join-Path $PWD 'build/dev-local'
@@ -109,8 +109,8 @@ The server process includes a few built-in global shortcuts that are useful duri
 
 ![](https://i.postimg.cc/FNcz9QTv/image.png)
 
-## Shared voice providers
+## Voice input
 
-The server links Engine VoiceCapture and Voice. WAV encoding and batch transcription/polish codecs come from the public library; Windows keeps provider configuration, SiliconFlow padding/retry behavior and Doubao streaming. Batch uploads are bounded to 20 MiB and responses to 1 MiB. Failed or empty polish responses retain the original transcript.
+In this fork the server links only the engine's `VoiceCapture` target for microphone capture; the cloud transcription and polishing classes of the shared voice library are not linked into the product. Recognition runs on the local machine (`src/voice-input/local_asr.*`, with a sherpa-onnx runtime and models downloaded on request). Optional text polishing sends the recognized text through `src/ai/chat_protocol.*` to an OpenAI-compatible or Claude endpoint the user typed in; a failed, empty or timed-out polish response keeps the original transcript.
 
 本地 Release 构建脚本可通过 `-ManifestTool <mt.exe 路径>` 使用其他 Windows SDK；未指定时沿用现有 SDK 路径。配置、编译或 manifest 嵌入失败都会中止，避免安装器收集旧产物。

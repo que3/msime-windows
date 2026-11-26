@@ -1,8 +1,18 @@
 # AGENTS.md — server
 
-组织级约定见 [组织 AGENTS.md](https://github.com/metasequoiaime/.github/blob/main/AGENTS.md)，仓库地图和组件之间的边界见[仓库根 AGENTS.md](../AGENTS.md)。本文件补充本组件的实现、数据和验证规则，路径都相对于 `server/`。
+组织级约定见上游的 [组织 AGENTS.md](https://github.com/metasequoiaime/.github/blob/main/AGENTS.md)，仓库地图和组件之间的边界见[仓库根 AGENTS.md](../AGENTS.md)。本文件补充本组件的实现、数据和验证规则，路径都相对于 `server/`。
 
 本组件是常驻后端进程：输入引擎与候选状态、配置、词典、Named Pipe 服务，以及候选窗、悬浮工具栏、托盘菜单（`msimeui` Direct2D presenter）。设置窗口（`MetasequoiaImeSettings.exe`）由本组件的 `server/src/settings/` 单独构成一个进程，不在服务端进程内。
+
+## 本 fork：改动都落在这个组件里
+
+本 fork（`que3/msime-windows`）的安装包带的是上游官方已签名的 TSF DLL，`windows/` 和 DLL↔Server 的线上协议不许改（见[仓库根 AGENTS.md 的硬约束](../AGENTS.md#本-fork-的硬约束)），所以功能上的增删全部发生在 Server 和设置进程里。改这里的代码时记住几件事：
+
+- **管道另一头是 v0.14.1 的官方 DLL，不是 `windows/` 里你能改的那份。** Server 停用一个功能时仍要按旧协议应答：`InputModeChanged` 恒发 `"0"`，握手不声明 `TrilingualCycle` / `TemporaryJapaneseLongVowel`（`src/ipc/ipc.cpp`、`src/ipc/ipc.h` 里有注释）。
+- **官方 DLL 会直接读 `config.toml` 的少数键。** 加载配置时要把已移除功能残留的值改写掉（`src/config/ime_config.h`、`src/config/ime_config_template.cpp`）；`[general] candidate_translations` 由 Server 自己维护，不进设置页。
+- **联网只有这几条路**：`src/ai/chat_completions.cpp`（AI 联想与语音润色，只连用户填的地址）、`src/settings/api_credential_test.cpp`（测试连接、查询模型）、`src/settings/model_download.cpp` / `collocation_model.cpp` / `local_asr_download.cpp`（用户点击的模型下载）、`src/settings/native/native_settings_update_download.cpp` 与 `src/settings/update_check.cpp`（更新检查）、`src/settings/remote_store_*.cpp`（数据同步）。全部经 `src/utils/network_proxy.*`。新增任何一条都要更新 [docs/fork-notes.md](../docs/fork-notes.md#联网规则) 和 [PRIVACY.md](../PRIVACY.md)。
+- **语音识别只在本机**（`src/voice-input/local_asr.*`，按需下载的 sherpa-onnx 运行库与模型）。Server 只链接引擎语音库的麦克风采集目标 `MetasequoiaIme::VoiceCapture`，不链接其中的云端转写与润色（`MetasequoiaIme::Voice`）。
+- 自动化测试不许打开麦克风、不许发真实的网络请求；低级键盘 / 鼠标钩子用合成事件测（`VoiceInput::Detail::KeyboardHookProc` / `MouseHookProc`）。
 
 ## vcpkg_installed 的解析
 
@@ -14,9 +24,9 @@ CI 刻意构建到 `build-release` 而不是 `build`，为的就是让这条不�
 
 ## 测试跑在真实词库上，本地要先备好数据
 
-`tests/CMakeLists.txt` 构建 `MetasequoiaImeServerTests`，`tests/src/` 下的测试源文件规模持续增长（引用具体数字前先数一遍）。本目录 `CMakeLists.txt:25` 的 `include(CTest)` 让 `BUILD_TESTING` 默认为 ON，`:556` 据此 `add_subdirectory(tests)`，而 `tests/CMakeLists.txt:169` 用 `add_test` 注册同名用例。
+`tests/CMakeLists.txt` 构建 `MetasequoiaImeServerTests`，`tests/src/` 下的测试源文件规模持续增长（引用具体数字前先数一遍）。本目录 `CMakeLists.txt` 的 `include(CTest)` 让 `BUILD_TESTING` 默认为 ON，文件末尾据此 `add_subdirectory(tests)`，而 `tests/CMakeLists.txt` 用 `add_test` 注册同名用例。
 
-CI 现在会真的跑它：根 `.github/workflows/ci.yml` 的 Server job 在 Build 之后执行 `scripts/ci/test-server.ps1`，那个脚本按 `product-lock.json` 取词库、备好数据根目录，再跑 `ctest --test-dir server/build-release -C Release --timeout 120`。断言失败会让 CI 变红，不再是编译通过就算数。
+上游的 CI 会真的跑它：根 `.github/workflows/ci.yml` 的 Server job 在 Build 之后执行 `scripts/ci/test-server.ps1`，那个脚本按 `product-lock.json` 取词库、备好数据根目录，再跑 `ctest --test-dir server/build-release -C Release --timeout 120`。本 fork 没有运行这套 CI，测试要在本地照同样的办法跑：数据根目录怎么拼见下文，现成的命令见 [docs/fork-notes.md](../docs/fork-notes.md#跑测试)。
 
 **关键在于这些测试依赖真实词库，不是 fixture。**引擎从数据根目录读数据，解析顺序是 `METASEQUOIA_IME_DATA_DIR` 环境变量 → 注册表 `HKLM\Software\Metasequoia\MetasequoiaIME` 的 `DataDir`（安装时用户选的位置）→ `%LOCALAPPDATA%\metasequoiaime`。装了正式版的机器上第二项会生效，所以本地跑测试必须用环境变量覆盖，否则会读到安装目录。另有 `METASEQUOIA_IME_CONFIG_DIR` 只改 `config.toml` 的位置、不搬词库，给那些既要真实词库又要隔离配置的测试用。`scripts/ci/test-server.ps1` 往那里放了四样东西，本地跑测试要凑齐同样的：
 
@@ -48,7 +58,7 @@ ctest --test-dir build-release -C Release --output-on-failure
 
 Watchdog、TSF DLL 和安装器都用 `ShellExecute` 拉起 Server，两份清单都能启动；不要改成 `CreateProcess`，那会让带 `uiAccess` 的签名构建起不来。
 
-进程在 `src/main.cpp:90` 设 `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`。
+进程在 `src/main.cpp` 启动时设 `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`。
 
 三个小窗口的置顶由 `src/window/small_windows.cpp` 统一管理：建窗时不带 `WS_EX_TOPMOST`，以 DWM cloak 状态显示在真实显示器上；第一次真正显示时 `EnsureSmallWindowsTopmost` 打开置顶门，候选窗、悬浮工具栏、托盘菜单按固定间隔依次提升到 `HWND_TOPMOST`，托盘菜单最后（同一置顶带里后置顶的在上面）。这个分阶段顺序沿用自已移除的 WebView2 时期，D2D 窗口一直按它发布；要改成一次性置顶，先在签名并安装到受信位置的构建上验证 `uiAccess` 下的表现。不要在布局函数里随手传 `HWND_TOPMOST` 绕过这道门；托盘菜单需要回到最上面时用 `RaiseTrayMenuAboveSmallWindows`。
 
@@ -56,7 +66,7 @@ Watchdog、TSF DLL 和安装器都用 `ShellExecute` 拉起 Server，两份清�
 
 ## Boost
 
-`CMakeLists.txt:13` 的 `Boost_ROOT` 是有守卫的：设了 `BOOST_ROOT` 环境变量就用环境变量，否则回退到作者本机路径。**这是有意的，不要改成只认环境变量**，那会破坏作者的本地环境。CI 就是靠设这个环境变量工作的。
+`CMakeLists.txt` 里 `Boost_ROOT` 的解析是有守卫的：显式传 `-DBoost_ROOT` 优先，其次是 `BOOST_ROOT` 环境变量，最后回退到当前用户的 scoop 布局（`%USERPROFILE%\scoop\apps\boost\current`）。**这是有意的，不要改成只认环境变量**。上游 CI 和本 fork 的本地构建都是靠设这个环境变量工作的。
 
 Boost 是静态链接但没有写进 `vcpkg.json`，所以只能用 classic 模式装，且 triplet 必须是 `x64-windows-static-md` 而不是 `x64-windows-static`——`Boost_USE_STATIC_LIBS ON` 要静态 Boost 库，而项目其余部分用动态 CRT，纯 static triplet 会让 Boost 也切到静态 CRT，链接时报 LNK2038。
 
