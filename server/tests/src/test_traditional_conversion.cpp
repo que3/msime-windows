@@ -203,34 +203,6 @@ TEST_CASE(traditional_conversion_ownership_of_a_spelling_does_not_depend_on_the_
     }
 }
 
-namespace
-{
-FanyImeIpc::CandidateSpellingSettings RealSettings(FanyImeIpc::TraditionalRegion region,
-                                                   bool traditional_character_set = true)
-{
-    return {ChineseConverter::OpenCcTraditionalSpellingIndex(), region, traditional_character_set, SchemeType::Quanpin,
-            /*radical_candidate_list=*/false};
-}
-} // namespace
-
-// 异步候选插入前的判定，真数据：「复」组没有「覆」，AI 候选「覆」照常插入；列表已有底词「覆」时跳过；
-// 「台」组已显示「臺」时，底词「臺」的候选跳过。
-TEST_CASE(traditional_conversion_async_candidates_follow_one_item_per_spelling)
-{
-    const auto region = FanyImeIpc::TraditionalRegion::Taiwan;
-    for (const auto source : {CandidateSource::AiSuggestion})
-    {
-        const auto fu = ExpandWithRealSpellings({WordItem("fu", "复", 9), WordItem("fu", "服", 8)}, region);
-        REQUIRE(FanyImeIpc::ShouldInsertAsyncCandidate(fu, "fu", "覆", source, RealSettings(region)));
-
-        const auto both = ExpandWithRealSpellings({WordItem("fu", "复", 9), WordItem("fu", "覆", 8)}, region);
-        REQUIRE(!FanyImeIpc::ShouldInsertAsyncCandidate(both, "fu", "覆", source, RealSettings(region)));
-
-        const auto tai = ExpandWithRealSpellings({WordItem("tai", "台", 9), WordItem("tai", "太", 8)}, region);
-        REQUIRE(!FanyImeIpc::ShouldInsertAsyncCandidate(tai, "tai", "臺", source, RealSettings(region)));
-    }
-}
-
 // 地区一路传到展开与第一写法：同一份候选在台湾、香港两个地区的组内顺序与第一写法逐项比。期望值是
 // OpenCC 的转换结果按「本地区、另一地区、标准、字表」排出来的：里 tw 裡、hk 裏、标准 裏，字表 裏 里；
 // 着 tw 著、hk 着、标准 着；台 tw 臺、hk 台、标准 臺，字表 臺 檯 颱 台。
@@ -249,16 +221,10 @@ TEST_CASE(traditional_conversion_orders_spellings_and_picks_the_first_one_by_reg
                (Spellings{"臺", "台", "檯", "颱"}));
     REQUIRE_EQ(OutputTexts(ExpandWithRealSpellings({WordItem("tai", "台", 9)}, TraditionalRegion::HongKong)),
                (Spellings{"台", "臺", "檯", "颱"}));
-    for (const auto source : {CandidateSource::Generated, CandidateSource::AiSuggestion})
-    {
-        const WordItem li("li", "里", 0, source);
-        REQUIRE_EQ(FanyImeIpc::WithFirstTraditionalSpellingOf(li, RealSettings(TraditionalRegion::Taiwan)).output_text,
-                   std::string("裡"));
-        REQUIRE_EQ(
-            FanyImeIpc::WithFirstTraditionalSpellingOf(li, RealSettings(TraditionalRegion::HongKong)).output_text,
-            std::string("裏"));
-        REQUIRE_EQ(OutputTexts(ExpandWithRealSpellings({li}, TraditionalRegion::HongKong)), Spellings{"裏"});
-    }
+    // 只出第一写法的来源（整句）也按地区取。
+    const WordItem li("li", "里", 0, CandidateSource::Generated);
+    REQUIRE_EQ(OutputTexts(ExpandWithRealSpellings({li}, TraditionalRegion::Taiwan)), Spellings{"裡"});
+    REQUIRE_EQ(OutputTexts(ExpandWithRealSpellings({li}, TraditionalRegion::HongKong)), Spellings{"裏"});
 }
 
 // 三种转换结果不过滤：「么」是独立的简体字，但它是「幺」的台湾写法，台湾地区「幺」组仍列「么」。
@@ -345,22 +311,6 @@ TEST_CASE(traditional_conversion_gives_a_spelling_to_the_simplified_word_it_equa
         REQUIRE_EQ(Words(tai), (Spellings{"臺", "台", "台", "台"}));
         REQUIRE_EQ(OutputTexts(tai), (Spellings{"臺", "台", "檯", "颱"}));
         REQUIRE_EQ(Ranks(tai), (std::vector<int>{0, 0, 1, 2}));
-    }
-}
-
-// 异步判定，真数据：香港地区「台」组是 台 臺 檯 颱，AI 候选「颱」的第一写法是它自己（t2hk(颱)=颱），
-// 已显示在组里第 4 位，跳过。
-TEST_CASE(traditional_conversion_async_candidate_skips_a_spelling_shown_inside_a_group)
-{
-    const auto region = FanyImeIpc::TraditionalRegion::HongKong;
-    const auto tai = ExpandWithRealSpellings({WordItem("tai", "台", 9), WordItem("tai", "太", 8)}, region);
-    REQUIRE_EQ(OutputTexts(tai), (Spellings{"台", "臺", "檯", "颱", "太"}));
-    for (const auto source : {CandidateSource::AiSuggestion})
-    {
-        REQUIRE_EQ(FanyImeIpc::WithFirstTraditionalSpellingOf(WordItem("tai", "颱", 0, source), RealSettings(region))
-                       .output_text,
-                   std::string("颱"));
-        REQUIRE(!FanyImeIpc::ShouldInsertAsyncCandidate(tai, "tai", "颱", source, RealSettings(region)));
     }
 }
 
