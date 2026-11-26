@@ -1,5 +1,7 @@
 # Windows TSF 本地开发与验证
 
+> **本 fork（`que3/msime-windows`）说明。** 这是上游的文档。本 fork 不修改 `windows/`，安装包里的 TSF DLL 是上游官方 v0.14.1 已签名的原文件；下面「快速验证 DLL 改动」那种用本地编出来的 DLL 替换已安装 DLL 的做法，会把带受信任签名的官方 DLL 换成没有签名的，本 fork 的工作里不要这样做。日志位置和 `ui/` 文本控件的验证办法仍然可以参考。原因见 [fork-notes.md](fork-notes.md#为什么复用官方-dll)。
+
 本文件补充 `windows/AGENTS.md` 的「构建与验证」：改完 TSF DLL 或 `ui/` 的文本控件后，怎样在真实宿主里快速验证，以及验证时看哪份日志。
 
 ## 快速验证 DLL 改动

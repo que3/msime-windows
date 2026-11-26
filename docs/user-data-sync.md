@@ -1,6 +1,8 @@
 # 用户数据同步
 
-把配置、用户词条和输入统计备份到用户自己的 WebDAV 或 S3 兼容存储。默认关闭，开启后数据只发往用户填写的地址，不经过官方服务器。
+把配置、用户词条和输入统计备份到用户自己的 WebDAV 或 S3 兼容存储。默认关闭，开启后数据只发往用户填写的地址，不经过任何第三方服务器。
+
+这项功能符合本 fork「安装后不主动联网」的约定：没有后台自动上传，只有在设置页点「测试连接」「立即上传」「刷新设备」「恢复…」时才联网，连的也只是用户填写的地址。
 
 ## 为什么要分「备份」和「同步」
 
@@ -23,7 +25,8 @@
 | 凭据 | `config.toml` 的 token / secret | 永不参与同步，上传前剥离；恢复时保留本机值 |
 | 统计 | `stats.db` | 同步恢复不动它，见下文；普通导入仍整份恢复 |
 | 皮肤 | `skins/` | 随快照整包传输 |
-| 模型 | `models/` | 默认不带，勾选后才进归档 |
+| 模型 | `models/` | 默认不带，勾选「包含已下载模型」后才进归档。语音模型目录改到数据目录的 `models/` 之外时不在其中 |
+| 语音纠正词 | `voice_corrections.txt` | 不在归档里，同步和「导出用户数据」都不带它；要迁移请用语音输入页纠正词的「导出…」 |
 
 调频状态表（`fixed_candidate_positions`、`quick_phrase_slots`、`english_slots`、`date_time_format_order`）是每台设备自己的使用习惯，跨机合并没有确定语义，这一版不动它们。
 
@@ -46,9 +49,9 @@ WebDAV 的 `<根>` 是用户填的那个目录加上固定子目录 `msime`；S3
 `server/src/settings/remote_store.h` 定义 `RemoteStore`：`Put`、`Get`、`Stat`、`List`、`Delete`、`EnsureDirectory`、`Probe`。两个实现：
 
 - **WebDAV**：`PROPFIND` 列举，`PUT` 上传，`GET` 下载，`HEAD` 取大小，`DELETE` 删除，`MKCOL` 逐级建集合（对不存在集合的 PUT 会 409）。Basic 认证。
-- **S3 兼容**：自己实现 SigV4，不引入 aws-sdk-cpp。canonical request 两百行，而 SDK 会带来整套凭证链、CMake 集成和平台依赖。哈希与 HMAC 用 BCrypt，和 `cloud/tencent_tmt.cpp` 一致。支持路径风格与虚拟主机风格，MinIO、R2、B2、OSS 都能用。
+- **S3 兼容**：自己实现 SigV4，不引入 aws-sdk-cpp。canonical request 两百行，而 SDK 会带来整套凭证链、CMake 集成和平台依赖。哈希与 HMAC 用 BCrypt。支持路径风格与虚拟主机风格，MinIO、R2、B2、OSS 都能用。
 
-两条实现都走 `utils/network_proxy.cpp` 的代理配置，和云输入、模型下载共用同一套开关。TLS 校验始终开启，不提供跳过校验的开关：自签证书的服务端应当把证书导入系统信任库。
+两条实现都走 `utils/network_proxy.cpp` 的代理配置，和模型下载、检查更新共用同一套开关。TLS 校验始终开启，不提供跳过校验的开关：自签证书的服务端应当把证书导入系统信任库。
 
 上传用 libcurl 的 `CURLOPT_UPLOAD` 流式发送，下载写到本地临时文件，不会把几百 MB 的归档整个读进内存。上传总是带上 `Content-Length`（空文件也是 0），不让 curl 退回 chunked 编码。传输没走完（断网、磁盘写满）一律判失败，不看响应头里的 200。归档传输不设总时长上限，改为连续 60 秒低于 1 KB/s 才算卡死。
 

@@ -1,5 +1,7 @@
 # Code signing policy
 
+> **This is the upstream project's policy, kept for reference. It does not describe the fork `que3/msime-windows`.** The fork has no code-signing certificate and is not part of the SignPath program: its installer, Server and Settings executables are **not signed**, and nothing in the fork is submitted to SignPath. The only signed files in a fork release are the two `MetasequoiaImeTsf.dll` binaries, which are the unmodified DLLs from the official upstream v0.14.1 installer and carry upstream's signature (pinned in [`scripts/official-tsf.lock.json`](../scripts/official-tsf.lock.json)). See the [README](../README.md) and [fork-notes.md](fork-notes.md). Everything below is upstream's text and refers to the upstream repository and its releases.
+
 Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
 **Current status.** The SignPath Foundation open source program has accepted this project (SignPath project `msime-windows`), and no release has been signed through SignPath yet. Releases up to and including v0.9.3 were built on a maintainer's machine and signed there with the project's Certum Open Source Developer certificate (`CN=Open Source Developer LU FAN`) through SimplySign, using `installer/package-simplysign.ps1`. From now on, releases signed with the SignPath Foundation certificate will be built and signed only by the CI process described below, never on a local machine.
@@ -49,7 +51,7 @@ Dictionaries are not built in CI. They are downloaded from the release pinned in
 
 ## Privacy policy
 
-Some features of the program send data over the network, and cloud candidates are on by default. What each feature sends, its default, and how to turn it off are documented in [PRIVACY.md](../PRIVACY.md).
+In the upstream product some features send data over the network, and cloud candidates are on by default; upstream documents what each feature sends, its default, and how to turn it off in its own `PRIVACY.md`. The [PRIVACY.md](../PRIVACY.md) in this repository describes the fork, which has no cloud candidates and makes no network request on its own.
 
 ## Reporting a problem
 

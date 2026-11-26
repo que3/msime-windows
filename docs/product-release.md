@@ -1,8 +1,12 @@
 # Windows 产品版本组合
 
+> **本 fork（`que3/msime-windows`）说明。** 本文从「重建与追溯」到「发布元数据令牌」描述的是上游的发布流水线（release-please、`develop` 提升到 `main`、CI 里构建并签名、Pre-release 频道），本 fork 没有运行这套流水线，那几节只作为上游的背景保留。本 fork 的版本在本地构建、手工发布到 GitHub Releases，步骤见 [fork-notes.md](fork-notes.md#构建打包与发布)。「更新依赖」和文末的本地检查对本 fork 同样适用。
+
 一个 Windows 版本的完整一方源码就是本仓的一个提交：TSF、Server、引擎、GUI 框架、页面和安装器都是目录，不需要再被清单钉住。
 
-`product-lock.json` 只覆盖仍来自仓外的输入，现在只剩词库 Release 的 source commit 和每个产物的 SHA256。辅助码在 `engine/helpcode/`，引擎本身也已内嵌，两者都由这个提交钉住，不再单列。
+`product-lock.json` 只覆盖仍来自仓外的输入，现在只剩词库 Release 的 source commit 和每个产物的 SHA256（三个数据库、词库清单和校验和；日语整句模型与 Mozc 声明已随日语输入移除，不再锁定）。辅助码在 `engine/helpcode/`，引擎本身也已内嵌，两者都由这个提交钉住，不再单列。
+
+本 fork 另有一份仓外输入：安装包里的 TSF DLL 不从 `windows/` 编译，而是取上游官方 v0.14.1 安装包里已签名的原文件，由 [`scripts/official-tsf.lock.json`](../scripts/official-tsf.lock.json) 钉住安装包与两个 DLL 的 SHA256，`scripts/fetch-official-tsf.py` 按它下载并核对。所以对本 fork 来说，「一个提交就是完整产品」要加上这一条：DLL 对应的源码是上游 tag `v0.14.1` 的 `windows/`，本仓的 `windows/` 目录与它保持一致、不做修改。
 
 引擎没有 `repositories` 条目是刻意的：它不再有 gitlink，清单里写一个上游 commit 就等于声称这棵树仍等于上游，而第一个 Windows 专门化的改动落地时这句话就假了，也没有任何 CI 能发现。来源改记在 [engine/UPSTREAM.md](../engine/UPSTREAM.md)。
 

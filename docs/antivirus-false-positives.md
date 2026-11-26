@@ -1,38 +1,35 @@
 # 杀毒软件误报：自查与加白
 
-终端安全产品（SentinelOne、Defender 等）把水杉输入法的组件判成恶意文件时，先按本文确认「这份文件是不是官方构建」，再决定加白还是提交误报。本文不讨论运行时行为，只讲文件级判定：静态 ML 看的是签名、版本资源、文件信誉这些二进制元数据。
+> 本文按本 fork（`que3/msime-windows`）的实际情况改写：本 fork 只有一个发布渠道，自己的程序没有代码签名，只有输入法 DLL 带上游的签名。上游的「正式发布 / Nightly / Dev build」三条签名通道本 fork 没有运行，相关内容见上游仓库的同名文档。
+
+终端安全产品（SentinelOne、Defender 等）把水杉输入法的组件判成恶意文件时，先按本文确认「这份文件是不是本仓库发布的那一份」，再决定加白还是提交误报。本文不讨论运行时行为，只讲文件级判定：静态 ML 看的是签名、版本资源、文件信誉这些二进制元数据。
 
 ## 为什么会被判成恶意文件
 
 文件级静态检测在文件落地或执行前就给出结论，不观察进程行为。它主要看这些特征：
 
-| 特征 | 水杉输入法的实际情况 |
+| 特征 | 本 fork 的实际情况 |
 |---|---|
-| 版本资源 | 2026-11 之前的构建里，8 个自研 EXE 只有图标资源，`CompanyName`、`FileDescription`、`FileVersion` 等全空。空版本信息是打包器、加载器和恶意样本的常见形态，静态模型会加分。现在所有自研 EXE 都带完整 `VERSIONINFO`。 |
-| 发布者签名 | 正式版用真实证书或 SignPath；nightly 用一张固定的自签名证书；dev build 每次现场生成自签名证书。自签名本身不等于恶意，但在没有导入信任的机器上，它和「无签名」在信誉系统里同样陌生。 |
-| 文件信誉 | 每个版本、每次 nightly、每个 dev build 都是新的 SHA256。安全厂商的云端信誉库没有历史记录，新哈希在「未知」状态下容易被保守拦截。 |
+| 版本资源 | 所有自研 EXE 都带完整 `VERSIONINFO`（公司名、文件描述、版本号）。 |
+| 发布者签名 | 安装包和 8 个自研 EXE **没有签名**：本 fork 没有代码签名证书。只有输入法 DLL `MetasequoiaImeTsf.dll` 带签名，它是上游官方 v0.14.1 的原文件。无签名的可执行文件在信誉系统里是最陌生的一类。 |
+| 文件信誉 | 每个版本都是新的 SHA256，下载量也小。安全厂商的云端信誉库没有历史记录，新哈希在「未知」状态下容易被保守拦截。 |
 | 出现位置与频率 | 输入法组件会写系统目录、注册 COM/TSF、随登录启动。这些是正常安装行为，但对只看静态特征的模型来说，和持久化恶意软件的表面特征接近。 |
 
-误报是**文件级判定**，所以改剪贴板轮询之类的运行时逻辑不会降低这类拦截；能降低的是签名、版本资源、发布渠道和信誉积累。
+误报是**文件级判定**，所以改运行时逻辑不会降低这类拦截；能降低的是签名、版本资源、发布渠道和信誉积累。其中签名这一项本 fork 目前做不到。
 
-## 三条通道的签名差异
+## 本 fork 的签名情况
 
-三条通道的证书由 [`installer/README.md`](../installer/README.md#三个通道怎么选) 维护，签名策略见 [`code-signing-policy.md`](code-signing-policy.md)。
-
-| | 正式发布 | Nightly | Dev build |
+| 文件 | 位置 | 预期的签名状态 | 版本资源里的版本 |
 |---|---|---|---|
-| 版本串 | `0.7.1` | `0.7.1-nightly.<日期>.<commit>` | `0.7.1-dev.<日期>.<commit>` |
-| 签名证书 | 真实代码签名证书或 SignPath Foundation 证书 | 固定自签名证书 | 每次运行现场生成的自签名证书 |
-| 证书 Subject | 随发布渠道变化，以实际文件签名为准 | `CN=Metasequoia IME Windows Nightly Build Code Signing` | `CN=Metasequoia IME Dev Build Code Signing` |
-| 证书有效期 | 由证书决定 | 3 年，到期换发 | 90 天，每次构建换新 |
-| 用户要不要导入信任 | 不要 | 导入一次 `nightly-signing.cer`，之后所有 nightly 通用 | 每个新构建都要导入随包的 `.cer` |
-| 未导入信任时的签名状态 | `Valid` | `NotTrusted` / `UnknownError` | `NotTrusted` / `UnknownError` |
-| 更新检查 | 提示升级 | 不提示 | 不提示 |
+| `MetasequoiaIME_Setup_v<版本>.exe`（安装包） | 下载目录 | `NotSigned` | 本 fork 的版本，如 `0.15.0` |
+| 8 个自研 EXE（Server、Watchdog、DictionaryReplay、DictionaryBuild、EmojiPanel、KeyboardPanel、HandwritingPanel、Settings） | `C:\Program Files\metasequoiaime\server` | `NotSigned` | 本 fork 的版本，如 `0.15.0.0` |
+| `MetasequoiaImeTsf.dll`（64 位与 32 位） | `System32\IME\MetasequoiaIME\msime_v<版本>` 与 `SysWOW64\IME\MetasequoiaIME\msime_v<版本>` | `Valid`，签名者是上游的证书 | 上游的版本 `0.14.1.0` |
 
-两个推论：
+三个推论：
 
-- **nightly / dev 显示「不受信任的发布者」是预期结果，不是文件被篡改。** 这两条通道的证书不在 Windows 受信任根里，除非用户主动导入。
-- **同一台机器上的 dev 包换一次构建就换一张证书。** 按证书给 dev 包加白会很快失效，dev 通道应优先按路径加白。
+- **自研 EXE 和安装包显示「未签名」是预期结果，不是文件被篡改。** 判断真伪靠 SHA256，见下文。
+- **输入法 DLL 的版本号与其他程序不一致是预期结果。** DLL 所在的目录名用的是本 fork 的版本（`msime_v0.15.0`），DLL 自己的版本资源是上游的 `0.14.1.0`。
+- **输入法 DLL 的 SHA256 是固定的。** 只要本 fork 没有换用更新的上游 DLL，每个版本装的都是同一份文件，摘要和签名者记在 [`scripts/official-tsf.lock.json`](../scripts/official-tsf.lock.json) 里，可以直接拿来比对。
 
 ## 用户自查
 
@@ -61,16 +58,15 @@ Get-ChildItem $projectPaths -Recurse -File `
 
 | Status | 含义 | 该怎么处理 |
 |---|---|---|
-| `Valid` | 签名有效，证书链受信任，文件自签名后未被改动 | 正常 |
-| `NotSigned` | 没有 Authenticode 签名 | 正式版不应出现；核对下载来源 |
+| `Valid` | 签名有效，证书链受信任，文件自签名后未被改动 | `MetasequoiaImeTsf.dll` 应该是这个状态，签名者 Subject 以 `CN=Open Source Developer LU FAN` 开头（上游的证书） |
+| `NotSigned` | 没有 Authenticode 签名 | 自研 EXE 和安装包是这个状态，属于预期；`MetasequoiaImeTsf.dll` 出现这个状态则**不正常**，不要使用 |
 | `HashMismatch` | 签名存在，但文件内容与签名时不一致 | **不要运行**，按安全事件处理 |
-| `NotTrusted` / `UnknownError` | 签名存在，但证书不在本机受信任根（nightly / dev 未导入信任时） | 按通道导入 `.cer` 后复查；导入后应变成 `Valid` |
-| `Expired` | 证书已过期 | nightly 证书需换发；dev 证书 90 天到期 |
+| `NotTrusted` / `UnknownError` / `Expired` | 签名存在，但证书链在本机验不过 | 本 fork 的文件不应出现；出现在 `MetasequoiaImeTsf.dll` 上时先核对它的 SHA256（见第 3 步） |
 
 只想看某个被告警的文件：
 
 ```powershell
-Get-AuthenticodeSignature 'C:\Program Files\metasequoiaime\server\MetasequoiaImeEmojiPanel.exe' |
+Get-AuthenticodeSignature "$env:SystemRoot\System32\IME\MetasequoiaIME\msime_v<版本>\MetasequoiaImeTsf.dll" |
     Format-List Status, StatusMessage, @{ Name = 'Signer'; Expression = { $_.SignerCertificate.Subject } },
         @{ Name = 'Thumbprint'; Expression = { $_.SignerCertificate.Thumbprint } },
         @{ Name = 'NotAfter'; Expression = { $_.SignerCertificate.NotAfter } }
@@ -84,7 +80,7 @@ Get-AuthenticodeSignature 'C:\Program Files\metasequoiaime\server\MetasequoiaIme
         InternalName, OriginalFilename, LegalCopyright
 ```
 
-8 个自研 EXE（Server、Watchdog、DictionaryReplay、DictionaryBuild、EmojiPanel、KeyboardPanel、HandwritingPanel、Settings）的预期字段：
+8 个自研 EXE 的预期字段：
 
 | 字段 | 预期值 |
 |---|---|
@@ -93,48 +89,41 @@ Get-AuthenticodeSignature 'C:\Program Files\metasequoiaime\server\MetasequoiaIme
 | `LegalCopyright` | `Copyright (C) 2026 Metasequoia IME Team` |
 | `FileDescription` | 该组件的中文/英文用途描述，非空 |
 | `InternalName` / `OriginalFilename` | 目标名 / `<目标名>.exe` |
-| `FileVersion` | 四位数字，如 `0.7.1.0`；dev / nightly 的末位是构建日期的 `YYMMDD`，如 `0.7.1.261104` |
-| `ProductVersion` | 展示版本，如 `0.7.1`、`0.7.1-nightly.20261104.abcdef12` |
+| `FileVersion` | 四位数字，如 `0.15.0.0` |
+| `ProductVersion` | 展示版本，如 `0.15.0` |
 
-`FileVersion` 的四个数字与 TSF DLL 的 `FILEVERSION` 同源（`version.txt` / `MSIME_PRODUCT_VERSION_OVERRIDE`），所以同一次构建里 8 个 EXE 与 `MetasequoiaImeTsf.dll` 的主体版本一致。`ProductVersion` 保留 `-dev` / `-nightly` 后缀，用来区分通道。
+这些字段沿用上游的写法，所以公司名和版权仍是上游的名字。8 个 EXE 的版本来自仓库根的 `version.txt`，彼此一致；`MetasequoiaImeTsf.dll` 是上游的原文件，版本是 `0.14.1.0`，与它们不同。
 
 ### 3. 核对 SHA256
 
 ```powershell
-Get-FileHash 'C:\Program Files\metasequoiaime\server\MetasequoiaImeEmojiPanel.exe' -Algorithm SHA256 |
-    Format-List Algorithm, Hash, Path
+Get-FileHash '<文件路径>' -Algorithm SHA256 | Format-List Algorithm, Hash, Path
 ```
 
-正式发布的校验值写在 [Releases](https://github.com/metasequoiaime/MSIME-Windows/releases) 说明和官网 `update.json` 里；nightly 的校验值写在 `nightly` tag 的说明里。**哈希每次发版都会变**，它的用途是核对「下载到的这份是不是官方打的那份」，不是长期加白依据。
+- **安装包**：与 [Releases](https://github.com/que3/msime-windows/releases) 页面上该文件的 SHA256 比对。这是判断「下载到的这份是不是本仓库发布的那份」的主要依据。
+- **输入法 DLL**：与 [`scripts/official-tsf.lock.json`](../scripts/official-tsf.lock.json) 里 `files` 下对应位数的 `sha256` 比对。
+- **自研 EXE**：发布页不单独列出它们的摘要。它们都来自安装包，怀疑某个 EXE 被换过时，用核对过 SHA256 的安装包重新安装一遍即可；不要把来路不明的 EXE 当成本项目的文件。
+
+安装包和自研 EXE 的哈希**每次发版都会变**，不能作为长期加白依据。
 
 ## 企业 IT 加白
 
-### 不要按哈希加白
-
-哈希（无论 SHA256 还是 SHA1）只在同一个二进制上有效。正式版每次发版、nightly 每次构建、dev build 每次运行都会产生新哈希，按哈希的排除项在下一个版本就失效——这也解释了为什么一个文件可能「昨天被管理员批准，今天又被拦截」。
-
-### 按签名者 + 路径加白
-
-在 SentinelOne 里把两类排除项配合使用：
+### 按路径加白，DLL 可以再加签名者
 
 1. **路径排除**：`C:\Program Files\metasequoiaime\`（含 `server\` 子目录）以及 `%SystemRoot%\System32\IME\MetasequoiaIME\`、`%SystemRoot%\SysWOW64\IME\MetasequoiaIME\`。范围不要放大到整个 `Program Files` 或整个盘。
-2. **证书签名者身份排除（Certificate Signer Identity）**：从一份已核对来源的官方安装包上读取签名者 Subject 与 Thumbprint，只放行这一个签名者，不要放行「所有自签名证书」。
+2. **证书签名者身份排除**只对 `MetasequoiaImeTsf.dll` 有意义：它带上游证书的签名，Subject 与 Thumbprint 记在 `scripts/official-tsf.lock.json` 的 `signer` 里。自研 EXE 没有签名，无法按签名者放行。
 
 ```powershell
-# 从官方安装目录里取一个已签名的文件，读出签名者身份
-Get-AuthenticodeSignature 'C:\Program Files\metasequoiaime\server\MetasequoiaImeServer.exe' |
+# 读出已安装的输入法 DLL 的签名者身份，与锁文件里的 signer 对比
+Get-AuthenticodeSignature "$env:SystemRoot\System32\IME\MetasequoiaIME\msime_v<版本>\MetasequoiaImeTsf.dll" |
     Select-Object @{ Name = 'Subject'; Expression = { $_.SignerCertificate.Subject } },
         @{ Name = 'Thumbprint'; Expression = { $_.SignerCertificate.Thumbprint } },
         @{ Name = 'NotAfter'; Expression = { $_.SignerCertificate.NotAfter } }
 ```
 
-按通道的取舍：
+### 按哈希加白只对当前版本有效
 
-| 通道 | 建议 |
-|---|---|
-| 正式发布 | 路径 + 签名者身份都合适。签名者可能随发布渠道切换（例如迁到 SignPath），换证书后需要更新排除项，以 [`code-signing-policy.md`](code-signing-policy.md) 和 Release 说明为准。 |
-| Nightly | 路径 + 固定自签名证书的签名者身份。证书 3 年有效，换发时才需要更新。 |
-| Dev build | 只用路径。证书每次构建都换，签名者身份排除很快失效，不值得维护。 |
+哈希（无论 SHA256 还是 SHA1）只在同一个二进制上有效。自研 EXE 和安装包每次发版都会产生新哈希，按哈希的排除项在下一个版本就失效——这也解释了为什么一个文件可能「昨天被管理员批准，今天又被拦截」。只部署固定版本、不升级的环境可以按哈希加白；会升级的环境用路径。
 
 ### 加白前后都保留证据
 
@@ -151,13 +140,13 @@ Get-AuthenticodeSignature 'C:\Program Files\metasequoiaime\server\MetasequoiaIme
 | 文件名与完整路径 | 告警详情里的路径 |
 | SHA256 | `Get-FileHash <文件> -Algorithm SHA256` |
 | `FileVersion` 与 `ProductVersion` | `(Get-Item <文件>).VersionInfo` 的对应字段 |
-| 签名者 Subject / Thumbprint / 有效期 | `Get-AuthenticodeSignature <文件>` 的 `SignerCertificate` |
+| 签名状态；有签名时的签名者 Subject / Thumbprint / 有效期 | `Get-AuthenticodeSignature <文件>` |
 | 检测信息 | 告警里的威胁名、检测引擎（Static AI / ML）、检测时间、控制台告警 ID |
-| 下载来源 | 对应的 GitHub Release / `nightly` tag / Actions run 的 URL，或企业分发包的部署记录 |
-| 版本与通道 | 正式版 / nightly / dev，以及版本串 |
-| 误报理由 | 官方构建、签名与版本资源完整、SHA256 与发布页一致、公司已按路径或签名者加白后仍被云端判定 |
+| 下载来源 | 本仓库对应 Release 的 URL，或企业分发包的部署记录 |
+| 版本 | 安装包的版本号 |
+| 误报理由 | 开源项目、源码公开、版本资源完整、安装包 SHA256 与发布页一致；自研 EXE 未签名的原因是项目没有代码签名证书 |
 | 复现方式 | 安装包版本、安装路径、触发拦截的操作 |
 
 提交后按厂商回复更新排除项或升级客户端签名库，再用同一份文件复测。厂商修正的是服务端规则，不会改动本地文件。
 
-如果你是安全问题报告者，而不是误报处理者——例如发现签名文件与官方构建不符——请按组织的 [安全策略](https://github.com/metasequoiaime/.github/blob/main/SECURITY.md) 私下报告，不要开公开 issue。
+如果你发现的不是误报而是安全问题——例如安装包里的输入法 DLL 与锁文件里的摘要不符——请在[本仓库的 Issues](https://github.com/que3/msime-windows/issues) 说明情况（不要贴出任何密钥）；属于上游代码或上游签名文件本身的安全问题，按上游的[安全策略](https://github.com/metasequoiaime/.github/blob/main/SECURITY.md)私下报告。
