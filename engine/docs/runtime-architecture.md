@@ -106,7 +106,7 @@ The directory ownership is explicit:
 
 | Directory | Contents and lifecycle |
 | --- | --- |
-| `resources` | Verified immutable DB inputs, models, helpcodes, translation sidecar, notices |
+| `resources` | Verified immutable DB inputs, models, helpcodes, notices |
 | `user_data` | Durable `msime_user.db`, decoder user dictionary, and working DB generations |
 | `user_data/dictionaries/<content ID>` | Writable `msime.db`/`english.db` copies used by learning |
 | `cache` | Disposable host cache; deleting it must not delete user dictionaries |
@@ -126,8 +126,7 @@ journal replay themselves. `RuntimePaths::legacy()` captures the old environment
 layout once for compatibility. Existing sessions are never redirected by later environment
 changes. Directories and models must not be replaced in place while a session uses them.
 
-Translation overlays are loaded from `resources` even when `english.db` is a writable user
-copy. File names and helpcode scheme mappings come from generated `contracts/assets/assets.h`.
+File names and helpcode scheme mappings come from generated `contracts/assets/assets.h`.
 
 ## Isolation and lifetime
 

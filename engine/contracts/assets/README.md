@@ -43,9 +43,14 @@ as the bytes match that lock.
 
 Contract version 3 removes `dict_japanese.dat` and its Mozc notice: Japanese input was removed
 from the Windows product, so the model is neither packaged nor verified. As with version 2, a
-bundle built against the older inventory no longer verifies. `generate.py` still emits a
-`japanese_model` constant from its `RETIRED` table, outside the inventory, only so the C++ that
-has not been deleted yet keeps compiling; remove the table entry together with that code.
+bundle built against the older inventory no longer verifies.
+
+Contract version 4 removes `custom_translations.txt`, the override table for candidate
+translation glosses: candidate translation was removed from the Windows product and nothing reads
+the file. The same rule applies: a bundle built against version 3 no longer verifies. The
+`japanese_model` constant that `generate.py` emitted from its `RETIRED` table while the Japanese
+input code was still being deleted is gone as well; the table is empty and stays only as the
+mechanism for the next name that has to outlive its inventory entry.
 
 `mutable-copy` files are immutable release inputs but writable runtime dictionaries after
 installation. `resource` files remain in the resource directory; `user` files remain under

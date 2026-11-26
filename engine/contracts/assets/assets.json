@@ -1,5 +1,5 @@
 {
-  "contract_version": 3,
+  "contract_version": 4,
   "archive": "engine-assets-desktop.zip",
   "manifest": "engine-assets-manifest.json",
   "assets": [
@@ -80,15 +80,6 @@
       "path": "dict_pinyin.dat",
       "role": "resource",
       "source": "googlepinyinime-rev/data/dict_pinyin.dat",
-      "profiles": [
-        "desktop"
-      ]
-    },
-    {
-      "id": "translations",
-      "path": "custom_translations.txt",
-      "role": "resource",
-      "source": "dictionary/custom/translations.txt",
       "profiles": [
         "desktop"
       ]
