@@ -1133,7 +1133,7 @@ The installer writes dictionary and helpcode data from these sources:
   (originally the archived MSIME-Dict and MSIME-HelpCode; the upstream
    attribution below is retained)
 
-Installed as msime.db, others.db, english.db, dict_japanese.dat, sc.lm,
+Installed as msime.db, others.db, english.db, sc.lm,
 dict_pinyin.dat, pinyin.txt, helpcodes/*.txt and radical/decomposition.txt
 under the application data directory.
 
@@ -1165,9 +1165,7 @@ sc.lm is the Simplified Chinese trigram language model distributed with libime, 
 
   libime                  LGPL-2.1+  https://github.com/fcitx/libime
 
-dict_japanese.dat is a Viterbi model built from the Mozc open source dictionary. The notice that dictionary ships with, which itself carries the IPAdic and Okinawa dictionary terms, is installed beside the model as MOZC_DICTIONARY_LICENSE.txt and is not duplicated here.
-
-  Mozc open source dictionary  https://github.com/google/mozc
+The Japanese sentence model (dict_japanese.dat, built from the Mozc open source dictionary) is no longer distributed with this product, and neither is its notice.
 
 Sources of helpcodes/*.txt, via MSIME-HelpCode:
 

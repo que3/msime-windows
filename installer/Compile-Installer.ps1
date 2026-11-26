@@ -4,7 +4,12 @@ param(
     [string]$IssPath = (Join-Path $PSScriptRoot 'msime_setup.iss'),
     [switch]$Light,
     # 安装包版本，通过 ISCC /D 传入；缺省时用 msime_setup.iss 里的默认值（0.0.1）。
-    [string]$TargetVersion
+    [string]$TargetVersion,
+    # 简体中文语言文件 ChineseSimplified.isl 的路径。缺省时到 Inno Setup 的安装目录里找
+    # （compiler:Languages\ChineseSimplified.isl）；本机的 Inno Setup 没带这个文件、又不想往它的
+    # 安装目录里写东西时，用 scripts\ci\install-inno-language.ps1 -Destination <路径> 下载一份
+    # 校验过的，再从这里传进来。
+    [string]$ChineseLanguageFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -119,6 +124,14 @@ if ($Light) {
 }
 $isccArgs += "/DMyAppVersion=$appVersion"
 $isccArgs += "/DMyVersionInfo=$versionInfo"
+if ($ChineseLanguageFile) {
+    if (-not (Test-Path -LiteralPath $ChineseLanguageFile -PathType Leaf)) {
+        throw "指定的简体中文语言文件不存在：$ChineseLanguageFile"
+    }
+    $resolvedLanguageFile = (Resolve-Path -LiteralPath $ChineseLanguageFile).Path
+    $isccArgs += "/DMyChineseLanguageFile=$resolvedLanguageFile"
+    Write-Host "简体中文语言文件：$resolvedLanguageFile"
+}
 $isccArgs += $resolvedIssPath
 
 Push-Location $PSScriptRoot

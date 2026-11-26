@@ -1,4 +1,6 @@
-# 用本机自签名测试证书给安装文件（server_exe\ 与 tsf_dll\）里的 EXE/DLL 签名。
+# 用本机自签名测试证书给安装文件 server_exe\ 里的 EXE/DLL 签名。
+# tsf_dll\ 不签：里面是上游官方已签名的 TSF DLL，再签一次会把那份公网受信任的签名换成本机
+# 测试证书的签名，反作弊和 Trusted Mode 宿主就不再加载它了。
 # 每台机器各自生成证书，本仓库不包含任何预置证书或指纹。
 #
 # 直接运行，不需要参数：
@@ -148,9 +150,9 @@ function Invoke-Sign {
     }
 }
 
+# 只有 server_exe。tsf_dll 里的官方 DLL 必须保持原样，见文件头。
 $packageDirectories = @(
-    (Join-Path $PSScriptRoot 'server_exe'),
-    (Join-Path $PSScriptRoot 'tsf_dll')
+    (Join-Path $PSScriptRoot 'server_exe')
 )
 foreach ($directory in $packageDirectories) {
     if (-not (Test-Path -LiteralPath $directory -PathType Container)) {

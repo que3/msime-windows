@@ -5,7 +5,8 @@
 # uiAccess=true 的 Server 没有可信签名会被 Windows 忽略，所以签名是 dev 包可用的前提。
 #
 # 环境变量：DEV_CERT_PATH（.cer 输出路径）。在 installer/ 目录下运行，与
-# Sign-PackageBinaries-Local.ps1 相同的待签集合（server_exe/ 与 tsf_dll/ 下全部 EXE/DLL）。
+# Sign-PackageBinaries-Local.ps1 相同的待签集合（server_exe/ 下全部 EXE/DLL；tsf_dll/ 里是官方
+# 已签名的 TSF DLL，不重新签名）。
 #
 #   pwsh -File .\sign-dev-build.ps1                       # 签包内二进制
 #   pwsh -File .\sign-dev-build.ps1 -Installer            # 签编译完成的安装包
@@ -129,9 +130,9 @@ elseif ($FilePath) {
     )
 }
 else {
+    # tsf_dll 不在这里：它装的是上游官方已签名的 TSF DLL，重新签名会毁掉那份受信任的签名。
     $packageDirectories = @(
-        (Join-Path $PSScriptRoot 'server_exe'),
-        (Join-Path $PSScriptRoot 'tsf_dll')
+        (Join-Path $PSScriptRoot 'server_exe')
     )
     foreach ($directory in $packageDirectories) {
         if (-not (Test-Path -LiteralPath $directory -PathType Container)) {

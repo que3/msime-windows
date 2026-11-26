@@ -180,9 +180,9 @@ function Invoke-SimplySign {
 # 未签名的辅助进程（设置页、表情面板、看门狗等）和随包分发的 DLL 会被 Microsoft Defender
 # 的 SmartScreen/信誉判定拦下，而它们是用户实际会启动的程序。
 function Get-PayloadBinaryPaths {
+    # tsf_dll 不在这里：它装的是上游官方已签名的 TSF DLL，重新签名会毁掉那份受信任的签名。
     $packageDirectories = @(
-        (Join-Path $PSScriptRoot 'server_exe'),
-        (Join-Path $PSScriptRoot 'tsf_dll')
+        (Join-Path $PSScriptRoot 'server_exe')
     )
     foreach ($directory in $packageDirectories) {
         if (-not (Test-Path -LiteralPath $directory -PathType Container)) {

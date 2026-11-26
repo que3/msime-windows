@@ -3,9 +3,26 @@ param(
     [string]$TargetVersion = '0.0.1',
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
     # Component paths are relative to RepoRoot and default to the consolidated layout.
-    # Historical or custom layouts remain available through explicit overrides.
+    # Historical or custom layouts remain available through explicit overrides; an absolute path
+    # is used as it is, so inputs staged outside the repository need no copying.
+    # TsfDirectory 现在只用来取输入法图标（image\msime.ico、image\profile-icons）。TSF DLL 本身
+    # 不从这里的构建目录取，见 OfficialTsfDirectory。
     [string]$TsfDirectory = 'windows',
     [string]$ServerDirectory = 'server',
+    # Server 的 Release 输出目录（含 EXE、同名 PDB 和 vcpkg 的 DLL）。缺省是
+    # <ServerDirectory>\build-release\bin\Release；用仓库外的构建目录（比如路径很短的
+    # out-of-tree 目录）时在这里指过去。
+    [string]$ServerBinaryDirectory = '',
+    # 官方已签名的 TSF DLL：scripts\fetch-official-tsf.py 的输出目录，里面是
+    # 32\MetasequoiaImeTsf.dll 和 64\MetasequoiaImeTsf.dll。本 fork 没有公网受信任的签名证书，
+    # 而反作弊与 Trusted Mode 宿主只加载带受信任签名的输入法 DLL，所以安装包原样带上游官方的
+    # 那两份，不再从 windows\build*-release 取本地编译的 DLL，打包也就不需要本地 TSF 构建。
+    [string]$OfficialTsfDirectory = 'official-tsf',
+    # 钉住那两份 DLL 的锁文件。DLL 的 SHA256 与它不符时打包中止。
+    [string]$OfficialTsfLock = 'scripts/official-tsf.lock.json',
+    # 默认还要求两份 DLL 的 Authenticode 状态是 Valid、签名者是锁里记的那张证书。离线的机器建不起
+    # 信任链时可以跳过这一项；摘要核对不受影响，摘要一致就说明签名字节原样保留。
+    [switch]$SkipTsfSignatureCheck,
     [string]$HelpCodeDirectory = 'engine/helpcode',
     # U 模式的部件拆字反查表（decomposition.txt）随包发布到数据目录的 radical\ 下。
     [string]$RadicalDirectory = 'engine/radical',
@@ -56,49 +73,107 @@ function Reset-Directory {
     New-Item -ItemType Directory -Path $LiteralPath -Force | Out-Null
 }
 
-$serverRelease = Join-Path $RepoRoot (Join-Path $ServerDirectory 'build-release\bin\Release')
+# 组件目录既可以相对 RepoRoot，也可以是绝对路径（词库暂存区、仓库外的构建目录）。
+# Join-Path 遇到两个都带盘符的路径会拼出一个不存在的路径，所以先分开处理。
+function Resolve-ComponentPath {
+    param([Parameter(Mandatory)][string]$Path)
+    if ([IO.Path]::IsPathRooted($Path)) { return $Path }
+    return Join-Path $RepoRoot $Path
+}
+
+# 核对官方 TSF DLL：摘要必须与锁文件一致，否则中止。返回 32 / 64 两个文件的完整路径。
+function Get-VerifiedOfficialTsf {
+    param(
+        [Parameter(Mandatory)][string]$Directory,
+        [Parameter(Mandatory)][string]$LockPath,
+        [switch]$SkipSignatureCheck
+    )
+    $hint = '请先运行 python scripts\fetch-official-tsf.py（已有官方安装包时加 --installer <路径>）。'
+    Assert-PathExists -LiteralPath $LockPath -Description '官方 TSF DLL 锁文件 official-tsf.lock.json'
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) {
+        throw "官方 TSF DLL 目录不存在：$Directory。$hint"
+    }
+    $lock = Get-Content -LiteralPath $LockPath -Raw | ConvertFrom-Json
+    $lockFiles = $lock.PSObject.Properties['files']
+    $lockSigner = $lock.PSObject.Properties['signer']
+    if (-not $lockFiles) {
+        throw "官方 TSF DLL 锁文件没有 files 段：$LockPath"
+    }
+    $verified = @{}
+    foreach ($architecture in @('32', '64')) {
+        $entryName = "$architecture/MetasequoiaImeTsf.dll"
+        $entry = $lockFiles.Value.PSObject.Properties[$entryName]
+        if (-not $entry -or $entry.Value.sha256 -notmatch '^[0-9a-f]{64}$') {
+            throw "官方 TSF DLL 锁文件缺少 $entryName 的 SHA256：$LockPath"
+        }
+        $path = Join-Path $Directory (Join-Path $architecture 'MetasequoiaImeTsf.dll')
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "缺少官方 TSF DLL：$path。$hint"
+        }
+        $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $entry.Value.sha256) {
+            throw "官方 TSF DLL 的 SHA256 与锁文件不符，拒绝打包：$path（期望 $($entry.Value.sha256)，实得 $actual）。$hint"
+        }
+        if (-not $SkipSignatureCheck) {
+            # 带进安装包的必须是签名仍然有效的那一份：被重新签过名、或签名被剥掉的 DLL 摘要也会变，
+            # 上面已经拦住；这里再确认本机确实把它认作受信任签名，并且签名者就是锁里记的那张证书。
+            $signature = Get-AuthenticodeSignature -LiteralPath $path
+            if ($signature.Status -ne 'Valid') {
+                throw "官方 TSF DLL 的 Authenticode 状态是 $($signature.Status) 而不是 Valid：$path。离线机器建不起信任链时可加 -SkipTsfSignatureCheck（摘要仍会核对）。"
+            }
+            $expectedThumbprint = if ($lockSigner) { $lockSigner.Value.thumbprint } else { $null }
+            if ($expectedThumbprint -and $signature.SignerCertificate.Thumbprint -ne $expectedThumbprint) {
+                throw "官方 TSF DLL 的签名证书不是锁文件记录的那一张：$path（$($signature.SignerCertificate.Thumbprint)）"
+            }
+        }
+        $verified[$architecture] = $path
+    }
+    return $verified
+}
+
+$serverRelease = if ($ServerBinaryDirectory) { Resolve-ComponentPath $ServerBinaryDirectory }
+                 else { Join-Path (Resolve-ComponentPath $ServerDirectory) 'build-release\bin\Release' }
 $dictionaryReplayRelease = Join-Path $serverRelease 'MetasequoiaImeDictionaryReplay.exe'
 $dictionaryBuildRelease = Join-Path $serverRelease 'MetasequoiaImeDictionaryBuild.exe'
 # 词库不以 SQLite 文件进包：pack-dictionary-source.py 导出成文本源，安装时由 MetasequoiaImeDictionaryBuild.exe 还原。
 $dictionarySourceExporter = Join-Path $RepoRoot 'scripts\pack-dictionary-source.py'
-$tsf32Release = Join-Path $RepoRoot (Join-Path $TsfDirectory 'build32-release\Release\MetasequoiaImeTsf.dll')
-$tsf64Release = Join-Path $RepoRoot (Join-Path $TsfDirectory 'build64-release\Release\MetasequoiaImeTsf.dll')
-$tsf32Pdb = Join-Path $RepoRoot (Join-Path $TsfDirectory 'build32-release\Release\MetasequoiaImeTsf.pdb')
-$tsf64Pdb = Join-Path $RepoRoot (Join-Path $TsfDirectory 'build64-release\Release\MetasequoiaImeTsf.pdb')
+$officialTsfRoot = Resolve-ComponentPath $OfficialTsfDirectory
+$officialTsfLockPath = Resolve-ComponentPath $OfficialTsfLock
+$serverRoot = Resolve-ComponentPath $ServerDirectory
+$tsfRoot = Resolve-ComponentPath $TsfDirectory
+$dictionaryRoot = Resolve-ComponentPath $DictionaryDirectory
+$neuralModelRoot = Resolve-ComponentPath $NeuralModelDirectory
 # 原生（Direct2D）设置窗口用到的图标与图片，按原相对路径装到数据目录的 assets\settings\。
-$settingsAssets = Join-Path $RepoRoot (Join-Path $ServerDirectory 'assets\settings')
+$settingsAssets = Join-Path $serverRoot 'assets\settings'
 $defaultSkinsSource = Join-Path $RepoRoot 'skins\default'
 $bundledSkinsSource = Join-Path $RepoRoot 'skins'
-$serverConfig = Join-Path $RepoRoot (Join-Path $ServerDirectory 'assets\config\config.toml')
+$serverConfig = Join-Path $serverRoot 'assets\config\config.toml'
 $factoryConfig = Join-Path $PSScriptRoot 'default_config\config.default.toml'
-$pinyinTable = Join-Path $RepoRoot (Join-Path $ServerDirectory 'assets\tables\pinyin.txt')
-$pinyinModel = Join-Path $RepoRoot (Join-Path $PinyinModelDirectory 'dict_pinyin.dat')
-$helpcodeSource = Join-Path $RepoRoot (Join-Path $HelpCodeDirectory 'helpcodes')
-$radicalTable = Join-Path $RepoRoot (Join-Path $RadicalDirectory 'decomposition.txt')
-$appIcon = Join-Path $RepoRoot (Join-Path $ServerDirectory 'src\resource\MetasequoiaIME.ico')
+$pinyinTable = Join-Path $serverRoot 'assets\tables\pinyin.txt'
+$pinyinModel = Join-Path (Resolve-ComponentPath $PinyinModelDirectory) 'dict_pinyin.dat'
+$helpcodeSource = Join-Path (Resolve-ComponentPath $HelpCodeDirectory) 'helpcodes'
+$radicalTable = Join-Path (Resolve-ComponentPath $RadicalDirectory) 'decomposition.txt'
+$appIcon = Join-Path $serverRoot 'src\resource\MetasequoiaIME.ico'
 # 输入法语言配置的图标，与 TSF DLL 里的 IDIS_METASEQUOIAIME 是同一个文件。安装器把它放到固定路径，
 # DLL 注册时优先用它，免得图标路径随版本目录变化（见 msime_setup.iss）。
-$tipIcon = Join-Path $RepoRoot (Join-Path $TsfDirectory 'image\msime.ico')
-$profileIconsSource = Join-Path $RepoRoot (Join-Path $TsfDirectory 'image\profile-icons')
-$thirdPartyNotices = Join-Path $RepoRoot (Join-Path $NoticesDirectory 'THIRD_PARTY_NOTICES.txt')
+$tipIcon = Join-Path $tsfRoot 'image\msime.ico'
+$profileIconsSource = Join-Path $tsfRoot 'image\profile-icons'
+$thirdPartyNotices = Join-Path (Resolve-ComponentPath $NoticesDirectory) 'THIRD_PARTY_NOTICES.txt'
 $license = Join-Path $RepoRoot 'LICENSE'
-$dictionaryDb = Join-Path $RepoRoot (Join-Path $DictionaryDirectory 'out\msime.db')
-$dictionaryManifest = Join-Path $RepoRoot (Join-Path $DictionaryDirectory 'out\dictionary-manifest.json')
-$japaneseModel = Join-Path $RepoRoot (Join-Path $DictionaryDirectory 'out\dict_japanese.dat')
-$japaneseModelLicense = Join-Path $RepoRoot (Join-Path $DictionaryDirectory 'source\mozc_dictionary_oss\README.txt')
-$englishDb = Join-Path $RepoRoot (Join-Path $DictionaryDirectory 'out\english.db')
-$othersDb = Join-Path $RepoRoot (Join-Path $DictionaryDirectory 'out\others.db')
-$neuralModelKeyboard = Join-Path $RepoRoot (Join-Path $NeuralModelDirectory 'sentence-model.safetensors')
-$neuralModelNotice = Join-Path $RepoRoot (Join-Path $NeuralModelDirectory 'NOTICE.md')
+$dictionaryDb = Join-Path $dictionaryRoot 'out\msime.db'
+$dictionaryManifest = Join-Path $dictionaryRoot 'out\dictionary-manifest.json'
+$englishDb = Join-Path $dictionaryRoot 'out\english.db'
+$othersDb = Join-Path $dictionaryRoot 'out\others.db'
+$neuralModelKeyboard = Join-Path $neuralModelRoot 'sentence-model.safetensors'
+$neuralModelNotice = Join-Path $neuralModelRoot 'NOTICE.md'
 
 Assert-PathExists -LiteralPath $RepoRoot -Description '源码仓库根目录'
 Assert-PathExists -LiteralPath $serverRelease -Description 'Server Release 输出目录'
 Assert-PathExists -LiteralPath $dictionaryReplayRelease -Description '用户词库回放程序 Release EXE'
 Assert-PathExists -LiteralPath $dictionaryBuildRelease -Description '词库还原程序 Release EXE'
-Assert-PathExists -LiteralPath $tsf32Release -Description '32 位 TSF Release DLL'
-Assert-PathExists -LiteralPath $tsf64Release -Description '64 位 TSF Release DLL'
-Assert-PathExists -LiteralPath $tsf32Pdb -Description '32 位 TSF Release PDB'
-Assert-PathExists -LiteralPath $tsf64Pdb -Description '64 位 TSF Release PDB'
+# 摘要对不上就在这里停下，早于任何暂存目录被清空。
+$officialTsf = Get-VerifiedOfficialTsf -Directory $officialTsfRoot -LockPath $officialTsfLockPath `
+    -SkipSignatureCheck:$SkipTsfSignatureCheck
 $serverExecutables = @(
     Get-ChildItem -LiteralPath $serverRelease -Recurse -File -Filter '*.exe' |
         Where-Object { $_.BaseName -notlike '*Tests' -and $_.BaseName -notlike 'test_*' }
@@ -129,8 +204,6 @@ if (-not $Light) {
     Assert-PathExists -LiteralPath $helpcodeSource -Description '辅助码目录'
     Assert-PathExists -LiteralPath $radicalTable -Description 'U 模式部件拆字表 decomposition.txt'
     Assert-PathExists -LiteralPath $dictionaryDb -Description '词库数据库 msime.db'
-    Assert-PathExists -LiteralPath $japaneseModel -Description '日语整句模型 dict_japanese.dat'
-    Assert-PathExists -LiteralPath $japaneseModelLicense -Description 'Mozc 日语词典授权声明'
     Assert-PathExists -LiteralPath $englishDb -Description '英文词库数据库 english.db'
     python -c @"
 import sqlite3, sys
@@ -169,9 +242,10 @@ else {
     # 与它配对的 user_dict.dat 是 role=user 的可写文件，profiles 为空，故意不进包 ——
     # 引擎首次使用时由 UserDict::reset 在用户数据目录下自行建出来。
     Copy-Item -LiteralPath $pinyinModel -Destination (Join-Path $targetAppData 'dict_pinyin.dat') -Force
-    # msime.db、english.db、others.db、dict_japanese.dat 不进 app_data：SQLite 页和索引几乎压不动，
+    # msime.db、english.db、others.db 不进 app_data：SQLite 页和索引几乎压不动，
     # 导出成文本源后安装包小约 40 MB。安装程序在 ssPostInstall 里调 MetasequoiaImeDictionaryBuild.exe
-    # 把它们还原到数据目录（行数逐表核对，日文模型核对 SHA-256），见 msime_setup.iss 的 BuildDictionaries。
+    # 把它们还原到数据目录（行数逐表核对），见 msime_setup.iss 的 BuildDictionaries。
+    # 日语整句模型 dict_japanese.dat 与 Mozc 词典的授权声明随日语输入一起移除，不再进包。
     python $dictionarySourceExporter --out (Split-Path -Parent $dictionaryDb) --target $targetDictionarySource
     if ($LASTEXITCODE -ne 0) {
         throw "导出词库文本源失败（$LASTEXITCODE）"
@@ -180,7 +254,6 @@ else {
     if (Test-Path -LiteralPath $dictionaryManifest) {
         Copy-Item -LiteralPath $dictionaryManifest -Destination (Join-Path $targetAppData 'dictionary-manifest.json') -Force
     }
-    Copy-Item -LiteralPath $japaneseModelLicense -Destination (Join-Path $targetAppData 'MOZC_DICTIONARY_LICENSE.txt') -Force
     # 神经整句速度档模型落在资源目录根下，文件名由 engine/contracts/assets 清单声明。
     # 缺文件时引擎静默不出神经整句候选（shared_sentence_model 返回 nullptr），不影响其它候选。
     Copy-Item -LiteralPath $neuralModelKeyboard -Destination (Join-Path $targetAppData 'sentence-model.safetensors') -Force
@@ -326,15 +399,20 @@ else {
         Remove-Item -Force
 }
 
+# TSF DLL 是官方已签名的二进制，原样复制：后面任何一步都不能再给它签名或改动它，否则
+# 受信任的签名就没了（Sign-PackageBinaries-Local.ps1 等签名脚本因此只签 server_exe）。
+# 它没有随附的 PDB，-IncludeSymbols 只影响 Server 侧的符号。
 Reset-Directory -LiteralPath $targetTsf
-$targetTsf32 = Join-Path $targetTsf '32'
-$targetTsf64 = Join-Path $targetTsf '64'
-New-Item -ItemType Directory -Path $targetTsf32, $targetTsf64 -Force | Out-Null
-Copy-Item -LiteralPath $tsf32Release -Destination $targetTsf32 -Force
-Copy-Item -LiteralPath $tsf64Release -Destination $targetTsf64 -Force
-if ($IncludeSymbols) {
-    Copy-Item -LiteralPath $tsf32Pdb -Destination $targetTsf32 -Force
-    Copy-Item -LiteralPath $tsf64Pdb -Destination $targetTsf64 -Force
+foreach ($architecture in @('32', '64')) {
+    $targetTsfArchitecture = Join-Path $targetTsf $architecture
+    New-Item -ItemType Directory -Path $targetTsfArchitecture -Force | Out-Null
+    Copy-Item -LiteralPath $officialTsf[$architecture] -Destination $targetTsfArchitecture -Force
+    # 复制之后再对一次：进安装包的是暂存目录里的这一份。
+    $staged = Join-Path $targetTsfArchitecture 'MetasequoiaImeTsf.dll'
+    $sourceHash = (Get-FileHash -LiteralPath $officialTsf[$architecture] -Algorithm SHA256).Hash
+    if ((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash -ne $sourceHash) {
+        throw "暂存的官方 TSF DLL 与来源不一致：$staged"
+    }
 }
 Copy-Item -LiteralPath $appIcon -Destination (Join-Path $PSScriptRoot 'MetasequoiaIME.ico') -Force
 Copy-Item -LiteralPath $tipIcon -Destination (Join-Path $PSScriptRoot 'MetasequoiaImeTip.ico') -Force
@@ -366,4 +444,4 @@ $symbolCount = @(
 $modeLabel = if ($Light) { '轻量' } else { '完整' }
 if (-not $IncludeSymbols) { $modeLabel += '，不含符号' }
 Write-Host "安装文件准备完成（$modeLabel）：$PSScriptRoot"
-Write-Host "版本：$TargetVersion；Server EXE/DLL：$serverBinaryCount 个；TSF EXE/DLL：$tsfBinaryCount 个；PDB：$symbolCount 个。"
+Write-Host "版本：$TargetVersion；Server EXE/DLL：$serverBinaryCount 个；官方已签名 TSF DLL：$tsfBinaryCount 个；PDB：$symbolCount 个。"

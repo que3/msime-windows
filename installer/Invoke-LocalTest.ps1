@@ -1,12 +1,15 @@
-# 本地测试安装流程的共用实现：编译本仓组件 → 收集安装文件 → 本机自签名 →
-# Inno Setup 打包 → 签安装包 → 启动安装程序。
+# 本地测试安装流程的共用实现：编译 Server → 取官方已签名的 TSF DLL → 收集安装文件 →
+# 本机自签名（只签 Server 侧）→ Inno Setup 打包 → 签安装包 → 启动安装程序。
+#
+# TSF DLL 不在本地编译：安装包带的是上游官方已签名的那两份（scripts\fetch-official-tsf.py 按
+# scripts\official-tsf.lock.json 下载并核对），所以这里不需要 windows\ 的构建环境。
 #
 # 三个入口都是这个脚本的薄包装：
 #   test.ps1          完整包（含词库），不含 PDB
 #   test-light.ps1    轻量包（不含词库），不含 PDB
 #   test-symbols.ps1  带 PDB，默认轻量，加 -Full 走完整包
 #
-# 编译是增量的：build-release / build{32,64}-release 已有 CMake 缓存时不再重跑 configure
+# 编译是增量的：build-release 已有 CMake 缓存时不再重跑 configure
 # （Visual Studio 生成器的 ZERO_CHECK 会在 CMakeLists.txt 变化时自己重新生成），并且只构建
 # 打包用的目标，不构建那些打完包又被删掉的测试可执行文件。-Reconfigure 可强制重跑 configure。
 
@@ -37,8 +40,8 @@ Set-StrictMode -Version Latest
 Push-Location $PSScriptRoot
 try {
     $repoRoot = Split-Path -Parent $PSScriptRoot
-    $tsfCompile = Join-Path $repoRoot 'windows\scripts\lcompile-release-both.ps1'
     $serverCompile = Join-Path $repoRoot 'server\scripts\lcompile-release.ps1'
+    $fetchOfficialTsf = Join-Path $repoRoot 'scripts\fetch-official-tsf.py'
 
     if (-not $TargetVersion) {
         $versionFile = Join-Path $repoRoot 'version.txt'
@@ -53,21 +56,20 @@ try {
     }
     Write-Host "安装包版本：$TargetVersion"
 
-    # Both are directories of this repository now, so a missing one is a broken checkout rather
-    # than a neighbour nobody cloned. Skipping the build and packaging whatever binaries happen to be
-    # lying around would produce an installer you then run on your own machine.
-    foreach ($required in @($tsfCompile, $serverCompile)) {
-        if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
-            throw "缺少组件构建入口：$required"
-        }
+    # The Server is a directory of this repository now, so a missing build entry is a broken
+    # checkout rather than a neighbour nobody cloned. Skipping the build and packaging whatever
+    # binaries happen to be lying around would produce an installer you then run on your own machine.
+    if (-not (Test-Path -LiteralPath $serverCompile -PathType Leaf)) {
+        throw "缺少组件构建入口：$serverCompile"
     }
 
-    Push-Location (Join-Path $repoRoot 'windows')
-    try { & $tsfCompile -Reconfigure:$Reconfigure } finally { Pop-Location }
-
+    # 默认嵌入不带 uiAccess 的清单：本机测试证书不是 Windows 信任的签名，带 uiAccess 的 Server 起不来。
     Push-Location (Join-Path $repoRoot 'server')
     try { & $serverCompile -Reconfigure:$Reconfigure } finally { Pop-Location }
 
+    # 官方已签名的 TSF DLL。幂等：输出目录已经与锁文件一致时直接返回，不联网。
+    python $fetchOfficialTsf
+    if ($LASTEXITCODE -ne 0) { throw "取官方已签名的 TSF DLL 失败（$LASTEXITCODE）" }
 
     # 轻量包不带任何数据文件，所以只有完整包需要准备数据。词格语言模型 sc.lm 不随包发布，
     # 这里不再生成它。

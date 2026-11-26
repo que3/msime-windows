@@ -1,12 +1,12 @@
 [Setup]
-AppId=MsimeCloudChoiceProbe
-AppName=MsimeCloudChoiceProbe
+AppId=MsimeConfigMigrationProbe
+AppName=MsimeConfigMigrationProbe
 AppVersion=1
-DefaultDirName={localappdata}\MsimeCloudChoiceProbe
+DefaultDirName={localappdata}\MsimeConfigMigrationProbe
 PrivilegesRequired=lowest
 CreateUninstallRegKey=no
 Uninstallable=no
-OutputBaseFilename=cloud-choice-probe
+OutputBaseFilename=config-migration-probe
 Compression=none
 DisableProgramGroupPage=yes
 
@@ -14,11 +14,6 @@ DisableProgramGroupPage=yes
 Source: "..\default_config\config.default.toml"; DestDir: "{param:TARGET}"; DestName: "config.toml"; Flags: onlyifdoesntexist
 
 [Code]
-var
-  NetworkPage: TInputOptionWizardPage;
-  CloudCandidatesIndex: Integer;
-  UserConfigExistedBeforeInstall: Boolean;
-
 function GetDataDir(Param: String): String;
 begin
   Result := ExpandConstant('{param:TARGET|}');
@@ -29,22 +24,10 @@ begin
   Result := ExpandConstant('{param:PREVIOUS|}');
 end;
 
-function UserConfigPath: String;
-begin
-  Result := AddBackslash(GetDataDir('')) + 'config.toml';
-end;
+#include "../config_migration.iss"
 
-#include "../cloud_choice.iss"
-
-procedure InitializeWizard;
-begin
-  NetworkPage := CreateInputOptionPage(wpWelcome, 'Network', 'Network', 'Network', False, False);
-  CloudCandidatesIndex := NetworkPage.Add('Cloud candidates');
-  NetworkPage.Values[CloudCandidatesIndex] := ExpandConstant('{param:CLOUD|1}') <> '0';
-end;
-
-{ 与 msime_setup.iss 的 PrepareToInstall / MigrateUserDataDir 同序：先记下配置是否已存在，
-  再查冲突，然后用同样的 robocopy /MOVE 搬 config.toml，失败时用同一个函数判断要不要中止。}
+{ 与 msime_setup.iss 的 PrepareToInstall / MigrateUserDataDir 同序：先查冲突，
+  然后用同样的 robocopy /MOVE 搬 config.toml，失败时用同一个函数判断要不要中止。}
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   OldDir, NewDir: String;
@@ -52,7 +35,6 @@ var
 begin
   OldDir := ResolvePreviousDataDir;
   NewDir := GetDataDir('');
-  UserConfigExistedBeforeInstall := UserConfigExistsBeforeInstall;
   Result := ConfigMigrationProblem(OldDir, NewDir);
   if (Result <> '') or (OldDir = '') or (CompareText(OldDir, NewDir) = 0) or
      (not DirExists(OldDir)) then
@@ -64,10 +46,4 @@ begin
       '"' + OldDir + '" "' + NewDir + '" config.toml /MOVE /R:0 /W:0 /NJH /NJS /NP /NFL /NDL',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode < 8)) then
     Result := ConfigMigrationFailure(OldDir, NewDir);
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if CurStep = ssPostInstall then
-    ApplyNetworkChoiceToUserConfig;
 end;

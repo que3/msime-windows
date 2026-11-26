@@ -9,10 +9,12 @@
 ;   输出安装包默认在：Output\
 ;
 ; 本地测试打包顺序：
-;   1. Prepare-PackageFiles.ps1         收集本版本的安装文件
-;   2. Sign-PackageBinaries-Local.ps1   用本机自签名测试证书给包内 EXE/DLL 签名
+;   0. python scripts\fetch-official-tsf.py  取官方已签名的 TSF DLL（按 official-tsf.lock.json 校验）
+;   1. Prepare-PackageFiles.ps1         收集本版本的安装文件（TSF DLL 取上一步的结果，核对摘要）
+;   2. Sign-PackageBinaries-Local.ps1   用本机自签名测试证书给 server_exe 里的 EXE/DLL 签名（可选；
+;                                       tsf_dll 里是官方签名的 DLL，任何脚本都不许再给它签名）
 ;   3. 本文件用 Inno Setup 编译
-;   4. Sign-Installer-Local.ps1         用同一张本机测试证书给安装包签名
+;   4. Sign-Installer-Local.ps1         用同一张本机测试证书给安装包签名（可选）
 ;
 ; 也可以直接运行 .\test.ps1 走完整测试流程。
 ; 只改 TSF / Server 时用 .\test-light.ps1：ISCC /DLightPackage=1，
@@ -32,6 +34,10 @@
 #define MyVersionInfo  "0.0.1"
 #endif
 #define MyAppPublisher "Metasequoia"
+; 发布、反馈与更新都在本 fork 的仓库，与 server/src/settings/update_channel.h 的
+; kReleaseRepositorySlug 是同一个仓库。AppId、安装路径、注册表键和产品名沿用上游：官方 TSF DLL
+; 按这些名字找 Server 和数据目录，已有的上游安装也才能原地升级。
+#define MyAppUrl       "https://github.com/que3/msime-windows"
 #define MyAppExeName   "MetasequoiaImeServer.exe"
 #define MySettingsExeName "MetasequoiaImeSettings.exe"
 ; 与 settings_app.cpp / settings_launcher.cpp 的 kQuitSettings 保持一致：WM_APP + 5。
@@ -62,12 +68,22 @@
 #else
 #define MyOutputSuffix ""
 #endif
+; 简体中文语言文件是 Inno Setup 的非官方翻译，不随它的安装程序分发，很多机器上的 Inno Setup 里
+; 没有它。默认仍然到编译器目录里找；Compile-Installer.ps1 -ChineseLanguageFile 可以指到别处
+; 下载并校验过的那一份（scripts\ci\install-inno-language.ps1 -Destination），这样不必往
+; Inno Setup 的安装目录里写文件。
+#ifndef MyChineseLanguageFile
+#define MyChineseLanguageFile "compiler:Languages\ChineseSimplified.isl"
+#endif
 
 [Setup]
 AppId={{A7C3E91F-4B2D-4E8A-9F1C-6D5E8B0A2C4D}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppUrl}
+AppSupportURL={#MyAppUrl}/issues
+AppUpdatesURL={#MyAppUrl}/releases
 DefaultDirName={autopf}\metasequoiaime
 DefaultGroupName={#MyAppName}
 DisableDirPage=yes
@@ -90,7 +106,7 @@ UninstallDisplayIcon={commonpf64}\metasequoiaime\MetasequoiaIME.ico
 VersionInfoVersion={#MyVersionInfo}
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chinesesimplified"; MessagesFile: "{#MyChineseLanguageFile}"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Dirs]
@@ -132,9 +148,9 @@ Source: "{#MySourceRoot}\MetasequoiaImeTip.ico"; \
     DestDir: "{#MyTsfRoot64}"; Flags: ignoreversion
 
 ; TSF DLL 使用版本独立目录，避免升级时覆盖仍被进程加载的 DLL。系统目录的原因见 MyTsfRoot64。
-; PDB 与对应 DLL 放在同一目录，调试器可按二进制的内嵌路径自动找到符号。
-; 只有 Prepare-PackageFiles.ps1 -IncludeSymbols 才会把 PDB 放进 tsf_dll\；默认本地打包不含符号，
-; 所以这两条必须带 skipifsourcedoesntexist，否则通配符匹配不到文件时 ISCC 会直接报错。
+; tsf_dll\ 里是上游官方已签名的 DLL（Prepare-PackageFiles.ps1 按 scripts\official-tsf.lock.json
+; 核对过摘要），它自己的版本资源是上游的版本号，与本安装包的版本无关：版本目录按本安装包的
+; 版本取名，DLL 注册时按自己的实际路径登记，两者不需要一致。它没有随附的 PDB。
 Source: "{#MySourceRoot}\tsf_dll\32\*.dll"; \
     DestDir: "{#MyTsfRoot32}\{code:GetVersionDir}"; \
     Flags: ignoreversion regserver 32bit
@@ -142,14 +158,6 @@ Source: "{#MySourceRoot}\tsf_dll\32\*.dll"; \
 Source: "{#MySourceRoot}\tsf_dll\64\*.dll"; \
     DestDir: "{#MyTsfRoot64}\{code:GetVersionDir}"; \
     Flags: ignoreversion regserver
-
-Source: "{#MySourceRoot}\tsf_dll\32\*.pdb"; \
-    DestDir: "{#MyTsfRoot32}\{code:GetVersionDir}"; \
-    Flags: ignoreversion skipifsourcedoesntexist 32bit
-
-Source: "{#MySourceRoot}\tsf_dll\64\*.pdb"; \
-    DestDir: "{#MyTsfRoot64}\{code:GetVersionDir}"; \
-    Flags: ignoreversion skipifsourcedoesntexist
 
 Source: "{#MySourceRoot}\server_exe\*"; \
     DestDir: "{commonpf64}\metasequoiaime\server"; \
@@ -179,7 +187,7 @@ Source: "{#MySourceRoot}\app_data\*"; DestDir: "{code:GetDataDir}"; \
     Excludes: "\config.toml,\config.base.toml,\config.default.toml"; \
     Flags: ignoreversion recursesubdirs createallsubdirs uninsneveruninstall
 
-; msime.db、english.db、others.db、dict_japanese.dat 以文本源进包（SQLite 页和索引压不动，这样小约 40 MB），
+; msime.db、english.db、others.db 以文本源进包（SQLite 页和索引压不动，这样小约 40 MB），
 ; 只在安装过程中用：解到 {tmp}，ssPostInstall 的 BuildDictionaries 还原进数据目录，安装程序退出时随 {tmp} 删掉。
 Source: "{#MySourceRoot}\dictionary_source\*"; DestDir: "{tmp}\dictionary_source"; \
     Flags: ignoreversion deleteafterinstall
@@ -242,9 +250,6 @@ var
   DataDirValue: String;
   PreviousDataDir: String;
   DataDirPage: TInputDirWizardPage;
-  NetworkPage: TInputOptionWizardPage;
-  CloudCandidatesIndex: Integer;
-  UserConfigExistedBeforeInstall: Boolean;
   DataDirAdoptedEmpty: Boolean;
 
 // VC 运行库不随包分发：它是系统级共享组件，安装器不该替用户装。缺了它 Server 直接
@@ -458,11 +463,6 @@ begin
   SaveStringsToFile(DataDirMarkerPath(Directory), Lines, False);
 end;
 
-function UserConfigPath: String;
-begin
-  Result := AddBackslash(GetDataDir('')) + 'config.toml';
-end;
-
 function IsPathInside(const Child, Parent: String): Boolean;
 begin
   Result :=
@@ -604,16 +604,14 @@ begin
     DataDirPage.Values[0] := Chosen;
 end;
 
-{ 云候选是唯一一个装完就会联网的功能：输入过程中把当前拼写发给 Google 的 input-tools 服务。
-  出厂默认开启，而安装器此前没有任何一屏提到过它，用户要读文档才会知道。这一页把它摆到安装
-  过程里，选择写进首次生成的 config.toml。
-
-  升级时跳过：那时 config.toml 已经属于用户，安装器不该替他重新决定。}
+{ 向导里没有「联网功能」页：云候选已经整个移除，安装后没有任何功能会自己联网，安装器也就没有
+  需要替用户写进 config.toml 的选择。安装器自身不发任何网络请求。}
 procedure InitializeWizard;
 begin
   { 词库、用户配置、皮肤和界面资源都在这个目录下，整包有几百 MB，
-    所以要让用户能把它放到别的盘。程序本体仍然装在 Program Files：
-    Server 带 uiAccess=true，只有装在受信任目录里这个标志才生效。}
+    所以要让用户能把它放到别的盘。程序本体仍然装在 Program Files：官方 TSF DLL 按注册表里的
+    ServerPath 找 Server，已有安装也才能原地升级；带受信任签名、嵌 uiAccess 清单的构建还要求
+    装在这样的受信任目录里。}
   DataDirPage := CreateInputDirPage(
     wpLicense,
     '选择数据位置',
@@ -625,40 +623,17 @@ begin
   DataDirPage.Add('');
   DataDirPage.Values[0] := ResolvePreviousDataDir;
   DataDirPage.Buttons[0].OnClick := @DataDirBrowseClick;
-
-#ifndef LightPackage
-  NetworkPage := CreateInputOptionPage(
-    DataDirPage.ID,
-    '联网功能',
-    '选择安装后哪些功能可以联网',
-    '拼音切分、候选排序和词频学习全部在本机完成，不联网。' + #13#10 +
-    '下面这一项是唯一一个装完就会生效的联网功能。AI 联想、候选翻译、语音输入都需要你自己填入 API token 之后才会发出任何请求。' + #13#10#13#10 +
-    '安装后随时可以在「设置 → 输入」里改变这个选择。',
-    False,
-    False
-  );
-  CloudCandidatesIndex := NetworkPage.Add(
-    '启用云候选：输入过程中把当前正在输入的拼写通过 HTTPS 发送给 Google 的 input-tools 服务' +
-    '（inputtools.google.com），换回一条额外候选。已上屏的文本、词库内容和学习到的词频都不会发送。');
-  NetworkPage.Values[CloudCandidatesIndex] := True;
-#endif
 end;
 
-#include "cloud_choice.iss"
-
-function ShouldSkipPage(PageID: Integer): Boolean;
-begin
-  Result := False;
-  if (NetworkPage <> nil) and (PageID = NetworkPage.ID) then
-    Result := UserConfigExistsBeforeInstall;
-end;
+#include "config_migration.iss"
 
 procedure LaunchInstalledComponents;
 var
   ErrorCode: Integer;
 begin
-  { uiAccess=true 的程序不能用 CreateProcess 拉起（会报 740）。
-    完成页点击 Finish 后，以原用户身份执行 ShellExecute（等同双击）。}
+  { 完成页点击 Finish 后，以原用户身份执行 ShellExecute（等同双击）：安装器是提权进程，直接
+    拉起会让 Server 跑在管理员权限下。默认嵌入的清单不带 uiAccess，CreateProcess 也能启动它；
+    嵌了 uiAccess 清单的签名构建只能走 ShellExecute（CreateProcess 会报 740），所以统一用这条路。}
   ShellExecAsOriginalUser(
     '',
     ExpandConstant('{commonpf64}\metasequoiaime\server\{#MyAppExeName}'),
@@ -814,9 +789,10 @@ end;
 
 function IsUserTranslationFile(const FileName: String): Boolean;
 begin
-  { 候选窗中英翻译的人工覆盖表，由用户手工放在数据目录根下（README「自定义候选窗翻译」一节），
-    安装包不携带、引擎只读不写。它没有 config.toml 那样的出厂副本可回退，删掉就是内容
-    彻底丢失，所以必须与用户配置同等对待。}
+  { 上游版本的候选翻译覆盖表，由用户手工放在数据目录根下。候选翻译已经移除，本版本不读它，
+    安装器也不再为它检查冲突或中止安装；但它是用户手写的内容、没有出厂副本可回退，从上游升级
+    上来的人日后可能还要回去用，所以覆盖安装不删、换数据目录时跟着搬走（两份名单必须同步，
+    installer/tests/preserve-user-data.ps1 核对）。}
   Result := CompareText(FileName, 'custom_translations.txt') = 0;
 end;
 
@@ -868,7 +844,7 @@ begin
 end;
 
 { app_data 里随包装进数据目录根下的条目。installer/tests/package-files.ps1 拿真正打出来的
-  app_data 对这份名单，打包新增文件而漏改这里会红。msime.db、english.db、others.db、dict_japanese.dat
+  app_data 对这份名单，打包新增文件而漏改这里会红。msime.db、english.db、others.db
   不经 app_data，由 BuildDictionaries 在安装时生成，但同样是出厂文件，覆盖安装和卸载要能删掉。}
 function IsShippedAppDataItem(const FileName: String): Boolean;
 begin
@@ -877,8 +853,6 @@ begin
     (CompareText(FileName, 'dict_pinyin.dat') = 0) or
     (CompareText(FileName, 'msime.db') = 0) or
     (CompareText(FileName, 'dictionary-manifest.json') = 0) or
-    (CompareText(FileName, 'dict_japanese.dat') = 0) or
-    (CompareText(FileName, 'MOZC_DICTIONARY_LICENSE.txt') = 0) or
     (CompareText(FileName, 'english.db') = 0) or
     (CompareText(FileName, 'others.db') = 0) or
     (CompareText(FileName, 'sentence-model.safetensors') = 0) or
@@ -906,7 +880,6 @@ begin
     (CompareText(FileName, 'msime.db.building') = 0) or
     (CompareText(FileName, 'english.db.building') = 0) or
     (CompareText(FileName, 'others.db.building') = 0) or
-    (CompareText(FileName, 'dict_japanese.dat.building') = 0) or
     (CompareText(FileName, 'user_dict.dat') = 0) or
     (CompareText(FileName, 'clipboard_history.json') = 0) or
     (CompareText(FileName, 'voice_system_audio_mute_state.txt') = 0) or
@@ -925,13 +898,18 @@ end;
   神经整句效果档模型改为设置页按需下载到 models\neural-desktop\（归 IsCollocationModelDirectory 保留）。
   html\webview2\ 是旧版 WebView2 界面的页面，界面改由 Direct2D 绘制后不再分发；设置窗口
   用到的图片改装在 assets\settings\。词格语言模型 sc.lm 及其授权声明不再随包发布（约 24 MB，
-  几乎压不动），改由设置页按需下载到 models\language-model\（随 models 整目录升级保留）。}
+  几乎压不动），改由设置页按需下载到 models\language-model\（随 models 整目录升级保留）。
+  日语整句模型 dict_japanese.dat（约 66 MB）、它的生成中间文件和 Mozc 词典的授权声明随日语输入
+  一起移除：从带日语的版本（包括上游）升级上来时要清掉，否则会一直留在数据目录里。}
 function IsRetiredAppDataItem(const FileName: String): Boolean;
 begin
   Result :=
     (CompareText(FileName, 'sentence-model-desktop.safetensors') = 0) or
     (CompareText(FileName, 'sc.lm') = 0) or
     (CompareText(FileName, 'libime-lm-NOTICE.md') = 0) or
+    (CompareText(FileName, 'dict_japanese.dat') = 0) or
+    (CompareText(FileName, 'dict_japanese.dat.building') = 0) or
+    (CompareText(FileName, 'MOZC_DICTIONARY_LICENSE.txt') = 0) or
     (CompareText(FileName, 'html') = 0);
 end;
 
@@ -1414,7 +1392,7 @@ begin
   Result := True;
 end;
 
-{ 把临时目录下 dictionary_source 的文本源还原成数据目录里的 msime.db、english.db、others.db、dict_japanese.dat。
+{ 把临时目录下 dictionary_source 的文本源还原成数据目录里的 msime.db、english.db、others.db。
   旧词库已在 PrepareToInstall 里删掉，这一步失败新版本就没有词库可用。
   还原程序先全部建成 .building，整套成功才替换，失败不留半套文件；明细追加在数据目录的 logs\dictionary-build.log。
   注意 ssPostInstall 里抛异常并不会中止安装：Inno 只弹「Runtime error」，安装照样算成功，CurStepChanged
@@ -1624,19 +1602,14 @@ begin
     { 用户词库没搬成必须让安装失败。否则新版本会对着一个空的 msime_user.db 启动，
       ssPostInstall 的回放只会记一句 skipped，用户的自造词和词频就这么静悄悄没了——
       这正是 ReplayUserDictionary 失败时也要中止安装的那条理由。
-      config.toml 同理，见 ConfigMigrationFailure；custom_translations.txt 没有出厂副本，
-      见 TranslationMigrationFailure。皮肤等搬不动只记日志：它们丢了可以重建。}
+      config.toml 同理，见 ConfigMigrationFailure。皮肤等搬不动只记日志：它们丢了可以重建。}
     if FileExists(AddBackslash(OldDir) + 'msime_user.db') then
       Result :=
         '无法把用户词库从 ' + OldDir + ' 移动到 ' + NewDir + '。' + #13#10 +
         '请确认输入法相关进程已全部退出、目标磁盘可写且空间足够，然后重试安装。' + #13#10 +
         '你的用户词库仍留在 ' + OldDir + '，本次安装没有改动它。'
     else
-    begin
       Result := ConfigMigrationFailure(OldDir, NewDir);
-      if Result = '' then
-        Result := TranslationMigrationFailure(OldDir, NewDir);
-    end;
     exit;
   end;
 
@@ -1769,10 +1742,6 @@ begin
     Result := '数据目录 ' + GetDataDir('') + ' 不可用：' + DataDirProblem;
     exit;
   end;
-#ifndef LightPackage
-  { 静默安装也必须在最终目录确定后、配置迁移前检查。}
-  UserConfigExistedBeforeInstall := UserConfigExistsBeforeInstall;
-#endif
   { 迁移会往目录里搬文件，所以要在那之前记下它是不是空着被接手的。}
   DataDirAdoptedEmpty :=
     OwnsDataDirExclusively(GetDataDir('')) or DirectoryIsEmpty(GetDataDir(''));
@@ -1890,10 +1859,6 @@ procedure CurStepChanged(CurStep: TSetupStep);begin
       'Software\Microsoft\Windows\CurrentVersion\Run',
       'MetasequoiaImeWatchdog'
     );
-#ifndef LightPackage
-    { 偏好写入放在最后：它失败只弹提示，不能挡住上面这些必需步骤。}
-    ApplyNetworkChoiceToUserConfig;
-#endif
     { TSF 的语言配置要以原用户身份装进键盘列表：提权进程的 HKCU 指向管理员账户，写进去当前用户
       看不到（见 server/src/settings/input_method_install.h）。放在最后，失败也不影响装好的文件。}
     RegisterProfileForUser;

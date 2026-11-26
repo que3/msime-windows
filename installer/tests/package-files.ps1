@@ -23,6 +23,7 @@ try {
         'server/build-release/bin/Release/MetasequoiaImeServerTests.pdb',
         'server/build-release/bin/Release/test_webview_contract.exe',
         'server/build-release/bin/Release/test_webview_contract.pdb',
+        # 本地编出来的 TSF DLL 即使存在也不能进包：安装包只带官方已签名的那两份。
         'windows/build32-release/Release/MetasequoiaImeTsf.dll',
         'windows/build32-release/Release/MetasequoiaImeTsf.pdb',
         'windows/build64-release/Release/MetasequoiaImeTsf.dll',
@@ -37,7 +38,10 @@ try {
         'engine/helpcode/helpcodes/helpcode.txt',
         'engine/radical/decomposition.txt',
         'engine/googlepinyinime-rev/data/dict_pinyin.dat',
+        # 日语词库数据不再打包：词库目录里就算还留着它们，也不能进安装包（见下面的断言）。
         'MetasequoiaImeDict/source/mozc_dictionary_oss/README.txt',
+        'MetasequoiaImeDict/out/dict_japanese.dat',
+        'MetasequoiaImeDict/out/mozc_dictionary_oss_README.txt',
         # 仓库里有 sc.lm 也不能进安装包，见下面的断言。
         'language-model/sc.lm',
         'language-model/NOTICE.md',
@@ -54,10 +58,23 @@ try {
     Write-Fixture 'skins/unverified/skin.toml' "schema_version = 1`nid = `"unverified`"`n[license]`nassets = `"UNVERIFIED-DEMO-ONLY`"`n"
     Write-Fixture 'server/assets/tables/pinyin.txt' 'xing'
     Write-Fixture 'MetasequoiaImeDict/out/dictionary-manifest.json' '{"manifest_version":1}'
-    # 词库以文本源进包，导出脚本要读真正的 SQLite 文件和 MSJPDT1 模型，所以这几个夹具得是真的。
+    # 官方已签名的 TSF DLL 来自 scripts/fetch-official-tsf.py 的输出目录，按锁文件核对摘要。
+    # 夹具里用两个假文件和一份对应的锁；它们没有签名，所以打包时带 -SkipTsfSignatureCheck。
+    Write-Fixture 'official-tsf/32/MetasequoiaImeTsf.dll' 'official x86 tsf'
+    Write-Fixture 'official-tsf/64/MetasequoiaImeTsf.dll' 'official x64 tsf'
+    $tsfLock = @{ schema_version = 1; files = @{} }
+    foreach ($arch in @('32', '64')) {
+        $tsfFixture = Join-Path $fixture "official-tsf/$arch/MetasequoiaImeTsf.dll"
+        $tsfLock.files["$arch/MetasequoiaImeTsf.dll"] = @{
+            sha256 = (Get-FileHash -LiteralPath $tsfFixture -Algorithm SHA256).Hash.ToLowerInvariant()
+            size   = (Get-Item -LiteralPath $tsfFixture).Length
+        }
+    }
+    Write-Fixture 'scripts/official-tsf.lock.json' ($tsfLock | ConvertTo-Json -Depth 4)
+    # 词库以文本源进包，导出脚本要读真正的 SQLite 文件，所以这几个夹具得是真的。
     Copy-Item (Join-Path $PSScriptRoot '../../scripts/pack-dictionary-source.py') (New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'scripts'))
     python -c @'
-import sqlite3, struct, sys
+import sqlite3, sys
 from pathlib import Path
 out = Path(sys.argv[1])
 with sqlite3.connect(out / "english.db") as db:
@@ -67,13 +84,9 @@ with sqlite3.connect(out / "msime.db") as db:
     db.execute("INSERT INTO tbl_1_n VALUES ('ni', 'n', '你', 100)")
 with sqlite3.connect(out / "others.db") as db:
     db.execute("CREATE TABLE emoji(emoji TEXT NOT NULL, category TEXT NOT NULL)")
-strings = "あ亜".encode()
-(out / "dict_japanese.dat").write_bytes(b"MSJPDT1\0" + struct.pack("<IIII", 1, 1, 1, 0)
-    + struct.pack("<QQQQ", 56, 76, 78, len(strings)) + struct.pack("<IHIHHHi", 0, 3, 3, 3, 0, 0, 10)
-    + struct.pack("<h", 0) + strings)
 '@ (Join-Path $fixture 'MetasequoiaImeDict/out')
     if ($LASTEXITCODE -ne 0) { throw 'Failed to create packaging fixture' }
-    & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -TargetVersion '2026.9.1' -IncludeSymbols
+    & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -SkipTsfSignatureCheck -TargetVersion '2026.9.1' -IncludeSymbols
     if (Test-Path (Join-Path $installer 'app_data/assets/settings/profile-icons/logo-v2.svg')) {
         throw 'Profile icon sources (.svg) must not be packaged'
     }
@@ -83,8 +96,7 @@ strings = "あ亜".encode()
                          'app_data/dictionary-manifest.json',
                          'app_data/dict_pinyin.dat',
                          'app_data/sentence-model.safetensors', 'app_data/chinese-ime-lm-NOTICE.md',
-                         'tsf_dll/32/MetasequoiaImeTsf.dll', 'tsf_dll/32/MetasequoiaImeTsf.pdb',
-                         'tsf_dll/64/MetasequoiaImeTsf.dll', 'tsf_dll/64/MetasequoiaImeTsf.pdb',
+                         'tsf_dll/32/MetasequoiaImeTsf.dll', 'tsf_dll/64/MetasequoiaImeTsf.dll',
                          'server_exe/MetasequoiaImeServer.pdb',
                          'server_exe/MetasequoiaImeDictionaryReplay.pdb',
                          'app_data/helpcodes/helpcode.txt', 'app_data/radical/decomposition.txt',
@@ -92,16 +104,49 @@ strings = "あ亜".encode()
                          'THIRD_PARTY_NOTICES.txt', 'LICENSE.txt', 'MetasequoiaImeTip.ico')) {
         if (-not (Test-Path (Join-Path $installer $file))) { throw "Missing packaged file: $file" }
     }
+    # 进包的 TSF DLL 必须逐字节是官方目录里的那两份（它们带着受信任的签名），而不是 windows\build*-release
+    # 里本地编出来的；官方 DLL 没有随附的 PDB，-IncludeSymbols 也不会给 tsf_dll 带上符号。
+    foreach ($arch in @('32', '64')) {
+        $staged = [IO.File]::ReadAllText((Join-Path $installer "tsf_dll/$arch/MetasequoiaImeTsf.dll"))
+        $official = [IO.File]::ReadAllText((Join-Path $fixture "official-tsf/$arch/MetasequoiaImeTsf.dll"))
+        if ($staged -cne $official) { throw "tsf_dll/$arch does not carry the official signed TSF DLL" }
+    }
+    if (@(Get-ChildItem -LiteralPath (Join-Path $installer 'tsf_dll') -Recurse -File).Count -ne 2) {
+        throw 'tsf_dll must contain exactly the two official TSF DLLs'
+    }
     # 词库以文本源进包，安装时由 MetasequoiaImeDictionaryBuild.exe 还原；SQLite 文件本身不能再进 app_data。
     foreach ($file in @('dictionary_source/msime.dump', 'dictionary_source/english.dump', 'dictionary_source/others.dump',
-                         'dictionary_source/dict_japanese.tokens', 'dictionary_source/dict_japanese.connection',
                          'server_exe/MetasequoiaImeDictionaryBuild.exe')) {
         if (-not (Test-Path (Join-Path $installer $file))) { throw "Missing packaged file: $file" }
     }
-    foreach ($file in @('msime.db', 'english.db', 'others.db', 'dict_japanese.dat')) {
+    foreach ($file in @('msime.db', 'english.db', 'others.db')) {
         if (Test-Path (Join-Path $installer "app_data/$file")) { throw "Packaged the built dictionary file $file instead of its text source" }
     }
+    # 日语输入已经移除：日语整句模型和 Mozc 词典的授权声明都不能再进包，无论以哪种形式。
+    foreach ($file in @('app_data/dict_japanese.dat', 'app_data/MOZC_DICTIONARY_LICENSE.txt',
+                         'app_data/mozc_dictionary_oss_README.txt',
+                         'dictionary_source/dict_japanese.tokens', 'dictionary_source/dict_japanese.connection')) {
+        if (Test-Path (Join-Path $installer $file)) { throw "Packaged retired Japanese dictionary data: $file" }
+    }
+    if (@(Get-ChildItem -LiteralPath (Join-Path $installer 'dictionary_source') -File).Count -ne 3) {
+        throw 'dictionary_source must contain exactly the three database dumps'
+    }
     $issForBuild = [IO.File]::ReadAllText((Join-Path $installer 'msime_setup.iss'))
+    # 升级上来的用户数据目录里还留着旧版装的日语模型（约 66 MB），覆盖安装和卸载要继续清掉它。
+    $retiredBody = [regex]::Match($issForBuild, '(?s)function IsRetiredAppDataItem\(.*?\r?\nend;').Value
+    foreach ($retired in @('dict_japanese.dat', 'MOZC_DICTIONARY_LICENSE.txt')) {
+        if ($retiredBody -notmatch [regex]::Escape("'$retired'")) {
+            throw "msime_setup.iss no longer cleans up the retired $retired on upgrade"
+        }
+    }
+    # 安装向导不再有联网功能页，安装器也不往用户配置里写任何联网开关。
+    foreach ($gone in @('NetworkPage', 'cloud_candidates', 'cloud_choice.iss', 'CreateInputOptionPage')) {
+        if ($issForBuild.Contains($gone)) { throw "msime_setup.iss still references the removed cloud choice page: $gone" }
+    }
+    # 安装器自身不联网：不带下载类的调用，也没有内嵌的下载插件。
+    foreach ($network in @('DownloadTemporaryFile', 'CreateDownloadPage', 'idp.iss', 'URLDownloadToFile', 'WinHttp')) {
+        if ($issForBuild -match [regex]::Escape($network)) { throw "msime_setup.iss performs network access: $network" }
+    }
     if ($issForBuild -notmatch 'Source: "\{#MySourceRoot\}\\dictionary_source\\\*";\s*DestDir: "\{tmp\}\\dictionary_source"') {
         throw 'dictionary_source must be extracted to {tmp}\dictionary_source'
     }
@@ -200,7 +245,7 @@ strings = "あ亜".encode()
         if (Test-Path (Join-Path $installer $testFile)) { throw "Packaged a test file: $testFile" }
     }
     # 默认不带符号：PDB 是安装包体积和打包耗时的大头，只有显式 -IncludeSymbols 才进包。
-    & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -TargetVersion '2026.9.1'
+    & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -SkipTsfSignatureCheck -TargetVersion '2026.9.1'
     foreach ($file in @('app_data/assets/settings/sidebar/about.svg',
                          'tsf_dll/32/MetasequoiaImeTsf.dll', 'tsf_dll/64/MetasequoiaImeTsf.dll',
                          'server_exe/MetasequoiaImeServer.exe')) {
@@ -216,7 +261,7 @@ strings = "あ亜".encode()
     $serverPdbFixture = Join-Path $fixture 'server/build-release/bin/Release/MetasequoiaImeServer.pdb'
     Remove-Item $serverPdbFixture -Force
     $rejected = $false
-    try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture } catch { $rejected = $_.Exception.Message -match 'PDB' }
+    try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -SkipTsfSignatureCheck } catch { $rejected = $_.Exception.Message -match 'PDB' }
     if (-not $rejected) { throw 'Missing production PDB was accepted' }
     [IO.File]::WriteAllText($serverPdbFixture, 'fixture')
     $database = Join-Path $installer 'app_data/msime.db'
@@ -225,7 +270,7 @@ strings = "あ亜".encode()
     $legacyHtml = Join-Path $installer 'app_data/html/webview2/shared/runtime.js'
     New-Item -ItemType Directory -Force -Path (Split-Path $legacyHtml) | Out-Null
     [IO.File]::WriteAllText($legacyHtml, 'stale')
-    & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -TsfDirectory windows -ServerDirectory server -NoticesDirectory . -Light
+    & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -SkipTsfSignatureCheck -TsfDirectory windows -ServerDirectory server -NoticesDirectory . -Light
     if ([IO.File]::ReadAllText($database) -ne 'preserved user data') { throw 'Light package replaced dictionary data' }
     if (-not (Test-Path (Join-Path $installer 'app_data/assets/settings/sidebar/about.svg'))) { throw 'Light package lost settings assets' }
     if (Test-Path (Join-Path $installer 'app_data/html')) { throw 'Light package kept the retired html directory' }
@@ -235,22 +280,42 @@ strings = "あ亜".encode()
     $pinyinModelFixture = Join-Path $fixture 'engine/googlepinyinime-rev/data/dict_pinyin.dat'
     Remove-Item $pinyinModelFixture -Force
     $rejected = $false
-    try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture } catch { $rejected = $_.Exception.Message -match 'dict_pinyin\.dat' }
+    try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -SkipTsfSignatureCheck } catch { $rejected = $_.Exception.Message -match 'dict_pinyin\.dat' }
     if (-not $rejected) { throw 'Missing pinyin decoder model was accepted' }
     [IO.File]::WriteAllText($pinyinModelFixture, 'fixture')
     # 随包的神经整句速度档模型同理：缺文件时 shared_sentence_model 返回 nullptr，设置页开关能开但不出候选。
     $neuralModelFixture = Join-Path $fixture 'neural-model/sentence-model.safetensors'
     Remove-Item $neuralModelFixture -Force
     $rejected = $false
-    try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture } catch { $rejected = $_.Exception.Message -match 'safetensors' }
+    try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -SkipTsfSignatureCheck } catch { $rejected = $_.Exception.Message -match 'safetensors' }
     if (-not $rejected) { throw 'Missing neural sentence model was accepted' }
     [IO.File]::WriteAllText($neuralModelFixture, 'fixture')
+    # 官方 TSF DLL 的摘要与锁文件对不上（被替换、被重新签名、下载损坏）时必须拒绝打包，
+    # 而且要在动暂存目录之前就停下。
+    $officialTsfFixture = Join-Path $fixture 'official-tsf/64/MetasequoiaImeTsf.dll'
+    $officialTsfOriginal = [IO.File]::ReadAllText($officialTsfFixture)
+    [IO.File]::WriteAllText($officialTsfFixture, 'locally built or tampered tsf')
+    $rejected = $false
+    try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -SkipTsfSignatureCheck } catch { $rejected = $_.Exception.Message -match 'SHA256 与锁文件不符' }
+    if (-not $rejected) { throw 'A TSF DLL that does not match the lock was accepted' }
+    if ([IO.File]::ReadAllText((Join-Path $installer 'tsf_dll/64/MetasequoiaImeTsf.dll')) -cne $officialTsfOriginal) {
+        throw 'Rejected TSF DLL replaced the previously staged one'
+    }
+    [IO.File]::WriteAllText($officialTsfFixture, $officialTsfOriginal)
+    # 目录不存在时同样拒绝，并告诉人该跑哪个脚本；不能悄悄退回去找本地编译的 DLL。
+    $rejected = $false
+    try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -SkipTsfSignatureCheck -OfficialTsfDirectory 'no-such-directory' } catch { $rejected = $_.Exception.Message -match 'fetch-official-tsf\.py' }
+    if (-not $rejected) { throw 'A missing official TSF directory was accepted' }
+    # 默认还要核对 Authenticode：摘要对得上但没有有效签名的文件（这里的夹具）不能进包。
+    $rejected = $false
+    try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture } catch { $rejected = $_.Exception.Message -match 'Authenticode' }
+    if (-not $rejected) { throw 'An unsigned TSF DLL passed the default signature check' }
     Remove-Item (Join-Path $fixture 'server/assets/settings') -Recurse -Force
     $rejected = $false
-    try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -TsfDirectory windows -ServerDirectory server -NoticesDirectory . } catch { $rejected = $_.Exception.Message -match '设置窗口图片资源' }
+    try { & (Join-Path $installer 'Prepare-PackageFiles.ps1') -RepoRoot $fixture -SkipTsfSignatureCheck -TsfDirectory windows -ServerDirectory server -NoticesDirectory . } catch { $rejected = $_.Exception.Message -match '设置窗口图片资源' }
     if (-not $rejected) { throw 'Missing settings assets were accepted' }
     if ([IO.File]::ReadAllText($database) -ne 'preserved user data') { throw 'Rejected package damaged previous staging' }
-    Write-Host 'Full/light package contracts, provenance, exclusions and failure staging passed'
+    Write-Host 'Full/light package contracts, official TSF pinning, provenance, exclusions and failure staging passed'
 } finally {
     if (Test-Path $fixture) { Remove-Item $fixture -Recurse -Force }
 }

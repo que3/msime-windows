@@ -14,12 +14,42 @@
 #
 # So find the installation by a file only it has, and refuse to guess. Getting this wrong silently
 # is what made it cost a whole release cycle to notice.
+#
+# -Destination <file> downloads and verifies the same pinned file to a path of the caller's choosing
+# instead, and leaves the Inno Setup installation alone. Pass that path to
+# installer/Compile-Installer.ps1 -ChineseLanguageFile. That is the way to compile on a machine
+# whose Inno Setup is somebody's own installation rather than a disposable runner image.
+param([string]$Destination)
+
 $ErrorActionPreference = 'Stop'
 
 # The pin lives here rather than in the workflow so that ci.yml can run this script as a regression
 # check without keeping a second copy of the URL and digest in step with this one.
 $url = 'https://raw.githubusercontent.com/jrsoftware/issrc/1ae7bf81dc0d2013235dfe4bb0b6f4e4a0b6b25c/Files/Languages/ChineseSimplified.isl'
 $expected = 'e0b0b350e2245f3c5e65586dfe43d574f6e7f06f2261149aba284954b3fc9a8d'
+
+function Save-PinnedLanguageFile([string]$Target) {
+    New-Item -ItemType Directory -Path (Split-Path -Parent $Target) -Force | Out-Null
+    Invoke-WebRequest -Uri $url -OutFile $Target -MaximumRetryCount 3 -RetryIntervalSec 5
+
+    $actual = (Get-FileHash $Target -Algorithm SHA256).Hash.ToLower()
+    if ($actual -ne $expected) {
+        Remove-Item $Target -Force
+        throw "ChineseSimplified.isl checksum mismatch: expected $expected, got $actual"
+    }
+}
+
+if ($Destination) {
+    $Destination = [IO.Path]::GetFullPath($Destination)
+    if ((Test-Path -LiteralPath $Destination -PathType Leaf) -and
+        (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash.ToLower() -eq $expected) {
+        Write-Host "Already present: $Destination"
+        exit 0
+    }
+    Save-PinnedLanguageFile $Destination
+    Write-Host "Saved $Destination ($((Get-Item $Destination).Length) bytes)"
+    exit 0
+}
 
 # Present in the installation directory and absent from a shim directory.
 $markers = @('ISPPBuiltins.iss', 'Default.isl')
@@ -56,13 +86,6 @@ if (Test-Path $target) {
     exit 0
 }
 
-New-Item -ItemType Directory -Path $languages -Force | Out-Null
-Invoke-WebRequest -Uri $url -OutFile $target -MaximumRetryCount 3 -RetryIntervalSec 5
-
-$actual = (Get-FileHash $target -Algorithm SHA256).Hash.ToLower()
-if ($actual -ne $expected) {
-    Remove-Item $target -Force
-    throw "ChineseSimplified.isl checksum mismatch: expected $expected, got $actual"
-}
+Save-PinnedLanguageFile $target
 
 Write-Host "Installed $target ($((Get-Item $target).Length) bytes)"
