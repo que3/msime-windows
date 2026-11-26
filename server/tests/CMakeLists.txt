@@ -129,6 +129,7 @@ set(TEST_SOURCE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_ai_translation.cpp"
     "${CMAKE_SOURCE_DIR}/src/cloud/ai_translation.cpp"
     "${CMAKE_SOURCE_DIR}/src/ai/chat_completions.cpp"
+    "${CMAKE_SOURCE_DIR}/src/ai/chat_protocol.cpp"
     "${CMAKE_SOURCE_DIR}/src/ai/ai_assistant.cpp"
     "${CMAKE_SOURCE_DIR}/src/ai/jev_client.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_chat_cancellation.cpp"

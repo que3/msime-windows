@@ -1,10 +1,12 @@
 #pragma once
 
+#include "chat_protocol.h"
+
 #include <functional>
 #include <optional>
 #include <string>
 
-// AI 联想与 AI 候选词翻译共用的 OpenAI 兼容 Chat Completions 传输层。
+// 对话接口的传输层：发一次请求并取回复文本。接口形状（OpenAI 兼容 / Claude）由 ChatProtocol 决定。
 namespace ChatCompletions
 {
 constexpr long kConnectTimeoutMs = 2500;
@@ -35,8 +37,13 @@ struct Result
     std::string detail;
 };
 
-// POST 一次请求并从 choices[0].message.content 取回复。失败时 Result::failure 说明原因，
-// detail 带上足够定位的信息。token 为空时不带 Authorization 头（Ollama 这类不鉴权的本机服务）。
+// POST 一次请求并按 kind 取回复文本。endpoint 原样使用（调用方先用 ChatProtocol::NormalizeEndpoint 规范化），
+// payload 是 ChatProtocol::BuildBody 的结果。失败时 Result::failure 说明原因，detail 带上足够定位的信息。
+// token 为空时不带鉴权头（不鉴权的本机或内网服务）。
+Result FetchContent(ChatProtocol::Kind kind, const std::string &endpoint, const std::string &token,
+                    const std::string &payload, long timeout_ms, const std::function<bool()> &cancelled = {});
+
+// OpenAI 兼容接口的简写。
 Result FetchContent(const std::string &endpoint, const std::string &token, const std::string &payload, long timeout_ms,
                     const std::function<bool()> &cancelled = {});
 

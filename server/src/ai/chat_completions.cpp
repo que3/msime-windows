@@ -1,6 +1,5 @@
 #include "chat_completions.h"
 
-#include "config/ai_provider.h"
 #include "utils/network_proxy.h"
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
@@ -157,6 +156,12 @@ namespace ChatCompletions
 Result FetchContent(const std::string &endpoint, const std::string &token, const std::string &payload, long timeout_ms,
                     const std::function<bool()> &cancelled)
 {
+    return FetchContent(ChatProtocol::Kind::OpenAi, endpoint, token, payload, timeout_ms, cancelled);
+}
+
+Result FetchContent(ChatProtocol::Kind kind, const std::string &endpoint, const std::string &token,
+                    const std::string &payload, long timeout_ms, const std::function<bool()> &cancelled)
+{
     Result result;
     if (IsCancelled(cancelled))
     {
@@ -174,11 +179,10 @@ Result FetchContent(const std::string &endpoint, const std::string &token, const
     // Deliberately exclude the API token and the request body from logs.
     ResponseBuffer response;
     char error_buffer[CURL_ERROR_SIZE] = {};
-    const std::string authorization = AiAssistant::AuthorizationHeader(token);
     curl_slist *headers = nullptr;
     headers = curl_slist_append(headers, "Content-Type: application/json; charset=utf-8");
-    if (!authorization.empty())
-        headers = curl_slist_append(headers, authorization.c_str());
+    for (const std::string &header : ChatProtocol::RequestHeaders(kind, token))
+        headers = curl_slist_append(headers, header.c_str());
 
     curl_easy_setopt(curl, CURLOPT_URL, endpoint.c_str());
     NetworkProxy::ApplyToCurl(curl);
@@ -238,38 +242,23 @@ Result FetchContent(const std::string &endpoint, const std::string &token, const
         return result;
     }
 
-    nlohmann::json outer;
-    try
+    // 兼容服务在请求出错时也可能回 200，错误写在 body 里；ParseReply 会把服务端的 error.message 带出来。
+    std::string parse_error;
+    result.content = ChatProtocol::ParseReply(kind, response.text, &parse_error);
+    if (!result.content)
     {
-        outer = nlohmann::json::parse(response.text);
-    }
-    catch (const std::exception &)
-    {
-        result.failure = Failure::InvalidJson;
-        result.detail = Truncate(response.text);
+        bool is_json = false;
+        try
+        {
+            is_json = nlohmann::json::parse(response.text).is_object();
+        }
+        catch (const std::exception &)
+        {
+        }
+        result.failure = is_json ? Failure::NoContent : Failure::InvalidJson;
+        result.detail = is_json ? Truncate(parse_error) : Truncate(response.text);
         if (result.detail.empty())
             result.detail = "响应为空";
-        return result;
-    }
-
-    // OpenAI 兼容服务在请求出错时也可能回 200，错误写在 body 的 error 里。
-    if (!outer.is_object() || !outer.contains("choices"))
-    {
-        result.failure = Failure::NoContent;
-        result.detail = ErrorMessageFromBody(response.text);
-        if (result.detail.empty())
-            result.detail = "响应里没有 choices";
-        return result;
-    }
-
-    try
-    {
-        result.content = outer.at("choices").at(0).at("message").at("content").get<std::string>();
-    }
-    catch (const std::exception &)
-    {
-        result.failure = Failure::NoContent;
-        result.detail = "响应里没有 choices[0].message.content";
         return result;
     }
 
