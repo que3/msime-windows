@@ -20,14 +20,16 @@ target_include_directories(test_voice_control_dispatch PRIVATE ../src "${MSIME_E
 target_compile_features(test_voice_control_dispatch PRIVATE cxx_std_17)
 add_test(NAME voice_control_dispatch COMMAND test_voice_control_dispatch)
 
-# Drives the real voice control queue and keyboard-hook entry with a gated fake
-# microphone; this is not a portable state-machine copy.
+# Drives the real voice control queue and the keyboard / mouse hook entries with a gated fake
+# microphone; this is not a portable state-machine copy. The local recognizer and the chat
+# transport are test doubles (no model is loaded, no request leaves the process); the polish
+# request body, the provider helpers and the corrections table are the shipped code.
 add_executable(test_voice_lock_recovery
     src/test_voice_lock_recovery.cpp
     ${CMAKE_SOURCE_DIR}/src/voice-input/voice_input_service.cpp
     ${CMAKE_SOURCE_DIR}/src/voice-input/voice_providers.cpp
-    ${CMAKE_SOURCE_DIR}/src/voice-input/voice_batch_protocol.cpp
-    ${CMAKE_SOURCE_DIR}/src/voice-input/local_asr.cpp)
+    ${CMAKE_SOURCE_DIR}/src/voice-input/voice_corrections.cpp
+    ${CMAKE_SOURCE_DIR}/src/ai/chat_protocol.cpp)
 target_compile_definitions(test_voice_lock_recovery PRIVATE MSIME_VOICE_CONTROL_TEST)
 target_include_directories(test_voice_lock_recovery
     PRIVATE
@@ -208,8 +210,6 @@ set(TEST_SOURCE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_ai_vendor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_ai_provider_store.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_reasoning_strip.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_voice_batch_protocol.cpp"
-    "${CMAKE_SOURCE_DIR}/src/voice-input/voice_batch_protocol.cpp"
     "${CMAKE_SOURCE_DIR}/src/voice-input/voice_providers.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_floating_toolbar_visibility_policy.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_caret_state_indicator_policy.cpp"

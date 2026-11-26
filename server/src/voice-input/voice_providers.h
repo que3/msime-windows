@@ -83,6 +83,13 @@ bool IsValidPolishPromptId(std::string_view id);
 std::string ResolvePolishSystemPrompt(const VoiceInputConfig &config);
 std::string WrapAsrUserMessage(const std::string &asr_text);
 
+// 润色回复的 max_tokens 上限，随口述长度变化：润色后的文字和原文差不多长（中译英按 token 算也不会更长），
+// 另留出推理模型先「思考」再作答的余量。上限太小会把回复截在思考里，剥完为空就只能回退原文。
+int PolishMaxTokens(std::string_view asr_text);
+// 一次润色请求的请求体（UTF-8 JSON，stream=false）：system 是当前提示词，user 是 WrapAsrUserMessage
+// 包过的识别文本。线上形状按 slot.kind 由 ChatProtocol::BuildBody 决定。
+std::string BuildPolishRequestBody(const PolishSlot &slot, const VoiceInputConfig &config, const std::string &asr_text);
+
 // ---------------------------------------------------------------------------------------------
 // 待 AI 改造合并后删除。
 // 下面这些不是语音功能的一部分：server/src/ai/、server/src/cloud/ 和 settings/api_credential_test*

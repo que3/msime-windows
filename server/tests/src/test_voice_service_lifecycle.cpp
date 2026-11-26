@@ -38,7 +38,7 @@ struct FanyImeNamedpipeDataToTsfWorkerThread
 struct VoiceInputConfig
 {
     bool end_sound = false;
-    std::string commit_mode = "tsf", asr_provider;
+    std::string commit_mode = "tsf", local_asr_model;
 };
 struct RecognitionResult
 {
@@ -56,7 +56,7 @@ struct Capture
         return false;
     }
 } g_capture;
-// 录音期间边收边识别的会话（豆包或本地流式）的替身。
+// 录音期间边收边识别的会话（本地流式模型）的替身。
 struct StreamingAsr
 {
     std::string Finish()
@@ -145,12 +145,12 @@ std::function<void()> g_during_capture, g_during_recognition;
 bool g_fast_valid = true, g_route_valid = true;
 int g_pipe_attempts = 0, g_pipe_fail_at = 0, g_cancels = 0, g_send_input = 0;
 std::atomic<int> g_recognitions{0};
+// 纠正词与润色的替身：纠正词把 wrong 换成 right；润色记下收到的文本，回一段固定的话。
+bool g_polish_enabled = false;
+std::string g_recognized_text = "recognized", g_polish_input, g_polish_output;
+std::atomic<int> g_corrections{0}, g_polishes{0};
 namespace VoiceInput
 {
-bool IsLocalAsrProvider(const std::string &provider)
-{
-    return provider == "local";
-}
 bool IsTargetCurrentFast(const Target &target)
 {
     return g_fast_valid && SameTarget(target, g_target);
@@ -218,15 +218,25 @@ RecognitionResult Recognize(const std::vector<float> &, const VoiceInputConfig &
     ++g_recognitions;
     if (g_during_recognition)
         g_during_recognition();
-    return {"recognized", {}};
+    return {g_recognized_text, {}};
+}
+std::string ApplyCorrections(const std::string &text)
+{
+    ++g_corrections;
+    std::string corrected = text;
+    for (std::size_t at = corrected.find("wrong"); at != std::string::npos; at = corrected.find("wrong", at))
+        corrected.replace(at, 5, "right");
+    return corrected;
 }
 bool ShouldPolish(const std::string &, const VoiceInputConfig &)
 {
-    return false;
+    return g_polish_enabled;
 }
-std::string Polish(const std::string &text, const VoiceInputConfig &)
+std::string Polish(const std::string &text, const VoiceInputConfig &, std::uint64_t)
 {
-    return text;
+    ++g_polishes;
+    g_polish_input = text;
+    return g_polish_output;
 }
 bool StartRecording()
 {
@@ -268,6 +278,11 @@ void Reset()
     g_fast_valid = g_route_valid = true;
     g_pipe_attempts = g_pipe_fail_at = g_cancels = g_send_input = g_recognitions = 0;
     g_inserted.clear();
+    g_polish_enabled = false;
+    g_recognized_text = "recognized";
+    g_polish_input.clear();
+    g_polish_output.clear();
+    g_corrections = g_polishes = 0;
 }
 void BindOwner()
 {
@@ -418,10 +433,41 @@ void TestTsfPartialDeliveryKeepsFullCard()
     CHECK(g_result_card.shows == 1 && g_result_card.text == string_to_wstring(original));
     CHECK(g_send_input == 0);
 }
+// 纠正词在最终文本上套两次：识别结果先改再交给润色；润色可能把错词写回来，上屏之前再改一遍。
+// 不润色时只改一次。
+void TestCorrectionsAroundPolish()
+{
+    Reset();
+    g_recognized_text = "recognized wrong";
+    StopRecording(1);
+    WaitForRecognition();
+    CHECK(g_recognitions == 1 && g_polishes == 0 && g_corrections == 1);
+    CHECK(g_result_card.shows == 1 && g_result_card.text == L"recognized right");
+
+    Reset();
+    g_polish_enabled = true;
+    g_recognized_text = "recognized wrong";
+    g_polish_output = "polished wrong";
+    StopRecording(1);
+    WaitForRecognition();
+    CHECK(g_polishes == 1 && g_corrections == 2);
+    CHECK(g_polish_input == "recognized right");
+    CHECK(g_result_card.shows == 1 && g_result_card.text == L"polished right");
+
+    // 流式识别的最终文本同样先过纠正词。
+    Reset();
+    g_stream_asr = std::make_unique<StreamingAsr>();
+    g_recognized_text = "unused";
+    StopRecording(1);
+    WaitForRecognition();
+    CHECK(g_recognitions == 0 && g_corrections == 1);
+    CHECK(g_result_card.shows == 1 && g_result_card.text == L"recognized");
+}
 int main()
 {
     try
     {
+        TestCorrectionsAroundPolish();
         TestQueuedStopCannotAdoptCancelledSession();
         TestSessionAndLockFences();
         TestCancelDuringRecognition();

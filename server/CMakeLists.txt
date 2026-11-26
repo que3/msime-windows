@@ -417,13 +417,10 @@ set(SRC_FILES
     "./src/voice-input/voice_input_service.h"
     "./src/voice-input/system_audio_muter.cpp"
     "./src/voice-input/system_audio_muter.h"
-    "./src/voice-input/doubao_asr_client.cpp"
-    "./src/voice-input/doubao_asr_client.h"
-    # 本地离线识别：sherpa-onnx 运行库按需下载、运行时 LoadLibrary，不参与链接。
+    # 语音识别只在本机做：sherpa-onnx 运行库按需下载、运行时 LoadLibrary，不参与链接。
     "./src/voice-input/local_asr.cpp"
     "./src/voice-input/local_asr.h"
     "./src/voice-input/local_asr_catalog.h"
-    "./src/voice-input/voice_batch_protocol.cpp"
     "./src/voice-input/voice_providers.cpp"
     "./src/voice-input/voice_providers.h"
     # 语音纠正词：Server 套用，设置页增删与导入导出，两个进程共用同一份实现。
@@ -459,7 +456,8 @@ target_include_directories(${PROJECT_NAME}
     "${MSIME_ENGINE_DIR}/voice/third_party/miniaudio"
 )
 
-target_link_libraries(${PROJECT_NAME} PRIVATE MetasequoiaIme::Engine MetasequoiaIme::Voice MetasequoiaIme::VoiceCapture)
+# 语音这边只用引擎语音库里的麦克风采集（VoiceCapture）；云端转写与润色那部分（MetasequoiaIme::Voice）Server 不再链接。
+target_link_libraries(${PROJECT_NAME} PRIVATE MetasequoiaIme::Engine MetasequoiaIme::VoiceCapture)
 target_link_libraries(${PROJECT_NAME} PRIVATE unofficial::sqlite3::sqlite3 fmt::fmt spdlog::spdlog Boost::locale Boost::json nlohmann_json::nlohmann_json)
 target_link_libraries(${PROJECT_NAME} PRIVATE OpenCC::OpenCC)
 add_dependencies(${PROJECT_NAME} Dictionaries)
@@ -749,8 +747,6 @@ add_executable(${SETTINGS_EXECUTABLE_NAME} WIN32
     "./src/cloud/tencent_tmt.h"
     "./src/cloud/translation_gloss.cpp"
     "./src/cloud/translation_gloss.h"
-    "./src/voice-input/doubao_asr_client.cpp"
-    "./src/voice-input/doubao_asr_client.h"
     "./src/voice-input/voice_providers.cpp"
     "./src/voice-input/voice_providers.h"
     # 语音纠正词：Server 套用，设置页增删与导入导出，两个进程共用同一份实现。

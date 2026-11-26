@@ -1,63 +1,20 @@
 #pragma once
 
-#include "streaming_asr.h"
+// 待 AI 改造合并后删除。
+//
+// 云端语音识别（豆包流式）已经整体移除：语音识别只在本机做，这里不再有任何实现，也不发任何网络请求。
+// settings/api_credential_test.cpp 里旧的 voice.asr 凭据测试还引用 DoubaoAsrClient::TestCredentials；
+// 那个文件正由 AI 辅助的改造重写（voice.asr 测试随之删除）。在那之前，这个头文件只留一个恒定报错的空壳，
+// 让工作树能编过。那边合并之后把这个文件整个删掉即可，没有别的引用。
 
-#include <condition_variable>
-#include <cstddef>
-#include <cstdint>
-#include <deque>
-#include <functional>
-#include <mutex>
 #include <string>
-#include <thread>
-#include <vector>
 
-// Streams 16 kHz mono PCM to Doubao ASR while the microphone is recording.
-// Finish() sends the protocol's negative final sequence and returns the final transcript.
-class DoubaoAsrClient : public StreamingAsr
+class DoubaoAsrClient
 {
   public:
-    using TranscriptCallback = std::function<void(const std::string &)>;
-
-    // legacy_auth selects the old console's App ID + Access Token headers. Otherwise the new
-    // console's single API Key is sent as X-Api-Key and app_key is ignored.
-    DoubaoAsrClient(std::string endpoint, bool legacy_auth, std::string app_key, std::string access_key,
-                    std::string resource_id, bool enable_itn, bool enable_punc, bool enable_ddc,
-                    std::string boosting_table_id, TranscriptCallback transcript_callback = {});
-    ~DoubaoAsrClient() override;
-
-    DoubaoAsrClient(const DoubaoAsrClient &) = delete;
-    DoubaoAsrClient &operator=(const DoubaoAsrClient &) = delete;
-
-    bool Start() override;
-    void PushFloatSamples(const float *samples, std::size_t count) override;
-    std::string Finish() override;
-    std::string LastError() const override;
-    void Cancel() override;
-
-    static std::string TestCredentials(const std::string &endpoint, bool legacy_auth, const std::string &app_key,
-                                       const std::string &access_key, const std::string &resource_id);
-
-  private:
-    void Run();
-
-    std::string endpoint_;
-    bool legacy_auth_ = false;
-    std::string app_key_;
-    std::string access_key_;
-    std::string resource_id_;
-    bool enable_itn_ = true;
-    bool enable_punc_ = true;
-    bool enable_ddc_ = false;
-    std::string boosting_table_id_;
-    TranscriptCallback transcript_callback_;
-    std::mutex mutex_;
-    std::condition_variable cv_;
-    std::deque<std::vector<std::uint8_t>> audio_queue_;
-    bool finishing_ = false;
-    bool canceled_ = false;
-    bool started_ = false;
-    std::thread worker_;
-    std::string result_;
-    std::string error_;
+    static std::string TestCredentials(const std::string &, bool, const std::string &, const std::string &,
+                                       const std::string &)
+    {
+        return "云端语音识别已移除，语音输入只使用本地模型";
+    }
 };

@@ -1,18 +1,22 @@
-// Exercises the real voice_input_service.cpp control queue and keyboard-hook
-// entry. Only external effects are substituted: microphone, overlay, cue
-// player, Doubao client, IPC, config reads and logging.
+// Exercises the real voice_input_service.cpp control queue and its keyboard /
+// mouse hook entries. Only external effects are substituted: microphone,
+// overlay, cue player, the local recognizer, the chat transport used for
+// polishing, IPC, config reads, OS hook installation and logging. No model is
+// loaded, no microphone is opened and no request leaves the process.
 
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 
 #include <msime/voice/audio_capture.h>
+#include <nlohmann/json.hpp>
 #include <windows.h>
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <mutex>
@@ -21,17 +25,19 @@
 #include <thread>
 #include <vector>
 
+#include "ai/chat_completions.h"
 #include "config/ime_config.h"
 #include "ipc/ipc.h"
 #include "log/candidate_diag_log.h"
 #include "tests/includes/test_framework.h"
 #include "utils/common_utils.h"
-#include "utils/network_proxy.h"
 #include "voice-input/cue_player.h"
-#include "voice-input/doubao_asr_client.h"
+#include "voice-input/local_asr.h"
+#include "voice-input/voice_corrections.h"
 #include "voice-input/voice_input_gesture.h"
 #include "voice-input/voice_input_service.h"
 #include "voice-input/voice_notice_window.h"
+#include "voice-input/voice_providers.h"
 #include "voice-input/voice_result_card.h"
 #include "voice-input/voice_target.h"
 #include "voice-input/wave_overlay.h"
@@ -41,7 +47,7 @@ namespace
 using std::chrono::milliseconds;
 
 // Only the control thread's config read may take a test gate. Hook calls and
-// RefreshKeyboardHook run on this thread and must keep working while the
+// RefreshInputHooks run on this thread and must keep working while the
 // control thread is parked.
 std::thread::id g_test_thread_id;
 
@@ -168,44 +174,152 @@ bool WaitForResult()
     return WaitFor([] { return g_insert_text_count.load() > 0; }, milliseconds(3000));
 }
 
-std::mutex g_doubao_mutex;
-std::condition_variable g_doubao_cv;
-bool g_doubao_finish_entered = false;
-bool g_doubao_finish_release = false;
+std::mutex g_asr_mutex;
+std::condition_variable g_asr_cv;
+// What the fake recognizer answers. Guarded by g_asr_mutex.
+std::string g_asr_text = "asr-fixed-result";
+bool g_asr_finish_entered = false;
+bool g_asr_finish_release = false;
 
-void ResetDoubao()
+void ResetAsr()
 {
-    std::lock_guard<std::mutex> lock(g_doubao_mutex);
-    g_doubao_finish_entered = false;
-    g_doubao_finish_release = false;
+    std::lock_guard<std::mutex> lock(g_asr_mutex);
+    g_asr_finish_entered = false;
+    g_asr_finish_release = false;
+    g_asr_text = "asr-fixed-result";
 }
 
-bool DoubaoFinishEntered()
+bool AsrFinishEntered()
 {
-    std::lock_guard<std::mutex> lock(g_doubao_mutex);
-    return g_doubao_finish_entered;
+    std::lock_guard<std::mutex> lock(g_asr_mutex);
+    return g_asr_finish_entered;
 }
 
-bool WaitDoubaoFinishEntered()
+bool WaitAsrFinishEntered()
 {
     return WaitFor([] {
-        std::lock_guard<std::mutex> lock(g_doubao_mutex);
-        return g_doubao_finish_entered;
+        std::lock_guard<std::mutex> lock(g_asr_mutex);
+        return g_asr_finish_entered;
     });
 }
 
-void ReleaseDoubaoFinish()
+void ReleaseAsrFinish()
 {
     {
-        std::lock_guard<std::mutex> lock(g_doubao_mutex);
-        g_doubao_finish_release = true;
+        std::lock_guard<std::mutex> lock(g_asr_mutex);
+        g_asr_finish_release = true;
     }
-    g_doubao_cv.notify_all();
+    g_asr_cv.notify_all();
     NotifyEffects();
 }
 
 std::mutex g_overlay_mutex;
 std::function<void(WaveOverlay::Action)> g_overlay_action_handler;
+std::wstring g_overlay_transcript; // guarded by g_overlay_mutex
+
+std::wstring OverlayTranscript()
+{
+    std::lock_guard<std::mutex> lock(g_overlay_mutex);
+    return g_overlay_transcript;
+}
+
+// The partial-result callback of the streaming session that is currently alive.
+// Guarded by g_asr_mutex.
+std::function<void(const std::string &)> g_partial_callback;
+const void *g_partial_owner = nullptr;
+
+void SetAsrText(const std::string &text)
+{
+    std::lock_guard<std::mutex> lock(g_asr_mutex);
+    g_asr_text = text;
+}
+
+std::string AsrText()
+{
+    std::lock_guard<std::mutex> lock(g_asr_mutex);
+    return g_asr_text;
+}
+
+// Delivers one "text recognized so far" update exactly as the recognizer's
+// worker thread would.
+bool EmitPartial(const std::string &text)
+{
+    std::function<void(const std::string &)> callback;
+    {
+        std::lock_guard<std::mutex> lock(g_asr_mutex);
+        callback = g_partial_callback;
+    }
+    if (!callback)
+        return false;
+    callback(text);
+    return true;
+}
+
+// OS hook bookkeeping. The service asks the test seam instead of calling
+// SetWindowsHookEx, so no global hook is ever installed by this binary.
+std::atomic<int> g_keyboard_hooks{0};
+std::atomic<int> g_mouse_hooks{0};
+std::atomic<int> g_injected_key_ups{0};
+
+// Notices the service raised (missing model and the like).
+std::mutex g_notice_mutex;
+int g_notice_count = 0;
+VoiceNoticeKind g_last_notice_kind = VoiceNoticeKind::Error;
+
+int NoticeCount()
+{
+    std::lock_guard<std::mutex> lock(g_notice_mutex);
+    return g_notice_count;
+}
+
+VoiceNoticeKind LastNoticeKind()
+{
+    std::lock_guard<std::mutex> lock(g_notice_mutex);
+    return g_last_notice_kind;
+}
+
+// The chat transport double: records every polish request and answers with a
+// canned result. Guarded by g_polish_mutex.
+struct PolishCall
+{
+    ChatProtocol::Kind kind = ChatProtocol::Kind::OpenAi;
+    std::string endpoint;
+    std::string token;
+    std::string payload;
+    long timeout_ms = 0;
+};
+std::mutex g_polish_mutex;
+std::vector<PolishCall> g_polish_calls;
+ChatCompletions::Result g_polish_reply;
+
+void SetPolishReply(const std::string &content)
+{
+    std::lock_guard<std::mutex> lock(g_polish_mutex);
+    g_polish_reply = {};
+    g_polish_reply.content = content;
+}
+
+void SetPolishFailure(ChatCompletions::Failure failure)
+{
+    std::lock_guard<std::mutex> lock(g_polish_mutex);
+    g_polish_reply = {};
+    g_polish_reply.failure = failure;
+    g_polish_reply.detail = "HTTP 500：upstream said no";
+}
+
+std::vector<PolishCall> PolishCalls()
+{
+    std::lock_guard<std::mutex> lock(g_polish_mutex);
+    return g_polish_calls;
+}
+
+void ResetPolish()
+{
+    std::lock_guard<std::mutex> lock(g_polish_mutex);
+    g_polish_calls.clear();
+    g_polish_reply = {};
+    g_polish_reply.failure = ChatCompletions::Failure::Network;
+}
 
 bool InvokeOverlayCancel()
 {
@@ -326,38 +440,54 @@ bool WaitConfigReadAfter(int previous)
     return WaitFor([previous] { return g_config_read_count.load() > previous; });
 }
 
-VoiceInputConfig TestConfig(bool enabled, bool hotkeys)
+// The recognizer is a double keyed by model id: "fake-batch" recognizes after
+// the recording ends (local_asr::Recognize), "fake-streaming" is a streaming
+// session, and "fake-missing" is a model that has not been downloaded.
+VoiceInputConfig TestConfig(bool enabled, const char *mode = "ralt")
 {
     VoiceInputConfig config;
     config.enabled = enabled;
-    config.asr_provider = "openai";
-    config.asr_tokens["openai"] = "test-token";
-    config.hotkey_ralt = hotkeys;
-    config.hotkey_ctrl_f9 = hotkeys;
-    config.hotkey_ctrl_win = hotkeys;
-    config.hotkey_rctrl_ralt = hotkeys;
-    config.hotkey_hold_space_lock = hotkeys;
+    config.hotkey_mode = mode;
+    config.hotkey_hold_space_lock = true;
+    config.local_asr_model = "fake-batch";
     config.start_sound = false;
     config.end_sound = false;
     config.mute_system_audio = false;
     config.polish_text = false;
+    config.commit_mode = "tsf";
     return config;
 }
 
-// Streaming Doubao is the only provider whose recognition runs through Finish,
-// which is what lets a test park the ASR phase. The fake client never opens a
-// network connection. TSF commit mode keeps the commit on the fake IPC path
-// instead of SendInput or the clipboard; Polish stays off.
-VoiceInputConfig TestDoubaoConfig(bool enabled, bool hotkeys)
+// The streaming session is the only recognizer whose result comes out of
+// Finish, which is what lets a test park the ASR phase. TSF commit mode keeps
+// the commit on the fake IPC path instead of SendInput or the clipboard;
+// polishing stays off.
+VoiceInputConfig TestStreamingConfig(bool enabled, const char *mode = "ralt")
 {
-    VoiceInputConfig config = TestConfig(enabled, hotkeys);
-    config.asr_provider = "doubao";
-    config.asr_token = "doubao-test-token";
-    config.asr_tokens["doubao"] = "doubao-test-token";
-    config.asr_endpoint = "wss://voice.invalid.test/never";
-    config.commit_mode = "tsf";
-    config.polish_text = false;
+    VoiceInputConfig config = TestConfig(enabled, mode);
+    config.local_asr_model = "fake-streaming";
     return config;
+}
+
+// Polishing through a user-typed endpoint. Nothing listens there: the chat
+// transport is a double.
+VoiceInputConfig TestPolishConfig(const char *provider, const char *endpoint)
+{
+    VoiceInputConfig config = TestConfig(true);
+    config.polish_text = true;
+    config.polish_provider = provider;
+    config.polish_endpoints[provider] = endpoint;
+    config.polish_models[provider] = "test-model";
+    config.polish_tokens[provider] = "sk-test";
+    return config;
+}
+
+// Publishes a configuration the way a config reload does: the hooks follow the
+// enabled switch and the hotkey mode only after RefreshInputHooks.
+void UseConfig(const VoiceInputConfig &config)
+{
+    SetConfig(config);
+    VoiceInput::RefreshInputHooks();
 }
 
 bool WaitRecording()
@@ -402,6 +532,16 @@ void PressCtrlF9()
     KeyDown(VK_F9);
     KeyUp(VK_F9);
     KeyUp(VK_LCONTROL);
+}
+
+// One middle-button event through the real mouse-hook entry. A non-zero result
+// means the hook swallowed the event.
+LRESULT SendMiddle(bool down, DWORD flags = 0)
+{
+    MSLLHOOKSTRUCT mouse{};
+    mouse.flags = flags;
+    return VoiceInput::Detail::MouseHookProc(HC_ACTION, down ? WM_MBUTTONDOWN : WM_MBUTTONUP,
+                                             reinterpret_cast<LPARAM>(&mouse));
 }
 
 enum class Gesture
@@ -463,6 +603,8 @@ void ReleaseTestKeys()
     KeyUp(VK_LWIN);
     KeyUp(VK_RWIN);
     KeyUp(VK_F9);
+    KeyUp(VK_ESCAPE);
+    SendMiddle(false);
 }
 
 // A Start sent while no recording exists parks in the disabled config read.
@@ -470,7 +612,7 @@ void ReleaseTestKeys()
 // including the action whose effect the test is about.
 bool QueueDisabledStartBarrier()
 {
-    SetConfig(TestConfig(false, true));
+    SetConfig(TestConfig(false));
     BlockNextConfigRead();
     VoiceInput::StartRecording();
     return WaitConfigReadEntered(milliseconds(2000));
@@ -483,7 +625,7 @@ bool QueueDisabledStartBarrier()
 // times out, which is already a failure.
 bool QueueToggleBarrierAllowingBrokenCapture()
 {
-    SetConfig(TestConfig(false, true));
+    SetConfig(TestConfig(false));
     BlockNextConfigRead();
     VoiceInput::ToggleRecording();
     bool reached = WaitConfigReadEntered(milliseconds(2000));
@@ -497,7 +639,7 @@ bool QueueToggleBarrierAllowingBrokenCapture()
 
 void VerifyNextHoldStartsAndStops()
 {
-    SetConfig(TestConfig(true, true));
+    UseConfig(TestConfig(true));
     StartGesture(Gesture::RAlt);
     AllowCaptureStart();
     REQUIRE(WaitRecording());
@@ -510,13 +652,13 @@ void VerifyNextHoldStartsAndStops()
 
 void PreparePendingAsr()
 {
-    SetConfig(TestDoubaoConfig(true, true));
+    UseConfig(TestStreamingConfig(true));
     StartGesture(Gesture::RAlt);
     AllowCaptureStart();
     REQUIRE(WaitRecording());
     REQUIRE(InjectAudioFrames(4800)); // 0.3 s at 16 kHz: more than 0.25 s
     VoiceInput::StopRecording();
-    REQUIRE(WaitDoubaoFinishEntered());
+    REQUIRE(WaitAsrFinishEntered());
     REQUIRE(!VoiceInput::IsRecording());
     // Release the physical key only after recording ended: this posts an idle
     // Stop (filtered by the entry rules) and clears the hook suppression state,
@@ -529,7 +671,7 @@ void ExpectPendingAsrCommit()
 {
     const bool barriered = QueueDisabledStartBarrier();
     ReleaseConfigRead();
-    ReleaseDoubaoFinish();
+    ReleaseAsrFinish();
     REQUIRE(barriered);
     REQUIRE(WaitForResult());
     REQUIRE_EQ(DeliveredText(), std::wstring(kFixedAsrText));
@@ -540,7 +682,7 @@ void ExpectPendingAsrCommit()
 // control queue and capture.start gate are involved.
 void PrepareCapturingAudio()
 {
-    SetConfig(TestDoubaoConfig(true, true));
+    SetConfig(TestStreamingConfig(true));
     ResetCapture();
     VoiceInput::StartRecording();
     REQUIRE(WaitCaptureEntered());
@@ -555,19 +697,21 @@ struct ServiceFixture
     // gate. Negative lifecycle tests below disable it so a teardown Cancel
     // cannot supply the stop/finish they assert absent; cleanup still releases
     // every gate and Shutdown waits for all recognition futures.
-    explicit ServiceFixture(bool cancel_on_teardown = true) : cancel_on_teardown_(cancel_on_teardown)
+    explicit ServiceFixture(bool cancel_on_teardown = true, const char *mode = "ralt")
+        : cancel_on_teardown_(cancel_on_teardown)
     {
-        SetConfig(TestConfig(true, false));
+        SetConfig(TestConfig(true, mode));
         ResetCapture();
         ResetObservations();
         ResetCommit();
-        ResetDoubao();
+        ResetAsr();
+        ResetPolish();
+        // An empty table: tests that want corrections write their own.
+        std::error_code error;
+        std::filesystem::remove(VoiceCorrections::FilePath(), error);
         if (!VoiceInput::Initialize())
             throw std::runtime_error("VoiceInput::Initialize failed");
         VoiceInput::SetImeActive(true);
-        // No OS hook was installed because the initial config disabled every
-        // hotkey. Enable them for the direct handler calls only.
-        SetConfig(TestConfig(true, true));
     }
 
     ~ServiceFixture()
@@ -583,18 +727,17 @@ struct ServiceFixture
         }
         g_config_cv.notify_all();
         {
-            std::lock_guard<std::mutex> lock(g_doubao_mutex);
-            g_doubao_finish_release = true;
+            std::lock_guard<std::mutex> lock(g_asr_mutex);
+            g_asr_finish_release = true;
         }
-        g_doubao_cv.notify_all();
+        g_asr_cv.notify_all();
         {
             std::lock_guard<std::mutex> lock(g_capture_mutex);
             g_capture_release = true;
         }
         g_capture_cv.notify_all();
         NotifyEffects();
-        // The real handler clears the physical-key suppression state that
-        // Shutdown would otherwise release with SendInput.
+        // The real handlers clear the physical-key and middle-button state.
         ReleaseTestKeys();
         if (cancel_on_teardown_)
             VoiceInput::CancelRecording();
@@ -628,7 +771,7 @@ void VerifyQueuedLockedStartIsRetired(QueuedStartEnd action)
     PauseNextIdleQueue();
     ReleaseConfigRead();
     REQUIRE(WaitQueuePaused());
-    SetConfig(TestDoubaoConfig(true, true));
+    SetConfig(TestStreamingConfig(true));
     ResetCapture();
     AllowCaptureStart(); // A broken build must report an attempt, not hang.
 
@@ -653,7 +796,7 @@ void VerifyQueuedLockedStartIsRetired(QueuedStartEnd action)
     REQUIRE(ReleaseQueueAndWaitIdle());
     REQUIRE(!CaptureEntered());
     REQUIRE(!VoiceInput::IsRecording());
-    ReleaseDoubaoFinish();
+    ReleaseAsrFinish();
     REQUIRE(WaitForResult());
     REQUIRE_EQ(DeliveredText(), std::wstring(kFixedAsrText));
     VerifyNextHoldStartsAndStops();
@@ -661,8 +804,18 @@ void VerifyQueuedLockedStartIsRetired(QueuedStartEnd action)
 
 void VerifyDelayedRecordingMessage(bool toggle, bool during_startup)
 {
-    ServiceFixture fixture;
-    StartGesture(Gesture::RAlt);
+    // The hotkey is a single choice now: the toggle variant runs entirely in
+    // ctrl_f9 mode, the hold variant in ralt mode.
+    ServiceFixture fixture(true, toggle ? "ctrl_f9" : "ralt");
+    if (toggle)
+    {
+        ResetCapture();
+        PressCtrlF9();
+        PumpMessages();
+        REQUIRE(WaitCaptureEntered());
+    }
+    else
+        StartGesture(Gesture::RAlt);
     AllowCaptureStart();
     REQUIRE(WaitRecording());
     const int before_cancel = CaptureStopCount();
@@ -785,7 +938,7 @@ TEST_CASE(space_during_startup_locks_and_next_gesture_stops)
 TEST_CASE(failed_start_with_queued_lock_does_not_lock_next_gesture)
 {
     ServiceFixture fixture;
-    SetConfig(TestConfig(false, true));
+    SetConfig(TestConfig(false));
     BlockNextConfigRead();
 
     // The public Start (not a hook call) takes the config gate.
@@ -808,7 +961,7 @@ TEST_CASE(failed_start_with_queued_lock_does_not_lock_next_gesture)
     VoiceInput::StartRecording();
     REQUIRE(WaitConfigReadAfter(before_sentinel));
     EndGesture(Gesture::RAlt);
-    SetConfig(TestConfig(true, true));
+    SetConfig(TestConfig(true));
 
     for (int i = 0; i < 3; ++i)
     {
@@ -886,7 +1039,7 @@ TEST_CASE(plain_hold_release_aborts_startup_and_stops_recording)
 // Ctrl+F9 toggles through the same hook and control queue.
 TEST_CASE(ctrl_f9_toggle_starts_and_stops)
 {
-    ServiceFixture fixture;
+    ServiceFixture fixture(true, "ctrl_f9");
     ResetCapture();
     PressCtrlF9();
     PumpMessages();
@@ -908,6 +1061,9 @@ TEST_CASE(hold_shortcuts_share_gesture_lifecycle)
     ServiceFixture fixture;
     for (const Gesture gesture : {Gesture::RAlt, Gesture::CtrlWin, Gesture::RCtrlRAlt})
     {
+        UseConfig(TestConfig(true, gesture == Gesture::RAlt      ? "ralt"
+                                   : gesture == Gesture::CtrlWin ? "ctrl_win"
+                                                                 : "rctrl_ralt"));
         StartGesture(gesture);
         AllowCaptureStart();
         REQUIRE(WaitRecording());
@@ -1024,14 +1180,14 @@ TEST_CASE(refresh_disabled_aborts_starting_space_locked_capture)
     PumpMessages();
     EndGesture(Gesture::RAlt); // pending lock: release posts no Stop
 
-    SetConfig(TestConfig(false, true));
+    SetConfig(TestConfig(false));
     const int stop_before = CaptureStopCount();
-    VoiceInput::RefreshKeyboardHook();
+    VoiceInput::RefreshInputHooks();
     AllowCaptureStart();
     REQUIRE(WaitFor([stop_before] { return CaptureStopCount() > stop_before; }));
     REQUIRE(!VoiceInput::IsRecording());
 
-    SetConfig(TestConfig(true, true));
+    UseConfig(TestConfig(true));
     StartGesture(Gesture::RAlt);
     AllowCaptureStart();
     REQUIRE(WaitRecording());
@@ -1039,38 +1195,6 @@ TEST_CASE(refresh_disabled_aborts_starting_space_locked_capture)
     const int next_hides = g_hide_count.load();
     EndGesture(Gesture::RAlt);
     REQUIRE(WaitNormalStop(next_stop, next_hides));
-    REQUIRE(!VoiceInput::IsRecording());
-}
-
-// A lock from the previous hold must be gone before Ctrl+F9 restarts within
-// the same physical hold, so releasing the key stops the new recording.
-TEST_CASE(ctrl_f9_restart_with_held_shortcut_stops_on_release)
-{
-    ServiceFixture fixture;
-    StartGesture(Gesture::RAlt);
-    AllowCaptureStart();
-    REQUIRE(WaitRecording());
-
-    PressSpace();
-    PumpMessages();
-    REQUIRE(WaitFor([] { return g_actions_true_count.load() >= 2; }));
-
-    const int first_stop = CaptureStopCount();
-    const int first_hides = g_hide_count.load();
-    PressCtrlF9();
-    REQUIRE(WaitNormalStop(first_stop, first_hides));
-    REQUIRE(!VoiceInput::IsRecording());
-
-    ResetCapture();
-    PressCtrlF9();
-    REQUIRE(WaitCaptureEntered());
-    AllowCaptureStart();
-    REQUIRE(WaitRecording());
-
-    const int second_stop = CaptureStopCount();
-    const int second_hides = g_hide_count.load();
-    EndGesture(Gesture::RAlt);
-    REQUIRE(WaitNormalStop(second_stop, second_hides));
     REQUIRE(!VoiceInput::IsRecording());
 }
 
@@ -1112,8 +1236,8 @@ TEST_CASE(disabled_refresh_during_pending_asr_finish_commits_result)
 {
     ServiceFixture fixture;
     PreparePendingAsr();
-    SetConfig(TestConfig(false, true));
-    VoiceInput::RefreshKeyboardHook();
+    SetConfig(TestConfig(false));
+    VoiceInput::RefreshInputHooks();
     ExpectPendingAsrCommit();
 }
 
@@ -1133,7 +1257,7 @@ TEST_CASE(overlay_cancel_during_pending_asr_finish_discards_result)
 
         const bool barriered = QueueDisabledStartBarrier();
         ReleaseConfigRead();
-        ReleaseDoubaoFinish();
+        ReleaseAsrFinish();
         REQUIRE(barriered);
     }
     REQUIRE_EQ(ResultCount(), 0);
@@ -1155,7 +1279,7 @@ TEST_CASE(cancel_during_capturing_stops_without_finish_or_commit)
     }
     REQUIRE(CaptureStopCount() > stop_before);
     REQUIRE(!VoiceInput::IsRecording());
-    REQUIRE(!DoubaoFinishEntered());
+    REQUIRE(!AsrFinishEntered());
     REQUIRE_EQ(ResultCount(), 0);
 }
 
@@ -1172,7 +1296,7 @@ TEST_CASE(ime_deactivation_during_capturing_discards_without_finish_or_commit)
     }
     REQUIRE(CaptureStopCount() > stop_before);
     REQUIRE(!VoiceInput::IsRecording());
-    REQUIRE(!DoubaoFinishEntered());
+    REQUIRE(!AsrFinishEntered());
     REQUIRE_EQ(ResultCount(), 0);
 }
 
@@ -1182,11 +1306,11 @@ TEST_CASE(disabled_refresh_during_capturing_stops_and_commits_result)
 {
     ServiceFixture fixture;
     PrepareCapturingAudio();
-    SetConfig(TestDoubaoConfig(false, true));
-    VoiceInput::RefreshKeyboardHook();
-    REQUIRE(WaitDoubaoFinishEntered());
+    SetConfig(TestStreamingConfig(false));
+    VoiceInput::RefreshInputHooks();
+    REQUIRE(WaitAsrFinishEntered());
     REQUIRE(!VoiceInput::IsRecording());
-    ReleaseDoubaoFinish();
+    ReleaseAsrFinish();
     REQUIRE(WaitForResult());
     REQUIRE_EQ(DeliveredText(), std::wstring(kFixedAsrText));
 }
@@ -1288,6 +1412,824 @@ TEST_CASE(toggle_stop_during_config_read_does_not_start_capture)
     VerifyNextHoldStartsAndStops();
 }
 
+// ---------------------------------------------------------------------------
+// Single-choice hotkey: the six trigger modes, Esc, Space and the middle button.
+// ---------------------------------------------------------------------------
+namespace
+{
+// The physical gestures a user can make. The two middle-button modes share one.
+enum class Trigger
+{
+    RAlt,
+    CtrlF9,
+    CtrlWin,
+    RCtrlRAlt,
+    MiddleButton
+};
+
+// Presses the gesture's keys in order. Returns whether the hook swallowed any
+// of the events.
+bool PressTrigger(Trigger trigger)
+{
+    LRESULT swallowed = 0;
+    switch (trigger)
+    {
+    case Trigger::RAlt:
+        swallowed |= SendKey(VK_RMENU, true, true);
+        break;
+    case Trigger::CtrlF9:
+        swallowed |= SendKey(VK_LCONTROL, true);
+        swallowed |= SendKey(VK_F9, true);
+        break;
+    case Trigger::CtrlWin:
+        swallowed |= SendKey(VK_LCONTROL, true);
+        swallowed |= SendKey(VK_LWIN, true);
+        break;
+    case Trigger::RCtrlRAlt:
+        swallowed |= SendKey(VK_RCONTROL, true);
+        swallowed |= SendKey(VK_RMENU, true, true);
+        break;
+    case Trigger::MiddleButton:
+        swallowed |= SendMiddle(true);
+        break;
+    }
+    return swallowed != 0;
+}
+
+bool ReleaseTrigger(Trigger trigger)
+{
+    LRESULT swallowed = 0;
+    switch (trigger)
+    {
+    case Trigger::RAlt:
+        swallowed |= SendKey(VK_RMENU, false, true);
+        break;
+    case Trigger::CtrlF9:
+        swallowed |= SendKey(VK_F9, false);
+        swallowed |= SendKey(VK_LCONTROL, false);
+        break;
+    case Trigger::CtrlWin:
+        swallowed |= SendKey(VK_LWIN, false);
+        swallowed |= SendKey(VK_LCONTROL, false);
+        break;
+    case Trigger::RCtrlRAlt:
+        swallowed |= SendKey(VK_RMENU, false, true);
+        swallowed |= SendKey(VK_RCONTROL, false);
+        break;
+    case Trigger::MiddleButton:
+        swallowed |= SendMiddle(false);
+        break;
+    }
+    return swallowed != 0;
+}
+
+// Whether a gesture belongs to a mode. Right Ctrl + right Alt contains a right
+// Alt press, so it also starts a recording in plain ralt mode.
+bool ModeAccepts(VoiceInput::HotkeyMode mode, Trigger trigger)
+{
+    switch (mode)
+    {
+    case VoiceInput::HotkeyMode::RAlt:
+        return trigger == Trigger::RAlt || trigger == Trigger::RCtrlRAlt;
+    case VoiceInput::HotkeyMode::CtrlF9:
+        return trigger == Trigger::CtrlF9;
+    case VoiceInput::HotkeyMode::CtrlWin:
+        return trigger == Trigger::CtrlWin;
+    case VoiceInput::HotkeyMode::RCtrlRAlt:
+        return trigger == Trigger::RCtrlRAlt;
+    case VoiceInput::HotkeyMode::MouseMiddleToggle:
+    case VoiceInput::HotkeyMode::MouseMiddleHold:
+        return trigger == Trigger::MiddleButton;
+    }
+    return false;
+}
+
+// The control thread has crossed everything queued before this call and no
+// capture was started: a Start for the wrong gesture would have parked in the
+// capture gate and kept the sentinel from ever reaching its config read.
+bool NothingStarted(const VoiceInputConfig &restore)
+{
+    const bool barriered = QueueDisabledStartBarrier();
+    const bool entered = CaptureEntered();
+    ReleaseConfigRead();
+    SetConfig(restore);
+    return barriered && !entered && !VoiceInput::IsRecording();
+}
+
+// While a recording is live a Start is a no-op, but it still travels through the
+// control queue: once the queue is idle again, everything enqueued before it has
+// run. (The disabled-Start sentinel cannot be used here: a Start returns before
+// its config read when a recording already exists.)
+bool DrainQueueWhileRecording()
+{
+    PumpMessages();
+    std::unique_lock<std::mutex> lock(g_queue_gate_mutex);
+    const unsigned previous = g_queue_idle_epoch;
+    lock.unlock();
+    VoiceInput::StartRecording();
+    lock.lock();
+    return g_queue_gate_cv.wait_for(lock, std::chrono::seconds(5),
+                                    [previous] { return g_queue_idle_epoch > previous; });
+}
+
+// Starts a recording without any gesture and waits until it is live.
+void StartRecordingDirectly()
+{
+    ResetCapture();
+    VoiceInput::StartRecording();
+    REQUIRE(WaitCaptureEntered());
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+}
+} // namespace
+
+// The hooks installed follow the master switch and the mode: the keyboard hook
+// whenever voice input is on (Esc and Space need it in every mode), the mouse
+// hook only in the two middle-button modes.
+TEST_CASE(input_hooks_follow_enabled_switch_and_mode)
+{
+    {
+        ServiceFixture fixture;
+        REQUIRE_EQ(g_keyboard_hooks.load(), 1);
+        REQUIRE_EQ(g_mouse_hooks.load(), 0);
+        for (const char *mode : {"ctrl_f9", "ctrl_win", "rctrl_ralt"})
+        {
+            UseConfig(TestConfig(true, mode));
+            REQUIRE_EQ(g_keyboard_hooks.load(), 1);
+            REQUIRE_EQ(g_mouse_hooks.load(), 0);
+        }
+        for (const char *mode : {"mouse_middle_toggle", "mouse_middle_hold"})
+        {
+            UseConfig(TestConfig(true, mode));
+            REQUIRE_EQ(g_keyboard_hooks.load(), 1);
+            REQUIRE_EQ(g_mouse_hooks.load(), 1);
+        }
+        // Back to a keyboard mode: the mouse hook goes away.
+        UseConfig(TestConfig(true, "ralt"));
+        REQUIRE_EQ(g_mouse_hooks.load(), 0);
+        // Voice input switched off: neither hook stays.
+        UseConfig(TestConfig(false, "mouse_middle_hold"));
+        REQUIRE_EQ(g_keyboard_hooks.load(), 0);
+        REQUIRE_EQ(g_mouse_hooks.load(), 0);
+        UseConfig(TestConfig(true, "mouse_middle_toggle"));
+        REQUIRE_EQ(g_keyboard_hooks.load(), 1);
+        REQUIRE_EQ(g_mouse_hooks.load(), 1);
+    }
+    // Shutdown removes whatever was installed.
+    REQUIRE_EQ(g_keyboard_hooks.load(), 0);
+    REQUIRE_EQ(g_mouse_hooks.load(), 0);
+}
+
+// Each mode answers to its own gesture and lets every other one through
+// untouched: nothing swallowed, nothing started.
+TEST_CASE(hotkey_modes_are_mutually_exclusive)
+{
+    ServiceFixture fixture;
+    for (const std::string_view mode_id : VoiceInput::HotkeyModeIds())
+    {
+        const std::string mode_name(mode_id);
+        const VoiceInput::HotkeyMode mode = VoiceInput::ParseHotkeyMode(mode_id);
+        const VoiceInputConfig config = TestConfig(true, mode_name.c_str());
+        UseConfig(config);
+        for (const Trigger trigger :
+             {Trigger::RAlt, Trigger::CtrlF9, Trigger::CtrlWin, Trigger::RCtrlRAlt, Trigger::MiddleButton})
+        {
+            if (ModeAccepts(mode, trigger))
+                continue;
+            ResetCapture();
+            const bool pressed = PressTrigger(trigger);
+            // Space does nothing either: no hold is active to lock.
+            const LRESULT space_down = SendKey(VK_SPACE, true);
+            const LRESULT space_up = SendKey(VK_SPACE, false);
+            const bool released = ReleaseTrigger(trigger);
+            PumpMessages();
+            REQUIRE(!pressed);
+            REQUIRE(!released);
+            REQUIRE_EQ(space_down, LRESULT{0});
+            REQUIRE_EQ(space_up, LRESULT{0});
+            REQUIRE(NothingStarted(config));
+        }
+
+        // The mode's own gesture starts a recording and ends it again.
+        const Trigger own = mode == VoiceInput::HotkeyMode::RAlt        ? Trigger::RAlt
+                            : mode == VoiceInput::HotkeyMode::CtrlF9    ? Trigger::CtrlF9
+                            : mode == VoiceInput::HotkeyMode::CtrlWin   ? Trigger::CtrlWin
+                            : mode == VoiceInput::HotkeyMode::RCtrlRAlt ? Trigger::RCtrlRAlt
+                                                                        : Trigger::MiddleButton;
+        ResetCapture();
+        REQUIRE(PressTrigger(own));
+        PumpMessages();
+        REQUIRE(WaitCaptureEntered());
+        AllowCaptureStart();
+        REQUIRE(WaitRecording());
+        const int stop_before = CaptureStopCount();
+        const int hides_before = g_hide_count.load();
+        if (VoiceInput::IsHoldHotkeyMode(mode))
+        {
+            ReleaseTrigger(own);
+        }
+        else
+        {
+            // Toggle modes: releasing does nothing, the second press ends it.
+            ReleaseTrigger(own);
+            REQUIRE(DrainQueueWhileRecording());
+            REQUIRE(VoiceInput::IsRecording());
+            REQUIRE(PressTrigger(own));
+            ReleaseTrigger(own);
+        }
+        REQUIRE(WaitNormalStop(stop_before, hides_before));
+        REQUIRE(!VoiceInput::IsRecording());
+    }
+}
+
+// Esc cancels the recording in every mode. The whole press is swallowed -- the
+// down that cancels, its auto-repeats and the matching up -- and an Esc that
+// has nothing to cancel is left alone.
+TEST_CASE(escape_cancels_recording_in_every_mode)
+{
+    ServiceFixture fixture(false);
+    for (const std::string_view mode_id : VoiceInput::HotkeyModeIds())
+    {
+        const std::string mode_name(mode_id);
+        // The streaming recognizer parks in Finish: reaching it would mean the
+        // recording was finalized instead of discarded.
+        UseConfig(TestStreamingConfig(true, mode_name.c_str()));
+        ResetAsr();
+        ResetCommit();
+
+        // Nothing to cancel: Esc belongs to the application.
+        REQUIRE_EQ(SendKey(VK_ESCAPE, true), LRESULT{0});
+        REQUIRE_EQ(SendKey(VK_ESCAPE, false), LRESULT{0});
+
+        StartRecordingDirectly();
+        REQUIRE(InjectAudioFrames(4800));
+        const int stop_before = CaptureStopCount();
+        REQUIRE_EQ(SendKey(VK_ESCAPE, true), LRESULT{1});
+        PumpMessages();
+        REQUIRE(WaitFor([stop_before] { return CaptureStopCount() > stop_before && !VoiceInput::IsRecording(); }));
+        // The key is still held and auto-repeats after the recording is gone.
+        REQUIRE_EQ(SendKey(VK_ESCAPE, true), LRESULT{1});
+        REQUIRE_EQ(SendKey(VK_ESCAPE, false), LRESULT{1});
+        // The next, separate Esc press passes through again.
+        REQUIRE_EQ(SendKey(VK_ESCAPE, true), LRESULT{0});
+        REQUIRE_EQ(SendKey(VK_ESCAPE, false), LRESULT{0});
+
+        // Discarded, not recognized: Finish was never entered, nothing committed.
+        REQUIRE(QueueDisabledStartBarrier());
+        ReleaseConfigRead();
+        REQUIRE(!AsrFinishEntered());
+        REQUIRE_EQ(ResultCount(), 0);
+    }
+}
+
+// An Esc that was already down when the recording started is not half-swallowed:
+// only a press whose down was swallowed has its up swallowed.
+TEST_CASE(escape_up_is_swallowed_only_with_its_down)
+{
+    ServiceFixture fixture;
+    REQUIRE_EQ(SendKey(VK_ESCAPE, true), LRESULT{0});
+    StartRecordingDirectly();
+    REQUIRE_EQ(SendKey(VK_ESCAPE, false), LRESULT{0});
+    REQUIRE(VoiceInput::IsRecording());
+}
+
+// Space locks a hold recording and is swallowed while the hold is active; with
+// the option off, Space is an ordinary key and releasing the hold stops.
+TEST_CASE(space_lock_applies_to_hold_modes_only_when_enabled)
+{
+    ServiceFixture fixture;
+    VoiceInputConfig unlocked = TestConfig(true, "ralt");
+    unlocked.hotkey_hold_space_lock = false;
+    UseConfig(unlocked);
+    StartGesture(Gesture::RAlt);
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+    REQUIRE_EQ(SendKey(VK_SPACE, true), LRESULT{0});
+    REQUIRE_EQ(SendKey(VK_SPACE, false), LRESULT{0});
+    PumpMessages();
+    int stop_before = CaptureStopCount();
+    int hides_before = g_hide_count.load();
+    EndGesture(Gesture::RAlt);
+    REQUIRE(WaitNormalStop(stop_before, hides_before));
+    REQUIRE(!VoiceInput::IsRecording());
+
+    // The option is read when Space is pressed, so switching it on needs no hook refresh.
+    SetConfig(TestConfig(true, "ralt"));
+    ResetObservations();
+    StartGesture(Gesture::RAlt);
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+    REQUIRE_EQ(SendKey(VK_SPACE, true), LRESULT{1});
+    REQUIRE_EQ(SendKey(VK_SPACE, false), LRESULT{1});
+    PumpMessages();
+    REQUIRE(WaitFor([] { return g_actions_true_count.load() >= 2; }));
+    EndGesture(Gesture::RAlt); // locked: releasing does not stop
+    REQUIRE(DrainQueueWhileRecording());
+    REQUIRE(VoiceInput::IsRecording());
+    stop_before = CaptureStopCount();
+    hides_before = g_hide_count.load();
+    BeginGesture(Gesture::RAlt); // the next press ends the locked recording
+    PumpMessages();
+    REQUIRE(WaitNormalStop(stop_before, hides_before));
+    EndGesture(Gesture::RAlt);
+    REQUIRE(!VoiceInput::IsRecording());
+}
+
+// In the toggle modes there is no hold to lock: Space stays an ordinary key
+// while recording.
+TEST_CASE(space_is_not_swallowed_in_toggle_modes)
+{
+    ServiceFixture fixture;
+    for (const char *mode : {"ctrl_f9", "mouse_middle_toggle"})
+    {
+        UseConfig(TestConfig(true, mode));
+        StartRecordingDirectly();
+        REQUIRE_EQ(SendKey(VK_SPACE, true), LRESULT{0});
+        REQUIRE_EQ(SendKey(VK_SPACE, false), LRESULT{0});
+        const int stop_before = CaptureStopCount();
+        VoiceInput::CancelRecording();
+        REQUIRE(WaitFor([stop_before] { return CaptureStopCount() > stop_before && !VoiceInput::IsRecording(); }));
+    }
+}
+
+// mouse_middle_toggle: a click starts, the next click stops. Down and up are
+// swallowed as a pair.
+TEST_CASE(mouse_middle_toggle_swallows_click_pairs)
+{
+    ServiceFixture fixture(true, "mouse_middle_toggle");
+    ResetCapture();
+    REQUIRE_EQ(SendMiddle(true), LRESULT{1});
+    REQUIRE_EQ(SendMiddle(false), LRESULT{1});
+    PumpMessages();
+    REQUIRE(WaitCaptureEntered());
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+
+    // Other mouse messages never reach the decision at all.
+    MSLLHOOKSTRUCT move{};
+    REQUIRE_EQ(VoiceInput::Detail::MouseHookProc(HC_ACTION, WM_MOUSEMOVE, reinterpret_cast<LPARAM>(&move)), LRESULT{0});
+    REQUIRE_EQ(VoiceInput::Detail::MouseHookProc(HC_ACTION, WM_LBUTTONDOWN, reinterpret_cast<LPARAM>(&move)),
+               LRESULT{0});
+    REQUIRE(DrainQueueWhileRecording());
+    REQUIRE(VoiceInput::IsRecording());
+
+    const int stop_before = CaptureStopCount();
+    const int hides_before = g_hide_count.load();
+    REQUIRE_EQ(SendMiddle(true), LRESULT{1});
+    REQUIRE_EQ(SendMiddle(false), LRESULT{1});
+    PumpMessages();
+    REQUIRE(WaitNormalStop(stop_before, hides_before));
+    REQUIRE(!VoiceInput::IsRecording());
+}
+
+// With the input method inactive and nothing recording, the middle button is
+// not ours: both events pass, and nothing starts.
+TEST_CASE(mouse_middle_passes_through_while_ime_inactive)
+{
+    ServiceFixture fixture;
+    for (const char *mode : {"mouse_middle_toggle", "mouse_middle_hold"})
+    {
+        const VoiceInputConfig config = TestConfig(true, mode);
+        UseConfig(config);
+        VoiceInput::SetImeActive(false);
+        ResetCapture();
+        REQUIRE_EQ(SendMiddle(true), LRESULT{0});
+        REQUIRE_EQ(SendMiddle(false), LRESULT{0});
+        PumpMessages();
+        VoiceInput::SetImeActive(true);
+        REQUIRE(NothingStarted(config));
+    }
+}
+
+// Events injected by other programs are never swallowed and never trigger a
+// recording; they also leave the pairing of the physical button alone.
+TEST_CASE(mouse_middle_ignores_injected_events)
+{
+    ServiceFixture fixture;
+    for (const char *mode : {"mouse_middle_toggle", "mouse_middle_hold"})
+    {
+        const VoiceInputConfig config = TestConfig(true, mode);
+        UseConfig(config);
+        ResetCapture();
+        REQUIRE_EQ(SendMiddle(true, LLMHF_INJECTED), LRESULT{0});
+        REQUIRE_EQ(SendMiddle(false, LLMHF_INJECTED), LRESULT{0});
+        REQUIRE_EQ(SendMiddle(true, LLMHF_LOWER_IL_INJECTED), LRESULT{0});
+        REQUIRE_EQ(SendMiddle(false, LLMHF_LOWER_IL_INJECTED), LRESULT{0});
+        PumpMessages();
+        REQUIRE(NothingStarted(config));
+
+        // A physical press is swallowed and starts recording. An injected up arriving
+        // while the button is held is passed, ends nothing and does not consume the
+        // pairing: the physical up is still swallowed.
+        ResetCapture();
+        REQUIRE_EQ(SendMiddle(true), LRESULT{1});
+        PumpMessages();
+        REQUIRE(WaitCaptureEntered());
+        AllowCaptureStart();
+        REQUIRE(WaitRecording());
+        REQUIRE_EQ(SendMiddle(false, LLMHF_INJECTED), LRESULT{0});
+        REQUIRE(DrainQueueWhileRecording());
+        REQUIRE(VoiceInput::IsRecording());
+        const int stop_before = CaptureStopCount();
+        const int hides_before = g_hide_count.load();
+        REQUIRE_EQ(SendMiddle(false), LRESULT{1});
+        if (std::string(mode) == "mouse_middle_hold")
+        {
+            // The physical release is what ends a hold.
+            REQUIRE(WaitNormalStop(stop_before, hides_before));
+        }
+        else
+        {
+            REQUIRE(DrainQueueWhileRecording());
+            REQUIRE(VoiceInput::IsRecording());
+            VoiceInput::CancelRecording();
+            REQUIRE(WaitFor([stop_before] { return CaptureStopCount() > stop_before && !VoiceInput::IsRecording(); }));
+        }
+    }
+}
+
+// The pairing follows the down, not the state at the time of the up: an up
+// whose down was let through is let through, an up whose down was swallowed is
+// swallowed, whatever happened to the input method in between.
+TEST_CASE(mouse_middle_up_follows_its_down)
+{
+    ServiceFixture fixture;
+    for (const char *mode : {"mouse_middle_toggle", "mouse_middle_hold"})
+    {
+        const VoiceInputConfig config = TestConfig(true, mode);
+        UseConfig(config);
+        ResetCapture();
+
+        // Down while inactive (passed), input method activates before the up.
+        VoiceInput::SetImeActive(false);
+        REQUIRE_EQ(SendMiddle(true), LRESULT{0});
+        VoiceInput::SetImeActive(true);
+        REQUIRE_EQ(SendMiddle(false), LRESULT{0});
+        PumpMessages();
+        REQUIRE(NothingStarted(config));
+
+        // Down while active (swallowed), input method deactivates before the up.
+        ResetCapture();
+        REQUIRE_EQ(SendMiddle(true), LRESULT{1});
+        VoiceInput::SetImeActive(false);
+        REQUIRE_EQ(SendMiddle(false), LRESULT{1});
+        // The press posted its Start / Toggle; let the control thread run it while
+        // the input method is still inactive, and park it once the queue is empty.
+        PauseNextIdleQueue();
+        PumpMessages();
+        REQUIRE(WaitQueuePaused());
+        REQUIRE(!CaptureEntered());
+        REQUIRE(!VoiceInput::IsRecording());
+        ReleaseQueue();
+        VoiceInput::SetImeActive(true);
+        // And the button is not left in a swallowed state: with nothing to do,
+        // the next inactive click passes as a whole.
+        VoiceInput::SetImeActive(false);
+        REQUIRE_EQ(SendMiddle(true), LRESULT{0});
+        REQUIRE_EQ(SendMiddle(false), LRESULT{0});
+        VoiceInput::SetImeActive(true);
+    }
+}
+
+// While a recording is live the middle button stays ours even though the input
+// method lost activation in the meantime: the click is swallowed and asks for the
+// recording to end. (Deactivation queues its own Cancel, which is what actually
+// ends the recording here once the control thread resumes; what this pins is the
+// hook's decision in the window before that -- with nothing recording the same
+// click passes through, see mouse_middle_passes_through_while_ime_inactive.)
+TEST_CASE(mouse_middle_is_handled_while_recording_after_ime_deactivation)
+{
+    for (const char *mode : {"mouse_middle_toggle", "mouse_middle_hold"})
+    {
+        ServiceFixture fixture(true, mode);
+        StartRecordingDirectly();
+        // Park the control thread: a Start is a no-op while recording, and once it
+        // has been taken the queue is idle again.
+        PauseNextIdleQueue();
+        VoiceInput::StartRecording();
+        REQUIRE(WaitQueuePaused());
+        VoiceInput::SetImeActive(false);
+        REQUIRE(VoiceInput::IsRecording());
+        REQUIRE_EQ(SendMiddle(true), LRESULT{1});
+        REQUIRE_EQ(SendMiddle(false), LRESULT{1});
+        PumpMessages();
+        const int stop_before = CaptureStopCount();
+        ReleaseQueue();
+        REQUIRE(WaitFor([stop_before] { return CaptureStopCount() > stop_before && !VoiceInput::IsRecording(); }));
+        VoiceInput::SetImeActive(true);
+    }
+}
+
+// mouse_middle_hold: press to record, release to stop; both events swallowed.
+TEST_CASE(mouse_middle_hold_records_while_pressed)
+{
+    ServiceFixture fixture(true, "mouse_middle_hold");
+    for (int i = 0; i < 2; ++i)
+    {
+        ResetCapture();
+        REQUIRE_EQ(SendMiddle(true), LRESULT{1});
+        PumpMessages();
+        REQUIRE(WaitCaptureEntered());
+        AllowCaptureStart();
+        REQUIRE(WaitRecording());
+        // Keyboard key-ups do not end a mouse hold.
+        KeyDown(VK_LCONTROL);
+        KeyUp(VK_LCONTROL);
+        REQUIRE(DrainQueueWhileRecording());
+        REQUIRE(VoiceInput::IsRecording());
+        const int stop_before = CaptureStopCount();
+        const int hides_before = g_hide_count.load();
+        REQUIRE_EQ(SendMiddle(false), LRESULT{1});
+        REQUIRE(WaitNormalStop(stop_before, hides_before));
+        REQUIRE(!VoiceInput::IsRecording());
+    }
+}
+
+// Releasing the middle button while the start is still initializing aborts it,
+// exactly like releasing a keyboard hold.
+TEST_CASE(mouse_middle_hold_release_aborts_startup)
+{
+    ServiceFixture fixture(true, "mouse_middle_hold");
+    ResetCapture();
+    REQUIRE_EQ(SendMiddle(true), LRESULT{1});
+    PumpMessages();
+    REQUIRE(WaitCaptureEntered());
+    const int abort_stop = CaptureStopCount();
+    REQUIRE_EQ(SendMiddle(false), LRESULT{1});
+    PumpMessages();
+    AllowCaptureStart();
+    REQUIRE(WaitFor([abort_stop] { return CaptureStopCount() > abort_stop; }));
+    REQUIRE(!VoiceInput::IsRecording());
+}
+
+// Space locks a middle-button hold: releasing no longer stops, the next press
+// does, and every one of those button events is swallowed.
+TEST_CASE(mouse_middle_hold_space_lock_then_next_press_stops)
+{
+    ServiceFixture fixture(true, "mouse_middle_hold");
+    ResetCapture();
+    REQUIRE_EQ(SendMiddle(true), LRESULT{1});
+    PumpMessages();
+    REQUIRE(WaitCaptureEntered());
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+
+    REQUIRE_EQ(SendKey(VK_SPACE, true), LRESULT{1});
+    REQUIRE_EQ(SendKey(VK_SPACE, false), LRESULT{1});
+    PumpMessages();
+    REQUIRE(WaitFor([] { return g_actions_true_count.load() >= 2; }));
+    REQUIRE_EQ(SendMiddle(false), LRESULT{1}); // locked: the release does not stop
+    REQUIRE(DrainQueueWhileRecording());
+    REQUIRE(VoiceInput::IsRecording());
+
+    const int stop_before = CaptureStopCount();
+    const int hides_before = g_hide_count.load();
+    REQUIRE_EQ(SendMiddle(true), LRESULT{1}); // the next press ends it
+    PumpMessages();
+    REQUIRE(WaitNormalStop(stop_before, hides_before));
+    REQUIRE_EQ(SendMiddle(false), LRESULT{1});
+    PumpMessages();
+    REQUIRE(!VoiceInput::IsRecording());
+
+    // No stale lock: a fresh press records and its release stops.
+    ResetCapture();
+    REQUIRE_EQ(SendMiddle(true), LRESULT{1});
+    PumpMessages();
+    REQUIRE(WaitCaptureEntered());
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+    const int next_stop = CaptureStopCount();
+    const int next_hides = g_hide_count.load();
+    REQUIRE_EQ(SendMiddle(false), LRESULT{1});
+    REQUIRE(WaitNormalStop(next_stop, next_hides));
+}
+
+// Changing the mode, or switching voice input off, while the middle button is
+// held: the recording is finalized, the mouse hook is gone and no swallow state
+// survives -- the late physical up passes, and so does every later click that
+// is not ours.
+TEST_CASE(mode_change_releases_held_middle_button)
+{
+    for (const bool disable : {false, true})
+    {
+        ServiceFixture fixture(true, "mouse_middle_hold");
+        ResetCapture();
+        REQUIRE_EQ(SendMiddle(true), LRESULT{1});
+        PumpMessages();
+        REQUIRE(WaitCaptureEntered());
+        AllowCaptureStart();
+        REQUIRE(WaitRecording());
+
+        const int stop_before = CaptureStopCount();
+        const int hides_before = g_hide_count.load();
+        UseConfig(disable ? TestConfig(false, "mouse_middle_hold") : TestConfig(true, "ralt"));
+        REQUIRE_EQ(g_mouse_hooks.load(), 0);
+        REQUIRE(WaitNormalStop(stop_before, hides_before));
+        REQUIRE(!VoiceInput::IsRecording());
+        // The physical release arrives after the hook was dropped.
+        REQUIRE_EQ(SendMiddle(false), LRESULT{0});
+
+        // Back in a mouse mode with the input method inactive: a whole click passes.
+        const VoiceInputConfig again = TestConfig(true, "mouse_middle_toggle");
+        UseConfig(again);
+        ResetCapture();
+        VoiceInput::SetImeActive(false);
+        REQUIRE_EQ(SendMiddle(true), LRESULT{0});
+        REQUIRE_EQ(SendMiddle(false), LRESULT{0});
+        VoiceInput::SetImeActive(true);
+        REQUIRE(NothingStarted(again));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Local-only recognition, corrections and polishing.
+// ---------------------------------------------------------------------------
+
+// A model that is not downloaded: the user is sent to the settings page before
+// the microphone is opened.
+TEST_CASE(missing_local_model_shows_settings_notice_without_capture)
+{
+    ServiceFixture fixture;
+    VoiceInputConfig config = TestConfig(true);
+    config.local_asr_model = "fake-missing";
+    UseConfig(config);
+    const int notices_before = NoticeCount();
+    ResetCapture();
+    BeginGesture(Gesture::RAlt);
+    PumpMessages();
+    REQUIRE(WaitFor([notices_before] { return NoticeCount() > notices_before; }));
+    REQUIRE(LastNoticeKind() == VoiceNoticeKind::SettingsNeeded);
+    EndGesture(Gesture::RAlt);
+    PumpMessages();
+    REQUIRE(NothingStarted(config));
+}
+
+// The user's corrections reach all three places text comes out of: the text
+// shown while recognizing, the final recognized text, and the polished text.
+TEST_CASE(corrections_apply_to_partial_final_and_polished_text)
+{
+    ServiceFixture fixture;
+    REQUIRE(VoiceCorrections::Save({{"建全", "健全"}, {"cloud code", "Claude Code"}}));
+
+    // Partial and final text of a streaming recognition.
+    UseConfig(TestStreamingConfig(true));
+    SetAsrText("用 cloud code 建全制度");
+    ReleaseAsrFinish();
+    StartGesture(Gesture::RAlt);
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+    REQUIRE(EmitPartial("用 cloud code 建全"));
+    REQUIRE_EQ(OverlayTranscript(), std::wstring(L"用 Claude Code 健全"));
+    REQUIRE(InjectAudioFrames(4800));
+    EndGesture(Gesture::RAlt);
+    REQUIRE(WaitForResult());
+    REQUIRE_EQ(DeliveredText(), std::wstring(L"用 Claude Code 健全制度"));
+    REQUIRE(PolishCalls().empty());
+
+    // Polishing: the request carries the corrected text, and a wrong word the
+    // model writes back is corrected again before the text is committed.
+    ResetCommit();
+    UseConfig(TestPolishConfig("openai", "http://127.0.0.1:9/v1"));
+    SetAsrText("制度建全");
+    SetPolishReply("<think>先想一想建全</think>\n建全的制度。\n");
+    StartRecordingDirectly();
+    REQUIRE(InjectAudioFrames(4800));
+    VoiceInput::StopRecording();
+    REQUIRE(WaitForResult());
+    REQUIRE_EQ(DeliveredText(), std::wstring(L"健全的制度。"));
+    const std::vector<PolishCall> calls = PolishCalls();
+    REQUIRE_EQ(calls.size(), std::size_t{1});
+    const nlohmann::json body = nlohmann::json::parse(calls[0].payload);
+    REQUIRE_EQ(body.at("messages").at(1).at("content").get<std::string>(),
+               std::string("<asr_text>\n制度健全\n</asr_text>"));
+}
+
+// One polish request per kind, in the shape that kind's API expects, to the
+// address the user typed and nowhere else.
+TEST_CASE(polish_request_matches_the_selected_protocol)
+{
+    ServiceFixture fixture;
+    const auto dictate = [](const VoiceInputConfig &config) {
+        ResetCommit();
+        ResetPolish();
+        SetPolishReply("润色后的文字");
+        UseConfig(config);
+        SetAsrText("口述的原文");
+        StartRecordingDirectly();
+        REQUIRE(InjectAudioFrames(4800));
+        VoiceInput::StopRecording();
+        REQUIRE(WaitForResult());
+        REQUIRE_EQ(DeliveredText(), std::wstring(L"润色后的文字"));
+        const std::vector<PolishCall> calls = PolishCalls();
+        REQUIRE_EQ(calls.size(), std::size_t{1});
+        return calls[0];
+    };
+
+    // OpenAI-compatible: a bare /v1 base is completed, the token is passed on.
+    const VoiceInputConfig openai = TestPolishConfig("openai", " http://192.168.1.10:8000/v1 ");
+    const PolishCall openai_call = dictate(openai);
+    REQUIRE(openai_call.kind == ChatProtocol::Kind::OpenAi);
+    REQUIRE_EQ(openai_call.endpoint, std::string("http://192.168.1.10:8000/v1/chat/completions"));
+    REQUIRE_EQ(openai_call.token, std::string("sk-test"));
+    REQUIRE_EQ(openai_call.timeout_ms, 8000L);
+    const nlohmann::json openai_body = nlohmann::json::parse(openai_call.payload);
+    REQUIRE_EQ(openai_body.at("model").get<std::string>(), std::string("test-model"));
+    REQUIRE_EQ(openai_body.at("stream").get<bool>(), false);
+    REQUIRE_EQ(openai_body.at("messages").size(), std::size_t{2});
+    REQUIRE_EQ(openai_body.at("messages").at(0).at("role").get<std::string>(), std::string("system"));
+    REQUIRE_EQ(openai_body.at("messages").at(0).at("content").get<std::string>(),
+               VoiceInput::ResolvePolishSystemPrompt(openai));
+    REQUIRE_EQ(openai_body.at("messages").at(1).at("role").get<std::string>(), std::string("user"));
+    REQUIRE_EQ(openai_body.at("messages").at(1).at("content").get<std::string>(),
+               std::string("<asr_text>\n口述的原文\n</asr_text>"));
+    REQUIRE_EQ(openai_body.at("max_tokens").get<int>(), VoiceInput::PolishMaxTokens("口述的原文"));
+    REQUIRE(!openai_body.contains("response_format"));
+    REQUIRE(!openai_body.contains("thinking"));
+    REQUIRE(!openai_body.contains("enable_thinking"));
+
+    // Claude: Messages API shape, its own slot; a placeholder token is not a token.
+    VoiceInputConfig claude = TestPolishConfig("claude", "http://10.0.0.8:8080");
+    claude.polish_tokens["claude"] = "<YOUR_POLISH_TOKEN>";
+    claude.polish_prompt_id = "faithful";
+    // The other slot is filled too; it must not be the one that is used.
+    claude.polish_endpoints["openai"] = "http://192.168.1.10:8000/v1";
+    claude.polish_models["openai"] = "other-model";
+    const PolishCall claude_call = dictate(claude);
+    REQUIRE(claude_call.kind == ChatProtocol::Kind::Claude);
+    REQUIRE_EQ(claude_call.endpoint, std::string("http://10.0.0.8:8080/v1/messages"));
+    REQUIRE(claude_call.token.empty());
+    const nlohmann::json claude_body = nlohmann::json::parse(claude_call.payload);
+    REQUIRE_EQ(claude_body.at("model").get<std::string>(), std::string("test-model"));
+    REQUIRE_EQ(claude_body.at("stream").get<bool>(), false);
+    REQUIRE_EQ(claude_body.at("system").get<std::string>(), VoiceInput::ResolvePolishSystemPrompt(claude));
+    REQUIRE_EQ(claude_body.at("max_tokens").get<int>(), VoiceInput::PolishMaxTokens("口述的原文"));
+    REQUIRE_EQ(claude_body.at("messages").size(), std::size_t{1});
+    REQUIRE_EQ(claude_body.at("messages").at(0).at("role").get<std::string>(), std::string("user"));
+    REQUIRE_EQ(claude_body.at("messages").at(0).at("content").get<std::string>(),
+               std::string("<asr_text>\n口述的原文\n</asr_text>"));
+}
+
+// Polishing is optional at every step: switched off, or with the address or
+// the model missing, no request is made at all; a failed or empty reply commits
+// the recognized text unchanged.
+TEST_CASE(polish_is_skipped_or_falls_back_to_recognized_text)
+{
+    ServiceFixture fixture;
+    const auto dictate = [](const VoiceInputConfig &config) {
+        ResetCommit();
+        UseConfig(config);
+        SetAsrText("识别原文");
+        StartRecordingDirectly();
+        REQUIRE(InjectAudioFrames(4800));
+        VoiceInput::StopRecording();
+        REQUIRE(WaitForResult());
+        return DeliveredText();
+    };
+
+    SetPolishReply("不应该出现");
+    VoiceInputConfig off = TestPolishConfig("openai", "http://127.0.0.1:9/v1");
+    off.polish_text = false;
+    REQUIRE_EQ(dictate(off), std::wstring(L"识别原文"));
+
+    VoiceInputConfig no_endpoint = TestPolishConfig("openai", "");
+    REQUIRE_EQ(dictate(no_endpoint), std::wstring(L"识别原文"));
+
+    // Not an http(s) address: there is nothing to fall back to, so no request.
+    VoiceInputConfig bad_endpoint = TestPolishConfig("openai", "192.168.1.10:8000/v1");
+    REQUIRE_EQ(dictate(bad_endpoint), std::wstring(L"识别原文"));
+
+    VoiceInputConfig no_model = TestPolishConfig("claude", "http://127.0.0.1:9");
+    no_model.polish_models["claude"].clear();
+    REQUIRE_EQ(dictate(no_model), std::wstring(L"识别原文"));
+
+    // The selected slot is empty even though the other one is filled.
+    VoiceInputConfig other_slot = TestPolishConfig("openai", "http://127.0.0.1:9/v1");
+    other_slot.polish_provider = "claude";
+    REQUIRE_EQ(dictate(other_slot), std::wstring(L"识别原文"));
+    REQUIRE(PolishCalls().empty());
+
+    // The request was made and failed.
+    const VoiceInputConfig usable = TestPolishConfig("openai", "http://127.0.0.1:9/v1");
+    for (const ChatCompletions::Failure failure :
+         {ChatCompletions::Failure::Network, ChatCompletions::Failure::Timeout, ChatCompletions::Failure::Status,
+          ChatCompletions::Failure::NoContent})
+    {
+        ResetPolish();
+        SetPolishFailure(failure);
+        REQUIRE_EQ(dictate(usable), std::wstring(L"识别原文"));
+        REQUIRE_EQ(PolishCalls().size(), std::size_t{1});
+    }
+
+    // The reply was nothing but reasoning, or an unterminated think block.
+    for (const char *reply : {"<think>只有思考</think>", "<think>被截断的思考", "  \n"})
+    {
+        ResetPolish();
+        SetPolishReply(reply);
+        REQUIRE_EQ(dictate(usable), std::wstring(L"识别原文"));
+        REQUIRE_EQ(PolishCalls().size(), std::size_t{1});
+    }
+}
+
 namespace test
 {
 std::vector<TestCase> &registry()
@@ -1305,6 +2247,14 @@ Registrar::Registrar(const char *name, std::function<void()> fn)
 int main()
 {
     g_test_thread_id = std::this_thread::get_id();
+    // The corrections table lives in the data directory; point it at a scratch
+    // directory so the tests never read or write a real user's table.
+    wchar_t temp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    const std::filesystem::path data_directory =
+        std::filesystem::path(temp) / (L"msime-voice-service-test-" + std::to_wstring(GetCurrentProcessId()));
+    std::filesystem::create_directories(data_directory);
+    _wputenv_s(L"METASEQUOIA_IME_DATA_DIR", data_directory.c_str());
     int failures = 0;
     for (const auto &test_case : test::registry())
     {
@@ -1324,6 +2274,8 @@ int main()
             std::cerr << "[FAIL] " << test_case.name << ": unknown exception\n";
         }
     }
+    std::error_code cleanup;
+    std::filesystem::remove_all(data_directory, cleanup);
     if (failures != 0)
     {
         std::cerr << failures << " test(s) failed\n";
@@ -1348,7 +2300,7 @@ VoiceInputConfig GetConfiguredVoiceInput()
     if (g_block_next_config_read && std::this_thread::get_id() != g_test_thread_id)
     {
         // Only the control thread's one read is gated; test-thread hook calls
-        // and RefreshKeyboardHook must keep working while it is parked.
+        // and RefreshInputHooks must keep working while it is parked.
         g_block_next_config_read = false;
         g_config_read_entered = true;
         g_config_read_waiting = true;
@@ -1380,13 +2332,6 @@ std::wstring string_to_wstring(const std::string &text)
     MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), size);
     return wide;
 }
-
-namespace NetworkProxy
-{
-void ApplyToCurl(CURL *)
-{
-}
-} // namespace NetworkProxy
 
 namespace DiagnosticLog
 {
@@ -1422,6 +2367,36 @@ void ControlQueueCheckpoint(bool idle)
     g_queue_gate_cv.notify_all();
     g_queue_gate_cv.wait(lock, [] { return !g_pause_queue; });
     g_queue_paused = false;
+}
+
+// The handles are only tokens for the bookkeeping: CallNextHookEx ignores its
+// hook argument, and nothing here ever reaches SetWindowsHookEx.
+HHOOK InstallLowLevelHook(int id, HOOKPROC procedure)
+{
+    if (id == WH_KEYBOARD_LL && procedure == KeyboardHookProc)
+    {
+        ++g_keyboard_hooks;
+        return reinterpret_cast<HHOOK>(&g_keyboard_hooks);
+    }
+    if (id == WH_MOUSE_LL && procedure == MouseHookProc)
+    {
+        ++g_mouse_hooks;
+        return reinterpret_cast<HHOOK>(&g_mouse_hooks);
+    }
+    return nullptr;
+}
+
+void RemoveLowLevelHook(HHOOK hook)
+{
+    if (hook == reinterpret_cast<HHOOK>(&g_keyboard_hooks))
+        --g_keyboard_hooks;
+    else if (hook == reinterpret_cast<HHOOK>(&g_mouse_hooks))
+        --g_mouse_hooks;
+}
+
+void InjectKeyUp(WORD)
+{
+    ++g_injected_key_ups;
 }
 } // namespace Detail
 
@@ -1552,8 +2527,13 @@ void WaveOverlay::set_input_level(float)
 {
 }
 
-void WaveOverlay::set_transcript(const std::wstring &)
+void WaveOverlay::set_transcript(const std::wstring &text)
 {
+    {
+        std::lock_guard<std::mutex> lock(g_overlay_mutex);
+        g_overlay_transcript = text;
+    }
+    NotifyEffects();
 }
 
 void WaveOverlay::set_show_transcript(bool)
@@ -1572,8 +2552,14 @@ void WaveOverlay::set_actions_visible(bool visible)
     NotifyEffects();
 }
 
-void ShowVoiceNoticeWindow(VoiceNoticeKind, std::wstring)
+void ShowVoiceNoticeWindow(VoiceNoticeKind kind, std::wstring)
 {
+    {
+        std::lock_guard<std::mutex> lock(g_notice_mutex);
+        ++g_notice_count;
+        g_last_notice_kind = kind;
+    }
+    NotifyEffects();
 }
 
 VoiceResultCard::VoiceResultCard() = default;
@@ -1624,46 +2610,93 @@ void CuePlayer::play_end()
 {
 }
 
-DoubaoAsrClient::DoubaoAsrClient(std::string, bool, std::string, std::string, std::string, bool, bool, bool,
-                                 std::string, TranscriptCallback)
+// ---------------------------------------------------------------------------
+// The local recognizer. Nothing is loaded: readiness, streaming support and the
+// recognized text are decided by the model id in the test configuration.
+// ---------------------------------------------------------------------------
+namespace local_asr
 {
+std::string ReadinessError(const std::string &model_id)
+{
+    return model_id == "fake-missing" ? std::string("model not downloaded") : std::string();
 }
 
-DoubaoAsrClient::~DoubaoAsrClient() = default;
+bool SupportsStreaming(const std::string &model_id)
+{
+    return model_id == "fake-streaming";
+}
 
-bool DoubaoAsrClient::Start()
+RecognitionResult Recognize(const std::vector<float> &, const std::string &, const std::string &)
+{
+    return {AsrText(), {}};
+}
+
+StreamingSession::StreamingSession(std::string model_id, std::string language, PartialCallback on_partial)
+    : model_id_(std::move(model_id)), language_(std::move(language)), on_partial_(std::move(on_partial))
+{
+    std::lock_guard<std::mutex> lock(g_asr_mutex);
+    g_partial_callback = on_partial_;
+    g_partial_owner = this;
+}
+
+StreamingSession::~StreamingSession()
+{
+    // Sessions are destroyed on recognition tasks; an old one must not take a
+    // newer session's callback with it.
+    std::lock_guard<std::mutex> lock(g_asr_mutex);
+    if (g_partial_owner == this)
+    {
+        g_partial_callback = {};
+        g_partial_owner = nullptr;
+    }
+}
+
+bool StreamingSession::Start()
 {
     return true;
 }
 
-void DoubaoAsrClient::PushFloatSamples(const float *, std::size_t)
+void StreamingSession::PushFloatSamples(const float *, std::size_t)
 {
 }
 
-std::string DoubaoAsrClient::Finish()
+std::string StreamingSession::Finish()
 {
     {
-        std::lock_guard<std::mutex> lock(g_doubao_mutex);
-        g_doubao_finish_entered = true;
+        std::lock_guard<std::mutex> lock(g_asr_mutex);
+        g_asr_finish_entered = true;
     }
-    g_doubao_cv.notify_all();
+    g_asr_cv.notify_all();
     NotifyEffects();
-    std::unique_lock<std::mutex> lock(g_doubao_mutex);
-    g_doubao_cv.wait(lock, [] { return g_doubao_finish_release; });
-    return "asr-fixed-result";
+    std::unique_lock<std::mutex> lock(g_asr_mutex);
+    g_asr_cv.wait(lock, [] { return g_asr_finish_release; });
+    return g_asr_text;
 }
 
-std::string DoubaoAsrClient::LastError() const
+std::string StreamingSession::LastError() const
 {
     return {};
 }
 
-void DoubaoAsrClient::Cancel()
+void StreamingSession::Cancel()
 {
 }
+} // namespace local_asr
 
-std::string DoubaoAsrClient::TestCredentials(const std::string &, bool, const std::string &, const std::string &,
-                                             const std::string &)
+// The chat transport. The request is recorded, never sent.
+namespace ChatCompletions
 {
-    return {};
+Result FetchContent(ChatProtocol::Kind kind, const std::string &endpoint, const std::string &token,
+                    const std::string &payload, long timeout_ms, const std::function<bool()> &)
+{
+    std::lock_guard<std::mutex> lock(g_polish_mutex);
+    PolishCall call;
+    call.kind = kind;
+    call.endpoint = endpoint;
+    call.token = token;
+    call.payload = payload;
+    call.timeout_ms = timeout_ms;
+    g_polish_calls.push_back(std::move(call));
+    return g_polish_reply;
 }
+} // namespace ChatCompletions

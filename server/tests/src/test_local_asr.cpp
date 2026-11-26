@@ -82,8 +82,7 @@ void TestCatalog()
     CHECK(std::string(paraformer.archive.name) == "sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2");
     CHECK(std::string(paraformer.root) == "sherpa-onnx-paraformer-zh-small-2024-03-09");
     CHECK(paraformer.archive.size == 77920048);
-    CHECK(std::string(paraformer.archive.sha256) ==
-          "da92b3db5218c5be53aad53e57d1b6e63e7fc98a0e054fbdd6dbe18e9c6b1450");
+    CHECK(std::string(paraformer.archive.sha256) == "da92b3db5218c5be53aad53e57d1b6e63e7fc98a0e054fbdd6dbe18e9c6b1450");
     CHECK(local_asr::SourceUrl(paraformer.archive) ==
           "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
           "sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2");
@@ -270,9 +269,10 @@ void TestRootOverride()
 void TestStreamingSession()
 {
     CHECK(local_asr::SupportsStreaming("x-asr-zh-en-streaming"));
-    // 整句模型里快的两个做伪流式（逐句定稿 + 草稿），Fun-ASR-Nano 太慢不做。
+    // 整句模型里解码快的几个做伪流式（逐句定稿 + 草稿），Fun-ASR-Nano 太慢不做。
     CHECK(local_asr::SupportsStreaming("x-asr-zh-en-offline"));
     CHECK(local_asr::SupportsStreaming("sense-voice-small"));
+    CHECK(local_asr::SupportsStreaming("paraformer-zh-small"));
     CHECK(!local_asr::SupportsStreaming("fun-asr-nano"));
     CHECK(!local_asr::SupportsStreaming(""));
 

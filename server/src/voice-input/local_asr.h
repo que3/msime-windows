@@ -4,12 +4,15 @@
 // shared/voice/LocalAsr.cpp（没有热词）。流式模型录音时边收边解码，识别中的文字经 StreamingSession
 // 的回调实时送出；整句模型录完才整段识别。
 //
-// 运行库不链接：第一次识别时从 <DataDir>/models/voice-asr/runtime/ 用 LoadLibraryEx 载入，载入前
+// 运行库不链接：第一次识别时从模型目录（local_asr::Root()，默认 <DataDir>/models/voice-asr）的 runtime/
+// 用 LoadLibraryEx 载入，载入前
 // 按 local_asr_catalog.h 钉死的大小与 SHA256 逐个校验，校验期间以拒绝写入/删除的共享方式占住文件，
 // 校验与载入之间换不掉。数据目录对用户可写，而 Server 带 uiAccess，不能载入来路不明的 DLL。
-// 运行库一旦载入就不再卸载（缓存的识别器指向它，onnxruntime 也不支持卸载）。
+// 运行库一旦载入就不再卸载（缓存的识别器指向它，onnxruntime 也不支持卸载）：用户之后把模型目录换到
+// 别处，进程里用的仍是已经载入的那一份。
 //
-// 模型载入后留给下一次听写复用，闲置几分钟后由后台线程释放；同一时刻只驻留一个模型。
+// 模型载入后留给下一次听写复用，闲置几分钟后由后台线程释放；同一时刻只驻留一个模型。缓存按模型所在
+// 位置区分，换了模型目录之后不会继续用从旧目录载入的模型。
 
 #include "streaming_asr.h"
 
@@ -33,8 +36,9 @@ struct RecognitionResult
 // 不载入任何东西，只看磁盘：所选模型及其依赖是否都已下载。返回空串表示就绪。
 std::string ReadinessError(const std::string &model_id);
 
-// 所选模型能否边录边出字。流式模型逐字出；SenseVoice 与中英整句是伪流式：VAD 断出一句就识别定稿一句，
-// 正在说的这句每半秒重算一次草稿。Fun-ASR-Nano 解码太慢，反复重算会拖住整机，仍录完再识别。只看目录，不载入。
+// 所选模型能否边录边出字。流式模型逐字出；SenseVoice、中英整句与 Paraformer 是伪流式：VAD 断出一句就
+// 识别定稿一句，正在说的这句每半秒重算一次草稿。Fun-ASR-Nano 解码太慢，反复重算会拖住整机，仍录完再识别。
+// 只看目录，不载入。
 bool SupportsStreaming(const std::string &model_id);
 
 // 边录边出字的一次听写（SupportsStreaming 的模型）。Start 立即返回：运行库与模型在工作线程上载入，

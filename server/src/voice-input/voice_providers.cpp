@@ -103,8 +103,8 @@ std::string UsableToken(std::string_view token)
 
 const std::vector<std::string_view> &HotkeyModeIds()
 {
-    static const std::vector<std::string_view> kIds{"ralt",       "ctrl_f9",             "ctrl_win",
-                                                    "rctrl_ralt", "mouse_middle_toggle", "mouse_middle_hold"};
+    static const std::vector<std::string_view> kIds{
+        "ralt", "ctrl_f9", "ctrl_win", "rctrl_ralt", "mouse_middle_toggle", "mouse_middle_hold"};
     return kIds;
 }
 
@@ -255,6 +255,31 @@ std::string ResolvePolishSystemPrompt(const VoiceInputConfig &config)
 std::string WrapAsrUserMessage(const std::string &asr_text)
 {
     return "<asr_text>\n" + asr_text + "\n</asr_text>";
+}
+
+int PolishMaxTokens(std::string_view asr_text)
+{
+    // 按字符（码点）数估：一个汉字大约一到两个 token，英文一个 token 好几个字母，两倍字符数对两者都够。
+    std::size_t characters = 0;
+    for (const char ch : asr_text)
+    {
+        if ((static_cast<unsigned char>(ch) & 0xC0) != 0x80)
+            ++characters;
+    }
+    constexpr std::size_t kReasoningAllowance = 512;
+    constexpr std::size_t kCeiling = 8192;
+    const std::size_t budget = kReasoningAllowance + characters * 2;
+    return static_cast<int>(budget < kCeiling ? budget : kCeiling);
+}
+
+std::string BuildPolishRequestBody(const PolishSlot &slot, const VoiceInputConfig &config, const std::string &asr_text)
+{
+    ChatProtocol::Request request;
+    request.model = slot.model;
+    request.system = ResolvePolishSystemPrompt(config);
+    request.user = WrapAsrUserMessage(asr_text);
+    request.max_tokens = PolishMaxTokens(asr_text);
+    return ChatProtocol::BuildBody(slot.kind, request);
 }
 
 // ---------------------------------------------------------------------------------------------
