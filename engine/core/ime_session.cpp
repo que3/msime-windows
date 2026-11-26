@@ -333,11 +333,6 @@ int ImeSession::delete_by_pinyin_and_word(SchemeType scheme, std::string pinyin,
     return provider_registry_.delete_by_pinyin_and_word(scheme, std::move(pinyin), std::move(word));
 }
 
-int ImeSession::cache_dynamic_candidate(const std::string &pinyin, const std::string &word, CandidateSource source)
-{
-    return provider_registry_.cache_dynamic_candidate(current_scheme_type(), pinyin, word, source);
-}
-
 std::vector<WordItem> ImeSession::query_raw_candidates(const std::string &raw_input,
                                                        const std::string &raw_input_with_cases)
 {
@@ -386,21 +381,6 @@ void ImeSession::replace_active_raw_input(const std::string &raw_input, const st
         replace_wubi_raw_input(raw_input, raw_input_with_cases);
         return;
     }
-}
-
-int ImeSession::cache_dynamic_candidate_for_current_request(const std::string &word, CandidateSource source)
-{
-    return provider_registry_.cache_dynamic_candidate_for_request(state_.request, word, source);
-}
-
-int ImeSession::apply_dynamic_candidate(const std::string &word, CandidateSource source)
-{
-    const int result = cache_dynamic_candidate_for_current_request(word, source);
-    if (result == 0)
-    {
-        refresh_candidates();
-    }
-    return result;
 }
 
 SchemeType ImeSession::current_scheme_type() const

@@ -1439,8 +1439,6 @@ void ShuangpinDictionary::filter_by_syllable_helpcodes(std::vector<WordItem> &ca
         case CandidateSource::Fallback:
         case CandidateSource::NeuralDesktop:
         case CandidateSource::NeuralKeyboard:
-        // AI 拿到的是去掉反引号段的拼音，不知道约束，结果同样要核。
-        case CandidateSource::AiSuggestion:
             return HelpcodeUtils::count_han_chars(item.word) == HelpcodeUtils::count_utf8_chars(item.word);
         default:
             return false;
@@ -1511,92 +1509,6 @@ void ShuangpinDictionary::reset_cache_if_database_changed()
         reset_cache();
     }
     data_version_ = current_version;
-}
-
-int ShuangpinDictionary::insert_word_to_cached_buffer_series(const std::string &pinyin, const std::string &word,
-                                                             CandidateSource source)
-{
-    (void)0;
-    if (pinyin.empty() || word.empty())
-    {
-        return -1;
-    }
-
-    // 键与 generateSeries 一致：带上当前请求的句中辅助码签名。
-    const std::string cache_key = pinyin + syllable_helpcodes_signature_;
-    auto list = _cached_buffer_series.get(cache_key).value_or(std::vector<WordItem>{});
-
-    // Keep at most one AI suggestion in the series cache for this key.
-    if (source == CandidateSource::AiSuggestion)
-    {
-        list.erase(
-            std::remove_if(list.begin(), list.end(), [source](const WordItem &item) { return item.source == source; }),
-            list.end());
-    }
-
-    const auto exists = std::find_if(list.begin(), list.end(), [&](const WordItem &item) { return item.word == word; });
-    if (exists == list.end())
-    {
-        if (list.empty())
-        {
-            list.emplace_back(pinyin, word, 1, source);
-        }
-        else
-        {
-            const size_t index = source == CandidateSource::AiSuggestion ? std::min<size_t>(2, list.size()) : 1;
-            list.insert(list.begin() + index, WordItem(pinyin, word, 1, source));
-        }
-    }
-
-    _cached_buffer_series.insert(cache_key, list);
-    return 0;
-}
-
-int ShuangpinDictionary::insert_word_to_active_helpcode_cache(const std::string &pinyin, const std::string &word,
-                                                              CandidateSource source,
-                                                              const std::string &double_helpcodes)
-{
-    auto insert_into_cache = [&](auto &cache, const std::string &cache_key) {
-        if (auto opt = cache.get(cache_key))
-        {
-            auto list = opt.value();
-            if (source == CandidateSource::AiSuggestion)
-            {
-                list.erase(std::remove_if(list.begin(), list.end(),
-                                          [source](const WordItem &item) { return item.source == source; }),
-                           list.end());
-            }
-            const auto exists =
-                std::find_if(list.begin(), list.end(), [&](const WordItem &item) { return item.word == word; });
-            if (exists == list.end())
-            {
-                if (list.size() >= 1)
-                {
-                    const size_t index = source == CandidateSource::AiSuggestion ? std::min<size_t>(2, list.size()) : 1;
-                    list.insert(list.begin() + index, WordItem(pinyin, word, 1, source));
-                }
-                else
-                {
-                    list.emplace_back(pinyin, word, 1, source);
-                }
-            }
-            cache.insert(cache_key, list);
-            return true;
-        }
-        return false;
-    };
-
-    if (!double_helpcodes.empty())
-    {
-        return insert_into_cache(_cached_buffer_dbl,
-                                 double_helpcode_cache_key(pinyin, double_helpcodes) + syllable_helpcodes_signature_)
-                   ? 0
-                   : -1;
-    }
-    const bool updated_single = insert_into_cache(_cached_buffer_sgl, pinyin + syllable_helpcodes_signature_);
-    const bool updated_reversed_single =
-        insert_into_cache(_cached_buffer_sgl_reversed, pinyin + syllable_helpcodes_signature_);
-    return updated_single || updated_reversed_single ? 0 : -1;
 }
 
 bool ShuangpinDictionary::is_all_complete_pinyin()

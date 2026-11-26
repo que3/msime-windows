@@ -9,6 +9,8 @@ enum class CandidateSource
 {
     Database,
     UserDatabase,
+    // 不再出现在候选列表里：AI 结果显示在候选窗的 AI 行，由前端自己保存。这个值只用来标记
+    // 「这次上屏来自 AI 行」。枚举值保留原位，后面各项的序号不变。
     AiSuggestion,
     EnglishDictionary,
     QuickPhrase,

@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -79,6 +80,22 @@ bool has_word(const metasequoia::InputSession &session, const std::string &word)
     return std::any_of(session.candidates().begin(), session.candidates().end(),
                        [&](const WordItem &candidate) { return candidate.word == word; });
 }
+
+bool has_source(const metasequoia::InputSession &session, CandidateSource source)
+{
+    return std::any_of(session.candidates().begin(), session.candidates().end(),
+                       [source](const WordItem &candidate) { return candidate.source == source; });
+}
+
+std::vector<std::string> words(const metasequoia::InputSession &session)
+{
+    std::vector<std::string> result;
+    for (const auto &candidate : session.candidates())
+    {
+        result.push_back(candidate.word);
+    }
+    return result;
+}
 } // namespace
 
 int main()
@@ -119,50 +136,42 @@ int main()
                     !query->identity.empty(),
                 "Quanpin exposed the wrong online query state.");
 
-        require(quanpin.apply_online_candidate(*query, "拟", CandidateSource::AiSuggestion),
-                "A current AI candidate was rejected.");
-        require(quanpin.candidates().size() >= 3 && quanpin.candidates()[2].word == "拟" &&
-                    quanpin.candidates()[2].source == CandidateSource::AiSuggestion,
-                "The AI candidate was not inserted in slot three.");
+        // 判定只读：问「这条结果还算不算数」不改候选。候选列表里也不出现 AI 来源的项，AI 结果由前端另存。
+        const auto words_before = words(quanpin);
+        require(quanpin.online_query_is_current(*query), "The query of the live composition was reported stale.");
+        require(words(quanpin) == words_before && !has_source(quanpin, CandidateSource::AiSuggestion),
+                "Checking an online query changed the candidate list.");
 
-        require(quanpin.apply_online_candidate(*query, "呢", CandidateSource::AiSuggestion),
-                "A replacement AI candidate was rejected.");
-        require(quanpin.candidates()[2].word == "呢" && !has_word(quanpin, "拟"),
-                "Replacing an AI candidate left the previous AI row visible.");
-        // 神经整句重排落地时宿主会 reset_cache + recompute 重查一次：AI 行只在 series cache 里，
-        // 会被一并清掉，宿主要拿当前 online_query 回填。重查不能推进请求 generation，否则回填会被拒。
+        // 神经整句重排落地时宿主会 reset_cache + recompute 重查一次。重查不能推进请求 generation：
+        // 还在路上的请求回来时仍然算数，重查后再取的 query 也和它是同一条。
         quanpin.reset_cache();
         quanpin.recompute_candidates();
-        require(!has_word(quanpin, "呢"),
-                "reset_cache no longer drops online rows; the host re-apply in ApplyRescoredOrder is redundant.");
-        const auto recomputed_query = quanpin.online_query();
-        require(recomputed_query &&
-                    quanpin.apply_online_candidate(*recomputed_query, "呢", CandidateSource::AiSuggestion),
-                "The online row could not be restored after a cache reset and recompute.");
-        require(quanpin.apply_online_candidate(*query, "尼", CandidateSource::AiSuggestion),
+        require(quanpin.online_query_is_current(*query),
                 "Recomputing candidates invalidated an in-flight online query.");
-        require(quanpin.apply_online_candidate(*query, "呢", CandidateSource::AiSuggestion) &&
-                    quanpin.candidates()[2].word == "呢" && !has_word(quanpin, "尼"),
-                "The restored online row did not return to slot three.");
-        const auto candidate_count = quanpin.candidates().size();
-        require(!quanpin.apply_online_candidate(*query, "你", CandidateSource::AiSuggestion) &&
-                    quanpin.candidates().size() == candidate_count,
-                "A duplicate local word was treated as a new AI candidate.");
-        require(!quanpin.apply_online_candidate(*query, "bad", CandidateSource::Database),
-                "An unsupported online candidate source was accepted.");
+        const auto recomputed_query = quanpin.online_query();
+        require(recomputed_query && recomputed_query->generation == query->generation &&
+                    recomputed_query->identity == query->identity && quanpin.online_query_is_current(*recomputed_query),
+                "A cache reset and recompute changed the online query of an unchanged composition.");
+
         auto wrong_query = *query;
         wrong_query.identity += "-stale";
-        require(!quanpin.apply_online_candidate(wrong_query, "旧", CandidateSource::AiSuggestion),
-                "A mismatched query identity was accepted.");
+        require(!quanpin.online_query_is_current(wrong_query), "A mismatched query identity was accepted.");
         type(quanpin, "h");
-        require(!quanpin.apply_online_candidate(*query, "迟", CandidateSource::AiSuggestion),
-                "A stale query was accepted after composition changed.");
+        require(!quanpin.online_query_is_current(*query), "A stale query was accepted after composition changed.");
         // ni'h：末段不是完整音节，这样的输入不给 AI 联想用，带着它回来的结果也不收。
         const auto incomplete_query = quanpin.online_query();
         require(!incomplete_query.has_value() ||
-                    (!incomplete_query->ai_eligible &&
-                     !quanpin.apply_online_candidate(*incomplete_query, "你好", CandidateSource::AiSuggestion)),
+                    (!incomplete_query->ai_eligible && !quanpin.online_query_is_current(*incomplete_query)),
                 "An incomplete spelling accepted an AI suggestion.");
+        // 退格回到 ni：字面与发请求时相同，却已经是另一代组合，旧结果仍然过期。
+        require(quanpin.handle_command(metasequoia::Command::Backspace).handled,
+                "Backspace was not handled inside the composition.");
+        const auto retyped_query = quanpin.online_query();
+        require(retyped_query && retyped_query->identity == query->identity && retyped_query->ai_eligible &&
+                    quanpin.online_query_is_current(*retyped_query),
+                "Editing back to complete pinyin did not expose a current online query.");
+        require(!quanpin.online_query_is_current(*query),
+                "Editing back to the same text revived a stale online query.");
 
         metasequoia::InputSession repeated(SchemeType::Quanpin);
         type(repeated, "ni");
@@ -170,32 +179,37 @@ int main()
         require(first_lifetime.has_value(), "The first repeated composition did not expose an online query.");
         require(repeated.handle_command(metasequoia::Command::Cancel).handled,
                 "The first repeated composition was not cancelled.");
+        // 组合取消后没有当前输入，还在路上的结果无处可落。
+        require(!repeated.online_query().has_value() && !repeated.online_query_is_current(*first_lifetime),
+                "A result that arrived after the composition was cancelled was accepted.");
         type(repeated, "ni");
         const auto second_lifetime = repeated.online_query();
-        require(second_lifetime.has_value() &&
-                    repeated.apply_online_candidate(*second_lifetime, "新", CandidateSource::AiSuggestion),
+        require(second_lifetime.has_value() && repeated.online_query_is_current(*second_lifetime),
                 "The current result for a repeated composition was rejected.");
-        require(!repeated.apply_online_candidate(*first_lifetime, "旧", CandidateSource::AiSuggestion) &&
-                    has_word(repeated, "新") && !has_word(repeated, "旧"),
-                "A stale result from an earlier identical composition replaced the current result.");
+        require(!repeated.online_query_is_current(*first_lifetime),
+                "A stale result from an earlier identical composition was accepted.");
+        // 两个会话此刻都停在 ni 上：别的会话发出的请求，输入一模一样也不算数。
+        require(!quanpin.online_query_is_current(*second_lifetime) && !repeated.online_query_is_current(*retyped_query),
+                "Another session's online query was accepted for identical input.");
 
         metasequoia::InputSession autocorrected(SchemeType::Quanpin);
         autocorrected.set_quanpin_autocorrect_types(quanpin::kAutocorrectNeighbor);
         type(autocorrected, "abg");
-        // abg 靠邻键纠错才读成 ang，本身不是完整拼音：这样的输入不给 AI 联想用，带着它回来的结果也不收，
-        // 更不会漏进普通全拼 ang 的缓存。
+        // abg 靠邻键纠错才读成 ang，本身不是完整拼音：这样的输入不给 AI 联想用，带着它回来的结果也不收。
         const auto autocorrected_query = autocorrected.online_query();
         require(autocorrected_query.has_value() && !autocorrected_query->ai_eligible,
                 "Autocorrected Quanpin was offered to the AI provider.");
-        require(has_word(autocorrected, "昂") &&
-                    !autocorrected.apply_online_candidate(*autocorrected_query, "盎", CandidateSource::AiSuggestion) &&
-                    !has_word(autocorrected, "盎"),
+        require(has_word(autocorrected, "昂") && !autocorrected.online_query_is_current(*autocorrected_query),
                 "An autocorrected spelling accepted an AI suggestion.");
         require(autocorrected.handle_command(metasequoia::Command::Cancel).handled,
                 "Autocorrected Quanpin composition was not cancelled.");
+        // 老老实实敲 ang 才适合 AI 联想；纠错那次的请求不会借着同一个读音复活。
         type(autocorrected, "ang");
-        require(!has_word(autocorrected, "盎"),
-                "An autocorrected online candidate leaked into the plain Quanpin cache.");
+        const auto plain_query = autocorrected.online_query();
+        require(plain_query && plain_query->ai_eligible && autocorrected.online_query_is_current(*plain_query),
+                "Plain Quanpin typed after an autocorrected composition was not eligible on its own.");
+        require(!autocorrected.online_query_is_current(*autocorrected_query),
+                "An autocorrected query was accepted for the plain spelling of the same reading.");
 
         metasequoia::InputSession mixed(SchemeType::Quanpin);
         metasequoia::EnglishInputOptions english_options;
@@ -203,13 +217,13 @@ int main()
         require(mixed.set_english_input_options(english_options), "Mixed English options were rejected.");
         type(mixed, "ni");
         const auto mixed_query = mixed.online_query();
-        require(mixed_query.has_value() &&
-                    mixed.apply_online_candidate(*mixed_query, "拟", CandidateSource::AiSuggestion),
-                "An AI candidate was not applied with mixed English enabled.");
-        require(mixed.candidates().size() >= 4 && mixed.candidates()[0].word == "你" &&
-                    mixed.candidates()[2].source == CandidateSource::AiSuggestion &&
-                    mixed.candidates()[3].source == CandidateSource::EnglishDictionary,
-                "Mixed English displaced the AI suggestion from slot three.");
+        require(mixed_query.has_value() && mixed.online_query_is_current(*mixed_query),
+                "Mixed English input did not expose a current online query.");
+        // 混输英文紧跟首个中文候选，列表里只有本地来源；在线结果回来与否都不挪动它们。
+        require(mixed.candidates().size() >= 3 && mixed.candidates()[0].word == "你" &&
+                    mixed.candidates()[1].source == CandidateSource::EnglishDictionary &&
+                    mixed.candidates()[2].word == "倪" && !has_source(mixed, CandidateSource::AiSuggestion),
+                "Mixed English candidates were not in their local order.");
 
         metasequoia::InputSession shuangpin(SchemeType::Shuangpin);
         type(shuangpin, "ni");
@@ -217,12 +231,34 @@ int main()
         require(shuangpin_query.has_value() && shuangpin_query->scheme == SchemeType::Shuangpin &&
                     !shuangpin_query->query_text.empty() && shuangpin_query->ai_eligible,
                 "Complete Shuangpin did not expose an online query.");
-        require(shuangpin.apply_online_candidate(*shuangpin_query, "拟", CandidateSource::AiSuggestion),
-                "Shuangpin did not accept an AI candidate.");
-        require(shuangpin.candidates().size() >= 3 && shuangpin.candidates()[2].source == CandidateSource::AiSuggestion,
-                "The Shuangpin AI suggestion was not inserted in slot three.");
+        require(shuangpin.online_query_is_current(*shuangpin_query), "Shuangpin rejected its own current query.");
         require(shuangpin.handle_character('A').handled && !shuangpin.online_query().has_value(),
                 "Active Shuangpin helpcode input was exposed to online providers.");
+        require(!shuangpin.online_query_is_current(*shuangpin_query),
+                "A query sent before a Shuangpin helpcode was accepted while the helpcode was active.");
+
+        // 切方案会丢弃当前组合：切走、切回再敲出同样的字面，切换之前发出的请求都不再算数。
+        metasequoia::InputSession switched(SchemeType::Quanpin);
+        type(switched, "ni");
+        const auto before_switch = switched.online_query();
+        require(before_switch.has_value(), "Quanpin did not expose an online query before a scheme switch.");
+        switched.switch_scheme(SchemeType::Shuangpin);
+        require(!switched.online_query().has_value() && !switched.online_query_is_current(*before_switch),
+                "An online query survived a scheme switch.");
+        type(switched, "ni");
+        const auto after_switch = switched.online_query();
+        require(after_switch && after_switch->scheme == SchemeType::Shuangpin &&
+                    switched.online_query_is_current(*after_switch) &&
+                    !switched.online_query_is_current(*before_switch),
+                "The other scheme accepted a query sent before the switch.");
+        switched.switch_scheme(SchemeType::Quanpin);
+        type(switched, "ni");
+        const auto switched_back = switched.online_query();
+        require(switched_back && switched_back->identity == before_switch->identity &&
+                    switched.online_query_is_current(*switched_back),
+                "Switching back did not expose a current online query.");
+        require(!switched.online_query_is_current(*before_switch) && !switched.online_query_is_current(*after_switch),
+                "Switching back to the original scheme revived a stale online query.");
 
         metasequoia::InputSession wubi(SchemeType::Wubi);
         type(wubi, "aaaa");
@@ -233,9 +269,14 @@ int main()
                 "A local input mode unexpectedly exposed an online query.");
 
         metasequoia::InputSession dedicated(SchemeType::Quanpin);
+        type(dedicated, "ni");
+        const auto before_dedicated = dedicated.online_query();
+        require(before_dedicated.has_value(), "Quanpin did not expose an online query before dedicated English.");
         dedicated.set_dedicated_english_mode(true);
         type(dedicated, "word");
         require(!dedicated.online_query().has_value(), "Dedicated English unexpectedly exposed an online query.");
+        require(!dedicated.online_query_is_current(*before_dedicated),
+                "A query sent before dedicated English was accepted inside it.");
     }
     catch (const std::exception &error)
     {

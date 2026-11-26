@@ -88,9 +88,6 @@ class QuanpinDictionary
     int update_weight_by_word(std::string word);
     int update_weight_by_pinyin_and_word(std::string pinyin, std::string word);
     int delete_by_pinyin_and_word(std::string pinyin, std::string word);
-    int insert_word_to_series_cache(const std::string &pinyin, const std::string &word, CandidateSource source);
-    int insert_word_to_series_cache(const std::string &raw_input, const std::string &segmentation,
-                                    unsigned autocorrect_types, const std::string &word, CandidateSource source);
 
     std::string search_sentence_from_ime_engine(const std::string &user_pinyin);
 
@@ -210,13 +207,11 @@ class QuanpinDictionary
     std::string build_sql_for_updating_word(std::string pinyin, const std::string &word);
     std::string build_sql_for_deleting_word(std::string pinyin, const std::string &word);
     bool do_validate(const std::string &key, const std::string &jp, const std::string &value);
-    // 写回路径（调频、造词、删词、写整句缓存、建 SQL、校验）去掉分隔符后的重切。按最近一次
+    // 写回路径（调频、造词、删词、建 SQL、校验）去掉分隔符后的重切。按最近一次
     // query 的纠错状态切，写回才会落在查询出的同一个键上：开关关掉时查询按字面切
     // hao'yong'a，这里若仍跑别名层会切成 hao'yong'ga，UPDATE 匹配不到任何行。
     std::vector<quanpin::Segments> cut_for_write(const std::string &pinyin) const;
     void reset_cache_if_database_changed();
-    int insert_word_to_series_cache_key(const std::string &cache_key, const std::string &pinyin,
-                                        const std::string &word, CandidateSource source);
 
   private:
     CircularBuffer<std::string, std::vector<WordItem>> cache_;

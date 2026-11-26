@@ -121,7 +121,6 @@ class InputSession
     // 属于本会话的当前组合（会话、代数、身份、查询串、切分都没变）且这次输入仍适合 AI 联想时为真。
     // 不改动候选：AI 结果显示在候选窗的第二行，由前端自己保存。
     bool online_query_is_current(const OnlineQuery &query) const;
-    bool apply_online_candidate(const OnlineQuery &query, std::string candidate, CandidateSource source);
 
     SchemeType scheme_type() const;
     unsigned quanpin_autocorrect_types() const;
@@ -274,7 +273,6 @@ class InputSession
     int store_user_phrase_from_canonical_pinyin(std::string pinyin, std::string word);
     // 混输组合里五笔与拼音候选共存，删除必须由调用方指明候选自己的方案，不能按会话方案。
     int remove_candidate(std::string pinyin, std::string word, SchemeType scheme);
-    int cache_dynamic_candidate(const std::string &pinyin, const std::string &word, CandidateSource source);
     SelectionTransition advance_composition_after_selection(const std::string &selected_pinyin,
                                                             const std::string &selected_word,
                                                             const std::string &selected_canonical_pinyin,

@@ -161,14 +161,6 @@ std::vector<WordItem> CandidateQueries::mixed(std::vector<WordItem> candidates, 
     }
 
     std::size_t priority_slot = std::min<std::size_t>(1, candidates.size());
-    const auto has_source = [&](CandidateSource source) {
-        return std::any_of(candidates.begin(), candidates.end(),
-                           [source](const WordItem &candidate) { return candidate.source == source; });
-    };
-    if (has_source(CandidateSource::AiSuggestion))
-    {
-        priority_slot = std::min<std::size_t>(3, candidates.size());
-    }
     const auto insert_leading = [&](std::vector<WordItem> &source) {
         if (source.empty())
         {

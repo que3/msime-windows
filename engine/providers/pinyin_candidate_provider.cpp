@@ -1,11 +1,9 @@
 #include "pinyin_candidate_provider.h"
 #include "../core/scheme_type.h"
-#include "../shuangpin/shuangpin_query.h"
-#include "../shuangpin/shuangpin_utils.h"
 
 PinyinCandidateProvider::PinyinCandidateProvider(const ShuangpinProfile &shuangpin_profile,
                                                  metasequoia::RuntimePaths paths)
-    : shuangpin_profile_(shuangpin_profile), quanpin_engine_(paths), shuangpin_engine_(shuangpin_profile, paths)
+    : quanpin_engine_(paths), shuangpin_engine_(shuangpin_profile, paths)
 {
 }
 
@@ -119,16 +117,6 @@ int PinyinCandidateProvider::delete_by_pinyin_and_word(SchemeType scheme, std::s
     return quanpin_engine_.delete_by_pinyin_and_word(std::move(pinyin), std::move(word));
 }
 
-int PinyinCandidateProvider::cache_dynamic_candidate(SchemeType scheme, const std::string &pinyin,
-                                                     const std::string &word, CandidateSource source)
-{
-    if (scheme == SchemeType::Shuangpin)
-    {
-        return shuangpin_engine_.insert_word_to_series_cache(pinyin, word, source);
-    }
-    return quanpin_engine_.insert_word_to_series_cache(pinyin, word, source);
-}
-
 std::optional<WordItem> PinyinCandidateProvider::find_candidate(SchemeType scheme, const std::string &key,
                                                                 const std::string &value)
 {
@@ -140,45 +128,4 @@ std::optional<WordItem> PinyinCandidateProvider::find_candidate(SchemeType schem
         found->scheme = scheme == SchemeType::Shuangpin ? SchemeType::Shuangpin : SchemeType::Quanpin;
     }
     return found;
-}
-
-int PinyinCandidateProvider::cache_dynamic_candidate_for_request(const QueryRequest &request, const std::string &word,
-                                                                 CandidateSource source)
-{
-    if (request.scheme == SchemeType::Quanpin)
-    {
-        return quanpin_engine_.insert_word_to_series_cache(request, word, source);
-    }
-
-    if (request.scheme != SchemeType::Shuangpin)
-    {
-        return -1;
-    }
-
-    if (!request.enable_shuangpin_helpcode)
-    {
-        return shuangpin_engine_.insert_word_to_series_cache(request.raw_input, word, source);
-    }
-
-    const std::string &raw_input_with_cases =
-        request.raw_input_with_cases.empty() ? request.raw_input : request.raw_input_with_cases;
-    const std::string pure_input = shuangpin::remove_manual_delimiters(request.raw_input);
-    const std::string pure_input_with_cases = shuangpin::remove_manual_delimiters(raw_input_with_cases);
-    if (ShuangpinUtil::IsFullHelpMode(pure_input_with_cases, shuangpin_profile_))
-    {
-        return shuangpin_engine_.insert_word_to_active_helpcode_cache(
-            request.raw_input, word, source, ShuangpinUtil::GetFullHelpCodes(pure_input_with_cases));
-    }
-
-    if (pure_input.size() % 2 == 1 && pure_input.size() > 1)
-    {
-        const std::string base_raw_input = pure_input.substr(0, pure_input.size() - 1);
-        const std::string base_raw_segmentation = shuangpin::segment_input(base_raw_input, shuangpin_profile_);
-        if (ShuangpinUtil::is_all_complete_pinyin(base_raw_input, base_raw_segmentation))
-        {
-            return shuangpin_engine_.insert_word_to_active_helpcode_cache(request.raw_input, word, source);
-        }
-    }
-
-    return shuangpin_engine_.insert_word_to_series_cache(request.raw_input, word, source);
 }

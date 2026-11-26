@@ -136,8 +136,4 @@ bool Session::online_query_is_current(const OnlineQuery &query) const
 {
     return impl_->session.online_query_is_current(query);
 }
-bool Session::apply_online_candidate(const OnlineQuery &query, std::string candidate, CandidateSource source)
-{
-    return impl_->session.apply_online_candidate(query, std::move(candidate), source);
-}
 } // namespace metasequoia

@@ -204,7 +204,7 @@ void test_runtime_isolation()
         session.command(Command::MoveEnd);
         require(session.snapshot().candidates.front().word == "你",
                 "Moving back to the end did not restore the full-string decode");
-        require(!session.apply_online_candidate(*query, "旧响应", CandidateSource::AiSuggestion),
+        require(!session.online_query_is_current(*query),
                 "Editing back to the same text accepted an old online response");
         session.command(Command::MoveLeft);
         session.character('\'');
@@ -327,10 +327,11 @@ void test_runtime_isolation()
         require(b.snapshot().candidates.front().word == "妮", "Session B used another resource directory");
         const auto query_a = a.online_query();
         require(query_a.has_value(), "No online request for complete pinyin");
-        require(!b.apply_online_candidate(*query_a, "跨会话建议", CandidateSource::AiSuggestion),
-                "Another session's online response was accepted");
-        require(a.apply_online_candidate(*query_a, "本会话建议", CandidateSource::AiSuggestion),
-                "Own online response was rejected");
+        require(!b.online_query_is_current(*query_a), "Another session's online response was accepted");
+        require(a.online_query_is_current(*query_a), "Own online response was rejected");
+        // 判定不动候选：两个会话仍各自给出自己资源目录里的首选。
+        require(a.snapshot().candidates.front().word == "你" && b.snapshot().candidates.front().word == "妮",
+                "Checking an online response changed a session's candidates");
         a.command(Command::Cancel);
         b.command(Command::Cancel);
         require(a.set_helpcode_schema("lantian") && b.set_helpcode_schema("xiaohe"), "Cannot select helpcodes");

@@ -878,13 +878,6 @@ int InputSession::remove_candidate(std::string pinyin, std::string word, SchemeT
     return engine_.delete_by_pinyin_and_word(scheme, std::move(pinyin), std::move(word));
 }
 
-int InputSession::cache_dynamic_candidate(const std::string &pinyin, const std::string &word, CandidateSource source)
-{
-    const int cache_result = engine_.cache_dynamic_candidate(pinyin, word, source);
-    (void)engine_.cache_dynamic_candidate_for_current_request(word, source);
-    return cache_result;
-}
-
 InputSession::SelectionTransition InputSession::advance_composition_after_selection(
     const std::string &selected_pinyin, const std::string &selected_word, const std::string &selected_canonical_pinyin,
     SchemeType selected_scheme)
