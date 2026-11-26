@@ -16,6 +16,8 @@ export type ClientMessage =
   | { "type": "localAsrModelDelete"; "protocolVersion"?: 1; "data": { "modelId": string } }
   | { "type": "localAsrModelImport"; "protocolVersion"?: 1; "data": { "modelId": string } }
   | { "type": "localAsrModelStatusRequest"; "protocolVersion"?: 1 }
+  | { "type": "localAsrModelDirectoryRequest"; "protocolVersion"?: 1; "data": { "requestId": string; "action": "choose" | "reset" | "open" } }
+  | { "type": "voiceCorrectionsRequest"; "protocolVersion"?: 1; "data": { "requestId": string; "action": "list" | "add" | "delete" | "import" | "readFile" | "export"; "from"?: string; "to"?: string; "text"?: string; "mode"?: "append" | "replace" } }
   | { "type": "neuralModelDownload"; "protocolVersion"?: 1 }
   | { "type": "neuralModelImport"; "protocolVersion"?: 1 }
   | { "type": "neuralModelDelete"; "protocolVersion"?: 1 }
@@ -82,6 +84,8 @@ export type ServerMessage =
   | { "type": "windowState"; "protocolVersion"?: 1; "data": { "isMaximized": boolean } }
   | { "type": "maxButtonEvent"; "protocolVersion"?: 1; "data": { "event": "enter" | "leave" | "down" | "up" | "click" } }
   | { "type": "apiCredentialTestResult"; "protocolVersion"?: 1; "requestId": string; "ok": boolean; "message": string }
+  | { "type": "localAsrModelDirectoryResponse"; "protocolVersion"?: 1; "requestId": string; "action": string; "ok": boolean; "message": string; "cancelled"?: boolean }
+  | { "type": "voiceCorrectionsResponse"; "protocolVersion"?: 1; "requestId": string; "action": string; "ok": boolean; "message": string; "entries"?: Array<{ "from": string; "to": string }>; "imported"?: number; "rejected"?: number; "rejectedLines"?: Array<string>; "text"?: string; "cancelled"?: boolean }
   | { "type": "defaultImeResponse"; "protocolVersion"?: 1; "requestId": string; "action": string; "ok": boolean; "message": string; "enabled"?: boolean; "isDefault"?: boolean }
   | { "type": "gameCompatResponse"; "protocolVersion"?: 1; "requestId": string; "action": string; "ok": boolean; "message": string; "enabled"?: boolean; "name"?: string; "registeredName"?: string; "defaultName"?: string }
   | { "type": "profileIconResponse"; "protocolVersion"?: 1; "requestId": string; "action": string; "ok": boolean; "message": string; "cancelled"?: boolean; "icon"?: string; "iconFile"?: string }
@@ -107,6 +111,8 @@ export type SettingsMessage =
   | { "type": "localAsrModelDelete"; "protocolVersion"?: 1; "data": { "modelId": string } }
   | { "type": "localAsrModelImport"; "protocolVersion"?: 1; "data": { "modelId": string } }
   | { "type": "localAsrModelStatusRequest"; "protocolVersion"?: 1 }
+  | { "type": "localAsrModelDirectoryRequest"; "protocolVersion"?: 1; "data": { "requestId": string; "action": "choose" | "reset" | "open" } }
+  | { "type": "voiceCorrectionsRequest"; "protocolVersion"?: 1; "data": { "requestId": string; "action": "list" | "add" | "delete" | "import" | "readFile" | "export"; "from"?: string; "to"?: string; "text"?: string; "mode"?: "append" | "replace" } }
   | { "type": "neuralModelDownload"; "protocolVersion"?: 1 }
   | { "type": "neuralModelImport"; "protocolVersion"?: 1 }
   | { "type": "neuralModelDelete"; "protocolVersion"?: 1 }
