@@ -123,7 +123,8 @@ sentence_collocation_weak_penalty = -100.0
 sentence_collocation_rear_penalty = -18.0
 
 #
-# 网络代理：模型下载、AI 联想、语音识别等需要联网的功能共用。
+# 网络代理：模型下载、检查更新、数据同步，以及连接到你所填地址的 AI 联想和语音文本润色共用。
+# 语音识别在本机完成，不联网。
 # proxy_mode：system 跟随系统代理设置 / none 不使用代理（直连）/ custom 使用下面的 HTTP 代理。
 # proxy_server：custom 模式的 HTTP 代理地址，形如 127.0.0.1:7890；留空时按 system 处理。
 #

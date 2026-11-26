@@ -562,7 +562,8 @@ VisualPtr BuildAdvancedPage(PageContext &context)
     {
         auto column = std::make_shared<Column>(0.0f);
         column->Add(MakeTitle(L"网络代理"));
-        column->Add(Description(L"语法模型下载、AI 联想和语音识别等联网功能共用这里的设置，修改后立即生效"));
+        column->Add(Description(L"模型下载、检查更新、数据同步，以及连接到你所填地址的 AI 联想和语音文本润色，"
+                                L"都走这里的设置，修改后立即生效"));
         auto options = std::make_shared<Column>(0.0f);
         options->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
         const std::pair<const char *, const wchar_t *> modes[] = {
