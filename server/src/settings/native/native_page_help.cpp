@@ -56,8 +56,9 @@ VisualPtr BuildHelpPage(PageContext &context)
              L"文件夹导入。可以在设置的辅助码分区进行辅助码的开关和切换。打字过程中，全拼使用辅助码需要用大写的字母"
              L"唤起单码和双码辅助。双拼在开启辅助码的状态下默认使用单码辅助，第二个码是大写字母的情况下，则会使用完"
              L"整双码进行筛选。",
-             L"语音识别和 AI 联想需要自行填入 API 和 token。内测期间，将默认使用开发者个人的 api 和 "
-             L"token，仅供测试使用。这些功能需要联网，请用户注意网络问题，需要时可在「高级」页设置网络代理。",
+             L"AI 联想默认关闭。打开后只连接你在「AI 联想」页自己填写的接口地址（OpenAI 兼容接口或 Claude "
+             L"接口，内网地址也可以）：输入法没有内置任何公网服务地址，地址没填就不会发出请求，也没有云候选功能。"
+             L"需要经代理访问时，可在「高级」页设置网络代理。语音输入的识别方式和文本润色在「语音输入」页设置。",
              L"更多功能欢迎自由探索~"});
         auto card = std::make_shared<PaddedSection>(doc, Thickness{28.0f, 24.0f, 28.0f, 26.0f});
         // .default-ime-section { margin-top: 24px } collapses with the 18px below.
