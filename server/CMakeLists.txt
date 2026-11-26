@@ -579,6 +579,9 @@ add_executable(${SETTINGS_EXECUTABLE_NAME} WIN32
     "./src/settings/model_download.h"
     "./src/settings/local_asr_download.cpp"
     "./src/settings/local_asr_download.h"
+    # 语音页的宿主逻辑：模型目录的检查与切换、纠正词的增删与导入导出。
+    "./src/settings/voice_settings_host.cpp"
+    "./src/settings/voice_settings_host.h"
     "./src/voice-input/local_asr_catalog.h"
     "./src/settings/zip_archive.cpp"
     "./src/settings/zip_archive.h"
@@ -636,6 +639,7 @@ add_executable(${SETTINGS_EXECUTABLE_NAME} WIN32
     "./src/settings/native/native_page_skin_common.h"
     "./src/settings/native/native_page_skin_widgets.cpp"
     "./src/settings/native/native_page_voice.cpp"
+    "./src/settings/native/native_page_voice.h"
     "./src/settings/native/native_page_voice_fields.cpp"
     "./src/settings/native/native_page_voice_fields.h"
     "./src/settings/native/native_page_screenkb.cpp"

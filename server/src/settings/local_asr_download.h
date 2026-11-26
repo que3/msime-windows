@@ -9,6 +9,9 @@
 // 应用内下载太慢时，用户可以用浏览器下好任一组件再导入：按 SHA256 认出它是哪个组件，走同一套安装。
 //
 // 状态以磁盘为准，下载态是本进程内存里的 runtime 状态。同一时刻至多一个任务在进行。
+//
+// 所有文件都落在 local_asr::Root() 下，也就是用户在设置页选的模型目录（没选时是默认目录）。一个任务
+// 从开始到结束多次取这个目录，所以任务进行中不允许换目录：设置页在换之前先问 IsBusy()。
 
 #include <Windows.h>
 
@@ -31,6 +34,12 @@ struct ModelStatus
 // 按目录条目逐 id 给出。轻量，绝不联网。
 std::map<std::string, ModelStatus> GetStatuses();
 
+// 有下载、解压或导入正在进行。
+bool IsBusy();
+
+// 忘掉各模型上一次失败的原因。换了模型目录之后调用：那些失败说的是旧目录里的事。
+void ClearErrors();
+
 // 幂等：已就绪或该 id 已在下载时返回 true；其他任务进行中返回 false。
 bool StartDownload(const std::string &model_id);
 
@@ -42,7 +51,7 @@ bool Import(const std::string &model_id, const std::filesystem::path &source);
 std::filesystem::path PromptForFile(HWND owner);
 
 // 删除模型目录。运行库与 VAD 是共用的，不随模型删除（运行库还可能被 Server 载入着）。
-// 该 id 任务进行中拒绝。
+// 该 id 任务进行中拒绝。返回删完之后模型是否已经不算安装（有文件被占用删不掉时为 false）。
 bool Delete(const std::string &model_id);
 
 } // namespace local_asr_download

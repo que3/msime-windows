@@ -8,6 +8,7 @@
 #include "settings/collocation_model.h"
 #include "settings/lattice_model.h"
 #include "settings/local_asr_download.h"
+#include "settings/voice_settings_host.h"
 #include "settings/neural_model.h"
 #include "voice-input/local_asr_catalog.h"
 #include "settings/default_input_method.h"
@@ -587,6 +588,16 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"hotkey_hold_space_lock", voice.hotkey_hold_space_lock},
             {"local_asr_model", voice.local_asr_model},
             {"local_asr_model_dir", voice.local_asr_model_dir},
+            {"local_asr_dir", [] {
+                 // 页面显示的是「实际在用的目录」，不是配置里的原始值：没改过时配置是空串。
+                 const voice_settings_host::ModelDirectoryInfo directory =
+                     voice_settings_host::CurrentModelDirectory();
+                 return nlohmann::json{{"path", directory.path},
+                                       {"defaultPath", directory.default_path},
+                                       {"isDefault", directory.is_default},
+                                       {"writable", directory.writable}};
+             }()},
+            {"local_asr_busy", local_asr_download::IsBusy()},
             {"local_asr_status", [] {
                  nlohmann::json statuses = nlohmann::json::object();
                  for (const auto &[model_id, status] : local_asr_download::GetStatuses())
@@ -605,6 +616,7 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
                      catalog.push_back(nlohmann::json{{"id", entry.id},
                                                       {"title", entry.title},
                                                       {"description", entry.description},
+                                                      {"advantage", entry.advantage},
                                                       {"sizeHint", entry.size_hint},
                                                       {"memoryHint", entry.memory_hint},
                                                       {"license", entry.license},
@@ -615,10 +627,8 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
              }()},
             {"local_asr_runtime_url", local_asr::SourceUrl(local_asr::RuntimeArchive())},
             {"local_asr_vad_url", local_asr::SourceUrl(local_asr::VadModel())},
+            {"polish_text", voice.polish_text},
             {"polish_provider", voice.polish_provider},
-            {"polish_endpoints", voice.polish_endpoints},
-            {"polish_models", voice.polish_models},
-            {"polish_tokens", voice.polish_tokens},
             {"polish_prompt_id", voice.polish_prompt_id},
             {"polish_prompt", voice.polish_prompt},
             {"polish_prompt_custom_1", voice.polish_prompt_custom_1},
@@ -629,7 +639,6 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"end_sound", voice.end_sound},
             {"mute_system_audio", voice.mute_system_audio},
             {"notification_sound", voice.start_sound && voice.end_sound},
-            {"polish_text", voice.polish_text},
             {"stream_inline_preedit", voice.stream_inline_preedit},
             {"commit_mode", voice.commit_mode}}},
           // provider 是 openai / claude；endpoints / models / tokens 以服务商 id 为键，对应
@@ -692,6 +701,20 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
           {"statistics",
            {{"enabled", GetConfiguredStatisticsEnabled()}, {"retention", GetConfiguredStatisticsRetention()}}}}}};
     payload["data"]["voice_input"]["polish_presets"] = std::move(polish_presets);
+    // 润色的地址、模型、Token 按服务商分槽；快照里的键名与 config.toml、configUpdate 的键名相同
+    // （polish_endpoint_openai 等），页面改哪个槽就写哪个键。
+    for (const auto provider : VoiceInput::PolishProviders())
+    {
+        const std::string id(provider);
+        const auto slot = [&id](const std::map<std::string, std::string> &values) {
+            const auto found = values.find(id);
+            return found == values.end() ? std::string() : found->second;
+        };
+        nlohmann::json &voice_json = payload["data"]["voice_input"];
+        voice_json[VoiceInput::PolishEndpointKey(id)] = slot(voice.polish_endpoints);
+        voice_json[VoiceInput::PolishModelKey(id)] = slot(voice.polish_models);
+        voice_json[VoiceInput::PolishTokenKey(id)] = slot(voice.polish_tokens);
+    }
     payload["data"]["helpcode"]["custom_schemas"] = CustomHelpcodeSchemasJson();
     payload["data"]["helpcode"]["custom_directory"] = GetCustomHelpcodeDirectory();
     payload["data"]["input"]["custom_shuangpin_schemas"] = CustomShuangpinSchemasJson();
@@ -1011,6 +1034,9 @@ bool ApplyConfigUpdate(const json::object &data)
     {
         const std::string key = path.substr(12);
         const json::value &value = data.at("value");
+        // 模型目录不能直接落盘：要先确认没有下载在进行、目录建得出来也写得进去。
+        if (key == "local_asr_model_dir")
+            return value.is_string() && voice_settings_host::SetModelDirectory(json::value_to<std::string>(value)).ok;
         if (value.is_bool())
         {
             return SetConfiguredVoiceInputBool(key, json::value_to<bool>(value));
@@ -1330,6 +1356,137 @@ json::object HandleStatsRequest(const json::object &data, HWND hwnd)
     return response;
 }
 
+// 语音页「模型目录」一行的三个按钮。文件夹对话框和资源管理器在 UI 线程上开；真正换目录要写配置，
+// 放到工作队列里做，做完带着新快照一起回给页面。
+void HandleLocalAsrModelDirectoryRequest(HWND hwnd, const json::object &data)
+{
+    const std::string request_id = json::value_to<std::string>(data.at("requestId"));
+    const std::string action = json::value_to<std::string>(data.at("action"));
+    const auto respond = [request_id, action](const voice_settings_host::ActionResult &result) {
+        json::value response = {{"type", "localAsrModelDirectoryResponse"},
+                                {"requestId", request_id},
+                                {"action", action},
+                                {"ok", result.ok},
+                                {"message", result.message},
+                                {"cancelled", result.cancelled},
+                                {"protocolVersion", metasequoia::webview::Version}};
+        if (metasequoia::webview::Validate(response, "server"))
+            PostToPage(string_to_wstring(json::serialize(response)));
+    };
+    if (action == "open")
+    {
+        respond(voice_settings_host::OpenModelDirectory(hwnd));
+        return;
+    }
+    std::string directory;
+    if (action == "choose")
+    {
+        const std::filesystem::path chosen = voice_settings_host::PromptForModelDirectory(hwnd);
+        if (chosen.empty())
+        {
+            voice_settings_host::ActionResult cancelled;
+            cancelled.cancelled = true;
+            respond(cancelled);
+            return;
+        }
+        directory = metasequoia::path_to_utf8(chosen);
+    }
+    // 对话框是模态的，期间窗口可能已经关了。
+    if (!g_worker || g_closing)
+        return;
+    g_worker->Submit([directory, respond]() -> SerialTaskQueue::Completion {
+        const voice_settings_host::ActionResult result = voice_settings_host::SetModelDirectory(directory);
+        auto completion = ConfigCompletion();
+        // 先推快照再回执：页面收到回执时，列表已经是新目录里的状态了。
+        return [result, respond, completion = std::move(completion)] {
+            completion();
+            respond(result);
+        };
+    });
+}
+
+// 语音页的纠正词：读写 <DataDir>\voice_corrections.txt。对话框在 UI 线程上开，文件读写在工作队列里。
+void HandleVoiceCorrectionsRequest(HWND hwnd, const json::object &data)
+{
+    const std::string request_id = json::value_to<std::string>(data.at("requestId"));
+    const std::string action = json::value_to<std::string>(data.at("action"));
+    const auto text_of = [&data](const char *key) {
+        const json::value *value = data.if_contains(key);
+        return value && value->is_string() ? json::value_to<std::string>(*value) : std::string();
+    };
+    const std::string from = text_of("from");
+    const std::string to = text_of("to");
+    const std::string text = text_of("text");
+    const VoiceCorrections::Mode mode =
+        text_of("mode") == "replace" ? VoiceCorrections::Mode::Replace : VoiceCorrections::Mode::Append;
+
+    std::filesystem::path file;
+    if (action == "readFile" || action == "export")
+    {
+        file = action == "readFile" ? voice_settings_host::PromptForCorrectionsFile(hwnd)
+                                    : voice_settings_host::PromptForCorrectionsExport(hwnd);
+        if (!g_worker || g_closing)
+            return;
+    }
+    g_worker->Submit([request_id, action, from, to, text, mode, file]() -> SerialTaskQueue::Completion {
+        voice_settings_host::CorrectionsResult result;
+        try
+        {
+            if (action == "list")
+                result = voice_settings_host::ListCorrections();
+            else if (action == "add")
+                result = voice_settings_host::AddCorrection(from, to);
+            else if (action == "delete")
+                result = voice_settings_host::DeleteCorrection(from);
+            else if (action == "import")
+                result = voice_settings_host::ImportCorrections(text, mode);
+            else if (file.empty())
+                result.cancelled = true;
+            else if (action == "readFile")
+                result = voice_settings_host::ReadCorrectionsFile(file);
+            else
+                result = voice_settings_host::ExportCorrections(file);
+        }
+        catch (...)
+        {
+            result = {};
+            result.message = "操作失败，请重试。";
+        }
+        json::object response = {{"type", "voiceCorrectionsResponse"},
+                                 {"requestId", request_id},
+                                 {"action", action},
+                                 {"ok", result.ok},
+                                 {"message", result.message},
+                                 {"cancelled", result.cancelled},
+                                 {"protocolVersion", metasequoia::webview::Version}};
+        if (result.has_entries)
+        {
+            json::array entries;
+            for (const VoiceCorrections::Entry &entry : result.entries)
+                entries.push_back(json::object{{"from", entry.from}, {"to", entry.to}});
+            response["entries"] = std::move(entries);
+        }
+        if (result.imported >= 0)
+            response["imported"] = result.imported;
+        if (result.rejected >= 0)
+            response["rejected"] = result.rejected;
+        if (!result.rejected_lines.empty())
+        {
+            json::array lines;
+            for (const std::string &line : result.rejected_lines)
+                lines.push_back(json::value(line));
+            response["rejectedLines"] = std::move(lines);
+        }
+        if (result.has_text)
+            response["text"] = result.text;
+        const json::value message = std::move(response);
+        if (!metasequoia::webview::Validate(message, "server"))
+            throw std::runtime_error("Invalid voice corrections response");
+        auto serialized = string_to_wstring(json::serialize(message));
+        return [serialized = std::move(serialized)] { PostToPage(serialized); };
+    });
+}
+
 // The settings window posts its requests as webview-contract client messages, validated here
 // against the same contract as every other surface.
 void HandleClientMessage(HWND hwnd, const std::string &raw)
@@ -1442,6 +1599,14 @@ void HandleClientMessage(HWND hwnd, const std::string &raw)
         else if (type == "localAsrModelStatusRequest")
         {
             PostConfig(false);
+        }
+        else if (type == "localAsrModelDirectoryRequest")
+        {
+            HandleLocalAsrModelDirectoryRequest(hwnd, value.at("data").as_object());
+        }
+        else if (type == "voiceCorrectionsRequest")
+        {
+            HandleVoiceCorrectionsRequest(hwnd, value.at("data").as_object());
         }
         else if (type == "neuralModelDownload")
         {

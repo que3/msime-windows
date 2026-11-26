@@ -1,50 +1,66 @@
-#include "settings/native/native_page_voice_fields.h"
+#include "settings/native/native_page_voice.h"
+
 #include "settings/native/native_page_model_combo.h"
+#include "settings/native/native_page_voice_fields.h"
+#include "settings/native/native_settings_pill.h"
+
+#include "msimeui/DeviceResources.h"
+#include "msimeui/Window.h"
 
 #include <algorithm>
 #include <iterator>
 #include <map>
+#include <set>
 #include <utility>
 
-// partials/voice.html + modules/voice.ts + modules/credential-test.ts
+// 语音输入页。最初移植自 partials/voice.html + modules/voice.ts + modules/credential-test.ts，
+// 后来随「识别只在本机做」重排成六个分区：语音输入、录音快捷键、本地模型、纠正词、文本润色、其他。
+// 页面不碰磁盘也不弹系统对话框：模型状态、模型目录、纠正词都经宿主的消息读写（settings_app.cpp、
+// settings/voice_settings_host.*）。
 namespace native_settings
 {
 using namespace voice_fields;
 
 namespace
 {
-struct ProviderDefaults
+// 录音触发方式，顺序与 VoiceInput::HotkeyModeIds() 一致（测试钉住两边不走样）。
+struct HotkeyChoice
 {
-    const char *endpoint;
-    const char *model;
+    const char *id;
+    const wchar_t *label;
 };
 
-const std::map<std::string, ProviderDefaults> &AsrDefaults()
-{
-    static const std::map<std::string, ProviderDefaults> defaults = {
-        {"doubao", {"wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async", ""}},
-        {"openai", {"https://api.openai.com/v1/audio/transcriptions", "whisper-1"}},
-        {"siliconflow", {"https://api.siliconflow.cn/v1/audio/transcriptions", "FunAudioLLM/SenseVoiceSmall"}},
-        {"groq", {"https://api.groq.com/openai/v1/audio/transcriptions", "whisper-large-v3-turbo"}},
-    };
-    return defaults;
-}
+constexpr HotkeyChoice kHotkeyChoices[] = {
+    {"ralt", L"长按右 Alt，松开结束"},
+    {"ctrl_f9", L"按 Ctrl + F9 开始，再按一次结束"},
+    {"ctrl_win", L"长按 Ctrl + Win，松开结束"},
+    {"rctrl_ralt", L"长按右 Ctrl + 右 Alt，松开结束"},
+    {"mouse_middle_toggle", L"单击鼠标中键开始，再单击结束"},
+    {"mouse_middle_hold", L"按住鼠标中键，松开结束"},
+};
 
-const std::map<std::string, ProviderDefaults> &PolishDefaults()
+// 润色服务商。没有任何内置地址：占位符只是告诉用户该填成什么样子，用的是内网地址的写法。
+struct PolishProviderChoice
 {
-    static const std::map<std::string, ProviderDefaults> defaults = {
-        {"siliconflow", {"https://api.siliconflow.cn/v1/chat/completions", "Qwen/Qwen3-8B"}},
-        {"openai", {"https://api.openai.com/v1/chat/completions", "gpt-4o-mini"}},
-        {"deepseek", {"https://api.deepseek.com/chat/completions", "deepseek-v4-flash"}},
-        {"groq", {"https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile"}},
-    };
-    return defaults;
-}
+    const char *id;
+    const wchar_t *label;
+    const wchar_t *endpointExample;
+};
 
-const std::vector<std::string> kAsrProviders = {"doubao", "openai", "siliconflow", "groq"};
-const std::vector<std::string> kPolishProviders = {"siliconflow", "openai", "deepseek", "groq"};
-// The Server rejects an empty Resource ID, so a cleared field falls back to the hourly 2.0 resource.
-constexpr char kDoubaoDefaultResourceId[] = "volc.seedasr.sauc.duration";
+constexpr PolishProviderChoice kPolishProviders[] = {
+    {"openai", L"OpenAI 兼容", L"例如 http://192.168.1.10:8000/v1/chat/completions"},
+    {"claude", L"Claude", L"例如 http://192.168.1.10:8000/v1/messages"},
+};
+
+const PolishProviderChoice &PolishProviderOf(const std::string &id)
+{
+    for (const PolishProviderChoice &choice : kPolishProviders)
+    {
+        if (id == choice.id)
+            return choice;
+    }
+    return kPolishProviders[0];
+}
 
 // FALLBACK_PRESETS: used until the snapshot brings the Server's built-in prompts.
 struct Preset
@@ -106,6 +122,13 @@ std::string Value(const std::shared_ptr<InputBox> &input)
     return Narrow(Trim(input->GetText()));
 }
 
+// 快照来了也不改正在输入的框：模型下载时每两秒就有一份新快照，不能把用户打到一半的字冲掉。
+void SetUnlessEditing(const std::shared_ptr<InputBox> &input, const std::wstring &text)
+{
+    if (!input->IsFocused())
+        input->SetText(text);
+}
+
 // `.voice-basic-row`: flex, space-between, centered, min-height 44px, padding 5px 0.
 VisualPtr BasicRow(VisualPtr left, VisualPtr right, float minHeight = 44.0f, float paddingY = 5.0f)
 {
@@ -133,22 +156,34 @@ std::shared_ptr<Label> SectionDescription(std::wstring text)
     return label;
 }
 
-// `.voice-description` inside a `.voice-field`: inherits the field's font-weight: 500.
-std::shared_ptr<Label> FieldDescription(std::wstring text)
+std::shared_ptr<Label> Heading(std::wstring text, std::wstring searchDescription = {})
 {
-    TextStyle style = FieldTextStyle(kFontCaption);
-    style.lineHeight = kLineHeightCaption;
-    style.wrap = true;
-    auto label = std::make_shared<Label>(std::move(text), style, TextRole::Muted);
-    label->SetMargin({0.0f, 4.0f, 0.0f, 0.0f});
-    return label;
-}
-
-std::shared_ptr<Label> Heading(std::wstring text)
-{
-    auto title = MakeTitle(std::move(text));
+    auto title = MakeTitle(std::move(text), std::move(searchDescription));
     title->SetMargin({0.0f, 0.0f, 0.0f, 12.0f});
     return title;
+}
+
+// 一行说明或提醒，默认隐藏；有话要说时才占地方。
+struct Notice
+{
+    std::shared_ptr<Label> label;
+    std::shared_ptr<Hideable> box;
+
+    void Set(const std::wstring &text, TextRole role = TextRole::Danger)
+    {
+        label->SetText(text);
+        label->SetRole(role);
+        box->SetVisible(!text.empty());
+    }
+};
+
+Notice MakeNotice(Thickness margin = {0.0f, 8.0f, 0.0f, 0.0f})
+{
+    Notice notice;
+    notice.label = std::make_shared<Label>(L"", CaptionStyle(), TextRole::Danger);
+    notice.box = std::make_shared<Hideable>(notice.label, false);
+    notice.box->SetMargin(margin);
+    return notice;
 }
 
 // `.voice-grid .dropdown-toggle`: full width, min-height 40px, padding 8px 12px.
@@ -170,80 +205,222 @@ std::shared_ptr<Dropdown> MakeGridDropdown(std::vector<DropdownOption> options)
     return dropdown;
 }
 
+// 列表行右侧的小按钮：与相邻页模型行的按钮同款，只是不要 100px 的最小宽度。
+std::shared_ptr<Button> RowButton(const wchar_t *text)
+{
+    auto button = std::make_shared<Button>(text, ButtonKind::Secondary);
+    button->SetMinWidth(60.0f);
+    return button;
+}
+
+// 模型列表的一行：左边是名称与状态，右边是按钮，最右是「?」图标。窗口宽度够时排成一行；
+// 窄到左边不足 kMinInfoWidth 时，把按钮挪到名称下面，「?」留在第一行的右端，两边不会叠在一起
+// （设置窗口最窄能拖到 600 DIP，这时卡片里只剩 300 来宽）。
+class ModelRowLayout : public msimeui::Panel
+{
+  public:
+    static constexpr float kGap = 10.0f;
+    static constexpr float kStackGap = 6.0f;
+    static constexpr float kMinInfoWidth = 250.0f;
+
+    ModelRowLayout(VisualPtr info, VisualPtr actions, VisualPtr tip, float stackedIndent)
+        : stackedIndent_(stackedIndent)
+    {
+        AddChild(std::move(info));
+        AddChild(std::move(actions));
+        AddChild(std::move(tip));
+    }
+
+    bool IsStacked() const
+    {
+        return stacked_;
+    }
+
+    SizeF Measure(const SizeF &availableSize) override
+    {
+        const float width = availableSize.width;
+        tip_ = children_[2]->MeasureInLayout(availableSize);
+        actions_ = children_[1]->MeasureInLayout(availableSize);
+        // 这一行正在下载时按钮全部隐藏，宽度是 0，不必为它留间距。
+        const float actionsSpace = actions_.width > 0.0f ? actions_.width + kGap : 0.0f;
+        const float beside = width - tip_.width - kGap - actionsSpace;
+        stacked_ = actions_.width > 0.0f && beside < kMinInfoWidth;
+        const float infoWidth = std::max(stacked_ ? width - tip_.width - kGap : beside, 0.0f);
+        info_ = {infoWidth, children_[0]->MeasureInLayout({infoWidth, availableSize.height}).height};
+        const float height = stacked_ ? std::max(info_.height, tip_.height) + kStackGap + actions_.height
+                                      : std::max({info_.height, actions_.height, tip_.height});
+        return {width, height};
+    }
+
+    void Arrange(const RectF &finalRect) override
+    {
+        bounds_ = finalRect;
+        const float right = finalRect.x + finalRect.width;
+        if (stacked_)
+        {
+            children_[0]->ArrangeInLayout({finalRect.x, finalRect.y, info_.width, info_.height});
+            children_[2]->ArrangeInLayout({right - tip_.width, finalRect.y, tip_.width, tip_.height});
+            children_[1]->ArrangeInLayout({finalRect.x + stackedIndent_,
+                                           finalRect.y + std::max(info_.height, tip_.height) + kStackGap,
+                                           actions_.width, actions_.height});
+            return;
+        }
+        const auto centered = [&finalRect](const SizeF &size) {
+            return finalRect.y + (finalRect.height - size.height) * 0.5f;
+        };
+        children_[0]->ArrangeInLayout({finalRect.x, centered(info_), info_.width, info_.height});
+        children_[2]->ArrangeInLayout({right - tip_.width, centered(tip_), tip_.width, tip_.height});
+        children_[1]->ArrangeInLayout(
+            {right - tip_.width - kGap - actions_.width, centered(actions_), actions_.width, actions_.height});
+    }
+
+    void Render(msimeui::DeviceResources &dr) override
+    {
+        for (const auto &child : children_)
+            child->Render(dr);
+    }
+
+  private:
+    float stackedIndent_ = 0.0f;
+    bool stacked_ = false;
+    SizeF info_ = {};
+    SizeF actions_ = {};
+    SizeF tip_ = {};
+};
+
+// ---------------------------------------------------------------------------------
+// 页面根：把「页面被显示」「页面被画了一帧」告诉页面。
+// ---------------------------------------------------------------------------------
+
+// 窗口把页面缓存着轮流显示，页面自己不知道此刻在不在屏幕上。显示时窗口会对页面根调 Attach，
+// 在屏幕上时才会被 Render；磁盘状态的刷新就挂在这两个时机上（builder 里不能发请求，见 server/AGENTS.md）。
+class VoicePageRoot : public msimeui::Container
+{
+  public:
+    VoicePageRoot(VisualPtr content, std::function<void()> onShown, std::function<void()> onRendered)
+        : msimeui::Container(std::move(content)), onShown_(std::move(onShown)), onRendered_(std::move(onRendered))
+    {
+    }
+
+    void Attach(msimeui::Window *window) override
+    {
+        msimeui::Container::Attach(window);
+        if (window && onShown_)
+            onShown_();
+    }
+
+    void Render(msimeui::DeviceResources &dr) override
+    {
+        msimeui::Container::Render(dr);
+        if (onRendered_)
+            onRendered_();
+    }
+
+  private:
+    std::function<void()> onShown_;
+    std::function<void()> onRendered_;
+};
+
+// ---------------------------------------------------------------------------------
+// 页面
+// ---------------------------------------------------------------------------------
 struct VoicePage : std::enable_shared_from_this<VoicePage>
 {
-    explicit VoicePage(PageContext &context) : context(context)
+    VoicePage(PageContext &context, VoicePageOptions options) : context(context), options(std::move(options))
     {
     }
 
     PageContext &context;
+    VoicePageOptions options;
     int localWrites = 0;
+    std::shared_ptr<VoicePageRoot> root;
 
-    std::map<std::string, std::string> asrTokens;
-    std::map<std::string, std::string> polishTokens;
-    std::string asrProvider = "doubao";
-    std::string authMode = "api_key";
-    std::string polishProvider = "siliconflow";
-    std::vector<Preset> presets = FallbackPresets();
-    std::string promptId = "cleanup";
-    std::map<std::string, std::string> customPrompts = {{"custom_1", ""}, {"custom_2", ""}, {"custom_3", ""}};
-
+    // 语音输入
     std::shared_ptr<ToggleSwitch> enabled;
-    std::shared_ptr<ToggleSwitch> soundMaster;
-    std::shared_ptr<ToggleSwitch> startSound;
-    std::shared_ptr<ToggleSwitch> endSound;
-    std::shared_ptr<Hideable> soundDetails;
+    std::shared_ptr<StatusPill> statusPill;
 
-    std::shared_ptr<Dropdown> asrProviderDropdown;
-    std::shared_ptr<Dropdown> authModeDropdown;
-    std::shared_ptr<Hideable> authModeField;
-    std::shared_ptr<Hideable> appKeyField;
-    std::shared_ptr<Hideable> asrModelField;
-    std::shared_ptr<Hideable> resourceIdField;
-    std::shared_ptr<Hideable> doubaoOptions;
-    std::shared_ptr<Field> asrTokenField;
-    std::shared_ptr<Hideable> asrTokenBox;
-    std::shared_ptr<Hideable> asrEndpointBox;
-    std::shared_ptr<Hideable> asrTestBox;
+    // 录音快捷键
+    RadioGroup hotkeyGroup;
 
-    // 本地模型（离线识别）
-    std::shared_ptr<Hideable> localBlock;
-    std::shared_ptr<Dropdown> localModelDropdown;
-    std::shared_ptr<Label> localModelInfo;
-    std::shared_ptr<Label> localStatus;
-    std::shared_ptr<Button> localDownload;
-    std::shared_ptr<Button> localImport;
-    std::shared_ptr<Hideable> localImportBox;
-    std::shared_ptr<Hideable> localDeleteBox;
-    std::map<std::string, Json> localCatalog;
-    std::vector<std::string> localOrder;
-    std::string localModel;
-    std::string localModelUrl;
-    std::string localRuntimeUrl;
-    std::string localVadUrl;
-    std::shared_ptr<Hideable> localVadLinkBox;
-    bool localPollPending = false;
+    // 本地模型
+    struct ModelRow
+    {
+        std::string id;
+        std::wstring title;
+        std::string url;
+        bool needsVad = false;
+        std::wstring meta;
+        std::shared_ptr<RadioOption> radio;
+        std::shared_ptr<Label> state;
+        std::shared_ptr<Label> metaLabel;
+        Notice detail;
+        std::shared_ptr<Button> download;
+        std::shared_ptr<Button> import;
+        std::shared_ptr<Button> remove;
+        std::shared_ptr<Hideable> downloadBox;
+        std::shared_ptr<Hideable> importBox;
+        std::shared_ptr<Hideable> removeBox;
+        std::shared_ptr<HelpTip> tip;
+    };
+    std::shared_ptr<Label> directoryPath;
+    std::shared_ptr<Hideable> directoryDefaultTag;
+    std::shared_ptr<Button> directoryChange;
+    std::shared_ptr<Hideable> directoryResetBox;
+    Notice directoryWarning;
+    std::shared_ptr<StatusText> directoryStatus;
+    std::string pendingDirectoryRequest;
+    Notice selectionWarning;
+    std::shared_ptr<Column> modelList;
+    std::vector<ModelRow> modelRows;
+    std::string selectedModel;
+    bool anyBusy = false;
+    std::string linkModelUrl;
+    std::string linkRuntimeUrl;
+    std::string linkVadUrl;
+    std::shared_ptr<Hideable> linkVadBox;
 
-    std::shared_ptr<InputBox> appKey;
-    std::shared_ptr<InputBox> asrModel;
-    std::shared_ptr<InputBox> asrToken;
-    std::shared_ptr<InputBox> asrEndpoint;
-    std::shared_ptr<InputBox> resourceId;
-    std::shared_ptr<InputBox> boostingTableId;
-    std::shared_ptr<Dropdown> doubaoEndpoint;
+    // 模型状态轮询
+    UINT_PTR pollTimer = 0;
+    ULONGLONG lastStatusRequest = 0;
+    ULONGLONG lastShown = 0;
+    bool windowWasActive = false;
 
+    // 纠正词
+    std::shared_ptr<InputBox> correctionFrom;
+    std::shared_ptr<InputBox> correctionTo;
+    std::shared_ptr<PlainButton> correctionAdd;
+    std::shared_ptr<StatusText> correctionStatus;
+    std::shared_ptr<Label> correctionCount;
+    std::shared_ptr<VoiceCorrectionList> correctionList;
+    std::shared_ptr<Hideable> importPanel;
+    std::shared_ptr<InputBox> importText;
+    RadioGroup importMode;
+    std::shared_ptr<Button> importRun;
+    std::shared_ptr<StatusText> importStatus;
+    std::set<std::string> pendingCorrections;
+
+    // 文本润色
+    std::string polishProvider = "openai";
     std::shared_ptr<Dropdown> polishProviderDropdown;
     std::shared_ptr<ModelCombo> polishModel;
     std::shared_ptr<PlainButton> polishFetchButton;
     std::shared_ptr<StatusText> polishFetchStatus;
     std::shared_ptr<InputBox> polishToken;
     std::shared_ptr<InputBox> polishEndpoint;
+    Notice polishHint;
     std::shared_ptr<Dropdown> promptDropdown;
     std::shared_ptr<InputBox> prompt;
     std::string pendingModelFetch;
-
-    std::unique_ptr<CredentialTest> asrTest;
     std::unique_ptr<CredentialTest> polishTest;
+    std::vector<Preset> presets = FallbackPresets();
+    std::string promptId = "cleanup";
+    std::map<std::string, std::string> customPrompts = {{"custom_1", ""}, {"custom_2", ""}, {"custom_3", ""}};
+
+    // 其他
+    std::shared_ptr<ToggleSwitch> soundMaster;
+    std::shared_ptr<ToggleSwitch> startSound;
+    std::shared_ptr<ToggleSwitch> endSound;
+    std::shared_ptr<Hideable> soundDetails;
 
     void Write(const std::string &path, Json value)
     {
@@ -252,6 +429,547 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         ++localWrites;
         context.model.Update(path, std::move(value));
         --localWrites;
+    }
+
+    // ---- 页面是否在屏幕上、模型状态轮询 ----
+
+    bool OnScreen() const
+    {
+        if (options.onScreen)
+            return options.onScreen();
+        msimeui::Window *window = context.host.Window();
+        const HWND hwnd = window ? window->GetHandle() : nullptr;
+        if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd))
+            return false;
+        // 缓存着没显示的页面不挂在任何父节点下面（窗口换页时把它从页面容器里摘掉了）。
+        return root && root->GetParentVisual() != nullptr;
+    }
+
+    // 让宿主重新看一遍磁盘并推一份快照；内容没变时宿主不推。短时间内的重复请求合并掉。
+    void RequestStatus()
+    {
+        const ULONGLONG now = GetTickCount64();
+        if (lastStatusRequest != 0 && now - lastStatusRequest < 250)
+            return;
+        lastStatusRequest = now;
+        context.model.Post("localAsrModelStatusRequest");
+    }
+
+    void ArmPoll()
+    {
+        if (pollTimer)
+            return;
+        std::weak_ptr<VoicePage> weak = weak_from_this();
+        pollTimer = SetTimeout(options.statusPollMs, [weak]() {
+            if (auto page = weak.lock())
+            {
+                page->pollTimer = 0;
+                page->OnPollTick();
+            }
+        });
+    }
+
+    // 模型被别的程序删掉、拷进来，页面都要跟着变：在屏幕上时每隔一会儿问一次；有下载在跑时
+    // 不管在不在屏幕上都问，回到这一页时进度是新的。两样都不是就停下，等下次显示或重绘再续上。
+    // 宿主只在快照有变化时才推送，所以不能指望回包来续约，这里按自己的节奏续。
+    void OnPollTick()
+    {
+        if (!anyBusy && !OnScreen())
+            return;
+        RequestStatus();
+        ArmPoll();
+    }
+
+    // 窗口显示这一页（也包括窗口第一次打开时）。
+    void OnShown()
+    {
+        const ULONGLONG now = GetTickCount64();
+        // 换页时窗口会连着 Attach 两次。
+        if (lastShown != 0 && now - lastShown < 250)
+            return;
+        lastShown = now;
+        RequestStatus();
+        RequestCorrections();
+        ArmPoll();
+    }
+
+    // 页面被画了一帧：说明它在屏幕上。窗口重新激活时会整窗重绘，借这一帧立刻刷新一次，
+    // 用户在资源管理器里删掉模型再切回来，不用等下一轮轮询。
+    void OnRendered()
+    {
+        msimeui::Window *window = context.host.Window();
+        const HWND hwnd = window ? window->GetHandle() : nullptr;
+        const bool active = hwnd && GetForegroundWindow() == hwnd;
+        if (active && !windowWasActive)
+        {
+            // 不在绘制过程中发消息。
+            std::weak_ptr<VoicePage> weak = weak_from_this();
+            SetTimeout(0, [weak]() {
+                if (auto page = weak.lock())
+                    page->RequestStatus();
+            });
+        }
+        windowWasActive = active;
+        ArmPoll();
+    }
+
+    // ---- 语音输入 ----
+
+    const ModelRow *FindRow(const std::string &id) const
+    {
+        for (const ModelRow &row : modelRows)
+        {
+            if (row.id == id)
+                return &row;
+        }
+        return nullptr;
+    }
+
+    const Json *StatusOf(const std::string &id) const
+    {
+        const Json *statuses = context.model.Find("voice_input.local_asr_status");
+        if (!statuses || !statuses->is_object() || !statuses->contains(id))
+            return nullptr;
+        const Json &status = (*statuses)[id];
+        return status.is_object() ? &status : nullptr;
+    }
+
+    static std::string StateOf(const Json *status)
+    {
+        return status ? status->value("state", std::string("absent")) : std::string("absent");
+    }
+
+    static bool IsBusyState(const std::string &state)
+    {
+        return state == "downloading" || state == "extracting" || state == "importing";
+    }
+
+    // 页首的一句话状态，和「本地模型」里的提醒：当前选中的模型不能用时说清楚为什么。
+    void UpdateSummary()
+    {
+        const bool on = context.model.GetBool("voice_input.enabled");
+        const ModelRow *row = FindRow(selectedModel);
+        const std::string state = row ? StateOf(StatusOf(row->id)) : std::string();
+        std::wstring warning;
+        if (modelRows.empty())
+        {
+            statusPill->Set(on ? L"已启用" : L"未启用", on ? "success" : "pending");
+        }
+        else if (!row)
+        {
+            warning = L"还没有选择模型。请在下面选一个，没安装的先点「下载」。";
+            statusPill->Set(on ? L"还没有选择模型" : L"未启用", on ? "error" : "pending");
+        }
+        else if (state == "ready")
+        {
+            statusPill->Set(on ? L"已就绪：" + row->title : L"未启用", on ? "success" : "pending");
+        }
+        else if (IsBusyState(state))
+        {
+            warning = L"当前选择的模型「" + row->title + L"」正在安装，装好后就能用。";
+            statusPill->Set(on ? L"模型正在安装" : L"未启用", "pending");
+        }
+        else
+        {
+            warning = L"当前选择的模型「" + row->title + L"」还没有安装，语音输入暂时用不了。请点它右边的「下载」。";
+            statusPill->Set(on ? L"所选模型未安装" : L"未启用", on ? "error" : "pending");
+        }
+        selectionWarning.Set(warning, row && IsBusyState(state) ? TextRole::Muted : TextRole::Danger);
+    }
+
+    // ---- 本地模型 ----
+
+    void PostDirectory(const char *action)
+    {
+        if (!pendingDirectoryRequest.empty())
+            return;
+        pendingDirectoryRequest = context.model.NewRequestId("model-dir");
+        directoryStatus->Clear();
+        context.model.Post("localAsrModelDirectoryRequest",
+                           Json{{"requestId", pendingDirectoryRequest}, {"action", action}});
+    }
+
+    void OnDirectoryResponse(const Json &message)
+    {
+        if (pendingDirectoryRequest.empty() || message.value("requestId", std::string()) != pendingDirectoryRequest)
+            return;
+        pendingDirectoryRequest.clear();
+        if (message.value("cancelled", false))
+            return;
+        const bool ok = message.value("ok", false);
+        const std::string text = message.value("message", std::string());
+        // 打开文件夹成功时没什么可说的。
+        if (text.empty())
+            directoryStatus->Clear();
+        else
+            directoryStatus->Set(Widen(text), ok ? "success" : "error");
+    }
+
+    void SelectModel(const std::string &id)
+    {
+        selectedModel = id;
+        for (ModelRow &row : modelRows)
+            row.radio->SetChecked(row.id == id);
+        Write("voice_input.local_asr_model", id);
+        UpdateModels();
+    }
+
+    void AddModelRow(const Json &entry)
+    {
+        ModelRow row;
+        row.id = entry["id"].get<std::string>();
+        row.title = Widen(entry.value("title", row.id));
+        row.url = entry.value("url", std::string());
+        row.needsVad = entry.value("needsVad", false);
+        const std::string size = entry.value("sizeHint", std::string());
+        const std::string memory = entry.value("memoryHint", std::string());
+        if (!size.empty())
+            row.meta = L"下载" + Widen(size);
+        if (!memory.empty())
+            row.meta += (row.meta.empty() ? L"" : L" · ") + (L"运行时内存" + Widen(memory));
+
+        const std::string id = row.id;
+        const std::wstring title = row.title;
+        SettingsModel *model = &context.model;
+        row.radio = std::make_shared<RadioOption>(row.title, false);
+        row.radio->SetOnSelected([this, id]() { SelectModel(id); });
+
+        // 单选圈占 5 + 20 + 3，再隔 10 才是标题：第二行跟标题左对齐。
+        constexpr float kTextIndent = 38.0f;
+        TextStyle stateStyle = CaptionStyle();
+        stateStyle.wrap = false;
+        row.state = std::make_shared<Label>(L"未安装", stateStyle, TextRole::Muted);
+        // 大小与内存那一段占剩下的宽度，窄窗口里自己折行，不伸到右边的按钮下面去。
+        row.metaLabel = std::make_shared<Label>(row.meta.empty() ? std::wstring() : L"· " + row.meta, CaptionStyle(),
+                                                TextRole::Muted);
+        auto second = std::make_shared<Row>(6.0f);
+        second->SetAlign(Row::Align::Start);
+        second->SetMargin({kTextIndent, 0.0f, 0.0f, 0.0f});
+        second->Add(row.state);
+        second->Add(row.metaLabel, 1.0f);
+        row.detail = MakeNotice({kTextIndent, 0.0f, 0.0f, 0.0f});
+
+        auto info = std::make_shared<Column>(0.0f);
+        info->Add(row.radio);
+        info->Add(second);
+        info->Add(row.detail.box);
+
+        row.download = RowButton(L"下载");
+        row.download->SetOnClick([this, model, id]() {
+            // 还没选过模型时，下载哪个就用哪个，免得装好了还要回来再点一次。
+            if (!FindRow(selectedModel))
+                SelectModel(id);
+            model->Post("localAsrModelDownload", Json{{"modelId", id}});
+        });
+        row.import = RowButton(L"导入…");
+        row.import->SetOnClick([model, id]() { model->Post("localAsrModelImport", Json{{"modelId", id}}); });
+        row.remove = RowButton(L"删除");
+        row.remove->SetOnClick([this, model, id, title]() {
+            context.host.Confirm(L"删除本地语音模型“" + title + L"”？以后要用需要重新下载。",
+                                 [model, id](bool confirmed) {
+                                     if (confirmed)
+                                         model->Post("localAsrModelDelete", Json{{"modelId", id}});
+                                 });
+        });
+        row.downloadBox = std::make_shared<Hideable>(row.download, true);
+        row.importBox = std::make_shared<Hideable>(row.import, true);
+        row.removeBox = std::make_shared<Hideable>(row.remove, false);
+        auto actions = std::make_shared<Row>(8.0f);
+        actions->Add(row.downloadBox);
+        actions->Add(row.importBox);
+        actions->Add(row.removeBox);
+
+        row.tip = std::make_shared<HelpTip>(Widen(entry.value("advantage", std::string())));
+        row.tip->SetHoverDelay(options.tipHoverDelayMs);
+
+        auto line = std::make_shared<ModelRowLayout>(info, actions, row.tip, kTextIndent);
+        if (!modelRows.empty())
+            modelList->Add(std::make_shared<Divider>(Divider::Kind::Option));
+        modelList->Add(std::make_shared<MinHeight>(line, 0.0f, Thickness{0.0f, 9.0f, 0.0f, 9.0f}));
+        modelRows.push_back(std::move(row));
+    }
+
+    // 按当前快照刷新每一行：状态文字、哪些按钮可见、哪些能点。
+    void UpdateModels()
+    {
+        const bool hostBusy = context.model.GetBool("voice_input.local_asr_busy");
+        anyBusy = hostBusy;
+        for (const ModelRow &row : modelRows)
+            anyBusy = anyBusy || IsBusyState(StateOf(StatusOf(row.id)));
+
+        for (ModelRow &row : modelRows)
+        {
+            const Json *status = StatusOf(row.id);
+            const std::string state = StateOf(status);
+            const bool installed = status && status->value("modelInstalled", false);
+            const bool busy = IsBusyState(state);
+            std::wstring text = L"未安装";
+            std::wstring detail;
+            TextRole role = TextRole::Muted;
+            if (state == "ready")
+            {
+                text = L"已安装";
+                role = TextRole::Primary;
+            }
+            else if (state == "downloading")
+            {
+                text = L"下载中 " + std::to_wstring(status->value("progress", 0)) + L"%";
+                role = TextRole::Accent;
+            }
+            else if (state == "extracting")
+            {
+                text = L"解压中…";
+                role = TextRole::Accent;
+            }
+            else if (state == "importing")
+            {
+                text = L"导入中…";
+                role = TextRole::Accent;
+            }
+            else if (state == "error")
+            {
+                text = L"出错";
+                role = TextRole::Danger;
+                const std::string error = status->value("error", std::string());
+                // 宿主给的是一句原因；后面接上「接下来能做什么」。
+                detail = (error.empty() ? std::wstring(L"原因不明") : Widen(error)) +
+                         L"。可以再试一次，或者用浏览器下好压缩包后点「导入…」。";
+            }
+            else if (installed)
+            {
+                // 模型文件在，但各模型共用的运行库或断句模型不在（比如只手动拷进了模型）：还用不了。
+                // 反过来——共用的部分在、这个模型自己不在——对用户来说就是「未安装」。
+                text = L"未装全";
+                const std::string missing = status->value("detail", std::string());
+                detail =
+                    (missing.empty() ? std::wstring(L"还缺运行库或断句模型") : Widen(missing)) + L"，点「下载」补齐。";
+            }
+            row.state->SetText(text);
+            row.state->SetRole(role);
+            row.detail.Set(detail, state == "error" ? TextRole::Danger : TextRole::Muted);
+            row.radio->SetChecked(row.id == selectedModel);
+
+            // 这一行正在下载或导入时没有可做的动作；别的行在忙时按钮留着但点不了（同一时刻只跑一个任务）。
+            row.downloadBox->SetVisible(state != "ready" && !busy);
+            row.importBox->SetVisible(state != "ready" && !busy);
+            row.removeBox->SetVisible(installed && !busy);
+            row.download->SetDisabled(anyBusy);
+            row.import->SetDisabled(anyBusy);
+        }
+
+        // 浏览器下载用的直链跟着所选模型走；没选时指向第一个。
+        const ModelRow *link = FindRow(selectedModel);
+        if (!link && !modelRows.empty())
+            link = &modelRows.front();
+        linkModelUrl = link ? link->url : std::string();
+        linkVadBox->SetVisible(link && link->needsVad);
+
+        directoryChange->SetDisabled(anyBusy);
+        UpdateSummary();
+        if (anyBusy)
+            ArmPoll();
+    }
+
+    void SyncModels()
+    {
+        const SettingsModel &model = context.model;
+        if (modelRows.empty())
+        {
+            if (const Json *catalog = model.Find("voice_input.local_asr_catalog"); catalog && catalog->is_array())
+            {
+                for (const Json &entry : *catalog)
+                {
+                    if (entry.is_object() && entry.contains("id") && entry["id"].is_string())
+                        AddModelRow(entry);
+                }
+            }
+        }
+        linkRuntimeUrl = model.GetString("voice_input.local_asr_runtime_url");
+        linkVadUrl = model.GetString("voice_input.local_asr_vad_url");
+        selectedModel = model.GetString("voice_input.local_asr_model");
+
+        const std::string path = model.GetString("voice_input.local_asr_dir.path");
+        const bool isDefault = model.GetBool("voice_input.local_asr_dir.isDefault", true);
+        directoryPath->SetText(Widen(path));
+        directoryDefaultTag->SetVisible(isDefault);
+        directoryResetBox->SetVisible(!isDefault);
+        const Json *writable = model.Find("voice_input.local_asr_dir.writable");
+        directoryWarning.Set(writable && writable->is_boolean() && !writable->get<bool>()
+                                 ? L"这个文件夹无法写入，模型下载不进去。请点「更改…」换一个。"
+                                 : L"");
+        UpdateModels();
+    }
+
+    // ---- 纠正词 ----
+
+    void PostCorrections(const char *action, Json data = Json::object())
+    {
+        const std::string id = context.model.NewRequestId("corrections");
+        pendingCorrections.insert(id);
+        data["requestId"] = id;
+        data["action"] = action;
+        context.model.Post("voiceCorrectionsRequest", std::move(data));
+    }
+
+    void RequestCorrections()
+    {
+        PostCorrections("list");
+    }
+
+    void ApplyCorrections(const Json &entries)
+    {
+        std::vector<VoiceCorrectionList::Entry> next;
+        for (const Json &entry : entries)
+        {
+            if (entry.is_object() && entry.contains("from") && entry["from"].is_string())
+                next.push_back({Widen(entry["from"].get<std::string>()), Widen(entry.value("to", std::string()))});
+        }
+        correctionCount->SetText(L"共 " + std::to_wstring(next.size()) + L" 条");
+        correctionList->SetEntries(std::move(next));
+    }
+
+    void AddCorrection()
+    {
+        const std::string from = Value(correctionFrom);
+        const std::string to = Value(correctionTo);
+        if (from.empty())
+        {
+            correctionStatus->Set(L"请填写「识别成」。", "error");
+            return;
+        }
+        correctionAdd->SetDisabled(true);
+        PostCorrections("add", Json{{"from", from}, {"to", to}});
+    }
+
+    void RunImport()
+    {
+        const std::string text = Narrow(importText->GetText());
+        if (Trim(Widen(text)).empty())
+        {
+            importStatus->Set(L"先把要导入的内容粘贴进来，或者点「从文件读取…」。", "error");
+            return;
+        }
+        importRun->SetDisabled(true);
+        importStatus->Set(L"正在导入…", "pending");
+        PostCorrections("import",
+                        Json{{"text", text}, {"mode", importMode.GetValue() == "replace" ? "replace" : "append"}});
+    }
+
+    void OnCorrectionsResponse(const Json &message)
+    {
+        // 表的内容不管是谁问来的都收下：页面重建后旧页面的请求、别处的改动，都以最新一份为准。
+        if (message.contains("entries") && message["entries"].is_array())
+            ApplyCorrections(message["entries"]);
+        if (pendingCorrections.erase(message.value("requestId", std::string())) == 0)
+            return;
+        const std::string action = message.value("action", std::string());
+        const bool ok = message.value("ok", false);
+        const std::wstring text = Widen(message.value("message", std::string()));
+        const char *kind = ok ? "success" : "error";
+        if (action == "add")
+        {
+            correctionAdd->SetDisabled(false);
+            if (ok)
+            {
+                correctionFrom->SetText(L"");
+                correctionTo->SetText(L"");
+            }
+            correctionStatus->Set(text, kind);
+        }
+        else if (action == "delete")
+        {
+            correctionStatus->Set(text, kind);
+        }
+        else if (action == "import")
+        {
+            importRun->SetDisabled(false);
+            std::wstring report = text;
+            if (message.contains("rejectedLines") && message["rejectedLines"].is_array() &&
+                !message["rejectedLines"].empty())
+            {
+                report += L"\n没有导入的行：";
+                for (const Json &line : message["rejectedLines"])
+                {
+                    if (line.is_string())
+                        report += L"\n· " + Widen(line.get<std::string>());
+                }
+                const int rejected = message.value("rejected", 0);
+                const int shown = static_cast<int>(message["rejectedLines"].size());
+                if (rejected > shown)
+                    report += L"\n……还有 " + std::to_wstring(rejected - shown) + L" 行";
+            }
+            // 全部导入成功才用「成功」的颜色；有拒收的行时用普通颜色，让人去看下面列出的是哪几行。
+            const bool clean = ok && message.value("rejected", 0) == 0;
+            importStatus->Set(report, !ok ? "error" : clean ? "success" : "");
+            // 全部导入成功就清空输入框；有拒收的行时留着，改好了可以再导一次。
+            if (clean)
+                importText->SetText(L"");
+        }
+        else if (action == "readFile")
+        {
+            if (message.value("cancelled", false))
+                return;
+            if (ok)
+            {
+                importText->SetText(Widen(message.value("text", std::string())));
+                importStatus->Set(L"已读入文件内容，检查一下再点「导入」。", "");
+            }
+            else
+            {
+                importStatus->Set(text, "error");
+            }
+        }
+        else if (action == "export")
+        {
+            if (!message.value("cancelled", false))
+                correctionStatus->Set(text, kind);
+        }
+    }
+
+    // ---- 文本润色 ----
+
+    std::string SlotPath(const char *field) const
+    {
+        return "voice_input.polish_" + std::string(field) + "_" + polishProvider;
+    }
+
+    void ShowPolishSlot()
+    {
+        const SettingsModel &model = context.model;
+        SetUnlessEditing(polishEndpoint, Widen(model.GetString(SlotPath("endpoint"))));
+        SetUnlessEditing(polishModel->Input(), Widen(model.GetString(SlotPath("model"))));
+        SetUnlessEditing(polishToken, Widen(model.GetString(SlotPath("token"))));
+        polishEndpoint->SetPlaceholder(PolishProviderOf(polishProvider).endpointExample);
+        UpdatePolishHint();
+    }
+
+    void UpdatePolishHint()
+    {
+        const SettingsModel &model = context.model;
+        const bool incomplete = Narrow(Trim(Widen(model.GetString(SlotPath("endpoint"))))).empty() ||
+                                Narrow(Trim(Widen(model.GetString(SlotPath("model"))))).empty();
+        polishHint.Set(model.GetBool("voice_input.polish_text") && incomplete
+                           ? L"接口地址和模型都填好之后润色才会生效；没填时识别结果原样上屏。"
+                           : L"",
+                       TextRole::Muted);
+    }
+
+    void SwitchPolishProvider(const std::string &provider)
+    {
+        // 各服务商的地址、模型、Token 分开保存；输入框失焦时已经写进了原来那一槽，这里只换显示。
+        polishProvider = provider;
+        Write("voice_input.polish_provider", provider);
+        const SettingsModel &model = context.model;
+        polishEndpoint->SetText(Widen(model.GetString(SlotPath("endpoint"))));
+        polishModel->Input()->SetText(Widen(model.GetString(SlotPath("model"))));
+        polishToken->SetText(Widen(model.GetString(SlotPath("token"))));
+        polishEndpoint->SetPlaceholder(PolishProviderOf(provider).endpointExample);
+        // 上一个服务商查到的模型清单、测试结果都不再适用。
+        polishModel->SetModels({});
+        polishFetchStatus->Clear();
+        if (polishTest)
+            polishTest->Reset();
+        UpdatePolishHint();
     }
 
     std::string BuiltinPrompt(const std::string &id) const
@@ -270,89 +988,6 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
             prompt->SetText(Widen(customPrompts[id]));
         else
             prompt->SetText(Widen(stored.empty() ? BuiltinPrompt(id) : stored));
-    }
-
-    void FillIfDefault(const std::shared_ptr<InputBox> &input, const std::string &next,
-                       const std::map<std::string, ProviderDefaults> &table, bool model, const std::string &path,
-                       const std::vector<std::string> &extra = {})
-    {
-        const std::string current = Value(input);
-        std::vector<std::string> known = extra;
-        for (const auto &[name, defaults] : table)
-        {
-            const char *value = model ? defaults.model : defaults.endpoint;
-            if (*value)
-                known.emplace_back(value);
-        }
-        if (!current.empty() && std::find(known.begin(), known.end(), current) == known.end())
-            return;
-        input->SetText(Widen(next));
-        Write(path, next);
-    }
-
-    void SyncAsrProviderUi()
-    {
-        const bool doubao = asrProvider == "doubao";
-        const bool local = asrProvider == "local";
-        authModeField->SetVisible(doubao);
-        // The new console issues a single API Key, so App ID only applies to the legacy console.
-        appKeyField->SetVisible(doubao && authMode == "legacy");
-        resourceIdField->SetVisible(doubao);
-        asrModelField->SetVisible(!doubao && !local);
-        doubaoOptions->SetVisible(doubao);
-        // 本地识别不联网：没有 Token、接口地址，也没有可测试的连接。
-        asrTokenBox->SetVisible(!local);
-        asrEndpointBox->SetVisible(!local);
-        asrTestBox->SetVisible(!local);
-        localBlock->SetVisible(local);
-        const auto it = AsrDefaults().find(asrProvider);
-        if (it != AsrDefaults().end() && *it->second.model)
-            asrModel->SetPlaceholder(Widen(it->second.model));
-        asrTokenField->SetLabel(doubao && authMode != "legacy" ? L"API Key" : L"Access Token / API Key");
-    }
-
-    void SwitchAsrProvider(const std::string &provider)
-    {
-        // 本地模型没有 Token 槽位，切进切出都不读写 asr_token_local。
-        if (asrProvider != "local")
-        {
-            asrTokens[asrProvider] = Value(asrToken);
-            Write("voice_input.asr_token_" + asrProvider, asrTokens[asrProvider]);
-        }
-        asrProvider = provider;
-        if (provider != "local")
-            asrToken->SetText(Widen(asrTokens[provider]));
-        Write("voice_input.asr_provider", provider);
-        // 第一次切到本地时还没选过模型：默认选目录首项，免得 Server 那边因为「未选择」拒绝录音。
-        if (provider == "local" && localModel.empty() && !localOrder.empty())
-        {
-            localModel = localOrder.front();
-            Write("voice_input.local_asr_model", localModel);
-            localModelDropdown->SetValue(localModel);
-            UpdateLocalRow();
-        }
-        SyncAsrProviderUi();
-        const auto it = AsrDefaults().find(provider);
-        if (it == AsrDefaults().end())
-            return;
-        FillIfDefault(asrEndpoint, it->second.endpoint, AsrDefaults(), false, "voice_input.asr_endpoint");
-        FillIfDefault(asrModel, it->second.model, AsrDefaults(), true, "voice_input.asr_model",
-                      {"TeleAI/TeleSpeechASR"});
-    }
-
-    void SwitchPolishProvider(const std::string &provider)
-    {
-        polishTokens[polishProvider] = Value(polishToken);
-        Write("voice_input.polish_token_" + polishProvider, polishTokens[polishProvider]);
-        polishProvider = provider;
-        polishToken->SetText(Widen(polishTokens[provider]));
-        Write("voice_input.polish_provider", provider);
-        const auto it = PolishDefaults().find(provider);
-        if (it == PolishDefaults().end())
-            return;
-        polishModel->Input()->SetPlaceholder(Widen(it->second.model));
-        FillIfDefault(polishEndpoint, it->second.endpoint, PolishDefaults(), false, "voice_input.polish_endpoint");
-        FillIfDefault(polishModel->Input(), it->second.model, PolishDefaults(), true, "voice_input.polish_model");
     }
 
     void OnPromptSelected(const std::string &id)
@@ -396,55 +1031,51 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         Write("voice_input.polish_prompt", "");
     }
 
-    Json AsrTestConfig() const
+    // 润色实际会用的 system 提示词：就是提示词框里此刻显示的那一段（预设、改过的预设或自定义）。
+    // 自定义槽位空着时 Server 退回「精炼整理」，这里跟它一致。
+    std::string ResolvedPrompt() const
     {
-        const auto it = AsrDefaults().find(asrProvider);
-        const std::string endpoint = Value(asrEndpoint);
-        const std::string model = Value(asrModel);
-        const std::string resource = Value(resourceId);
-        return Json{{"provider", asrProvider},
-                    {"authMode", authMode},
-                    {"appId", Value(appKey)},
-                    {"token", Value(asrToken)},
-                    {"endpoint", !endpoint.empty() ? endpoint : (it != AsrDefaults().end() ? it->second.endpoint : "")},
-                    {"model", !model.empty() ? model : (it != AsrDefaults().end() ? it->second.model : "")},
-                    {"resourceId", !resource.empty() ? resource : std::string(kDoubaoDefaultResourceId)}};
+        const std::string shown = Narrow(prompt->GetText());
+        return Trim(Widen(shown)).empty() ? BuiltinPrompt("cleanup") : shown;
     }
 
+    // 「测试连接」发给宿主的配置：界面上此刻填的这一份，不必先保存。字段见
+    // settings/api_credential_test.h：值全部是字符串，provider / endpoint / model / token，
+    // 外加已经解析好的提示词 prompt（为空就不带，由宿主用它的通用提示）。
     Json PolishTestConfig() const
     {
-        const auto it = PolishDefaults().find(polishProvider);
-        const std::string endpoint = Value(polishEndpoint);
-        const std::string model = Value(polishModel->Input());
-        const SettingsModel &config = context.model;
-        // 提示词相关字段一并带上：润色探测按用户当前选中的预设或自定义提示词发请求，
-        // 少了这些就只能在探测里用默认提示词，测的不是用户配的那一份。
-        return Json{
-            {"provider", polishProvider},
-            {"token", Value(polishToken)},
-            {"endpoint", !endpoint.empty() ? endpoint : (it != PolishDefaults().end() ? it->second.endpoint : "")},
-            {"model", !model.empty() ? model : (it != PolishDefaults().end() ? it->second.model : "")},
-            {"polish_thinking", config.GetString("voice_input.polish_thinking")},
-            {"polish_prompt_id", config.GetString("voice_input.polish_prompt_id")},
-            {"polish_prompt", config.GetString("voice_input.polish_prompt")},
-            {"polish_prompt_custom_1", config.GetString("voice_input.polish_prompt_custom_1")},
-            {"polish_prompt_custom_2", config.GetString("voice_input.polish_prompt_custom_2")},
-            {"polish_prompt_custom_3", config.GetString("voice_input.polish_prompt_custom_3")}};
+        Json config = {{"provider", polishProvider},
+                       {"endpoint", Value(polishEndpoint)},
+                       {"model", Value(polishModel->Input())},
+                       {"token", Value(polishToken)}};
+        const std::string resolved = ResolvedPrompt();
+        if (!resolved.empty())
+            config["prompt"] = resolved;
+        return config;
     }
 
-    // 查询模型清单。端点只认 Token 与接口地址，所以直接复用 PolishTestConfig 里那几项，
-    // 与「测试连接」拿到的是同一份配置。
+    // 「查询模型」只需要知道去哪里问、带什么凭据。
+    Json PolishModelListConfig() const
+    {
+        return Json{{"provider", polishProvider}, {"endpoint", Value(polishEndpoint)}, {"token", Value(polishToken)}};
+    }
+
     void FetchPolishModels()
     {
         if (!pendingModelFetch.empty())
             return;
+        if (Value(polishEndpoint).empty())
+        {
+            polishFetchStatus->Set(L"请先填写接口地址。", "error");
+            return;
+        }
         pendingModelFetch = context.model.NewRequestId("models");
         polishFetchButton->SetDisabled(true);
-        polishFetchButton->SetText(L"获取中…");
-        polishFetchStatus->Set(L"正在向服务商查询模型列表…", "pending");
+        polishFetchButton->SetText(L"查询中…");
+        polishFetchStatus->Set(L"正在查询模型列表…", "pending");
         context.model.Post(
             "apiModelList",
-            Json{{"requestId", pendingModelFetch}, {"service", "voice.polish"}, {"config", PolishTestConfig()}});
+            Json{{"requestId", pendingModelFetch}, {"service", "voice.polish"}, {"config", PolishModelListConfig()}});
     }
 
     void OnPolishModels(const Json &message)
@@ -456,7 +1087,8 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         polishFetchButton->SetText(L"查询模型");
         if (!message.value("ok", false))
         {
-            polishFetchStatus->Set(Widen(message.value("message", std::string())), "error");
+            const std::string text = message.value("message", std::string());
+            polishFetchStatus->Set(text.empty() ? L"没查到，请手动填写模型名。" : Widen(text), "error");
             return;
         }
         std::vector<std::wstring> names;
@@ -472,245 +1104,23 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         if (names.empty())
         {
             const std::string text = message.value("message", std::string());
-            polishFetchStatus->Set(text.empty() ? L"服务商没有返回可用模型" : Widen(text), "error");
+            polishFetchStatus->Set(text.empty() ? L"没有返回可用的模型，请手动填写模型名。" : Widen(text), "error");
             return;
         }
-        polishFetchStatus->Set(L"获取到 " + std::to_wstring(names.size()) + L" 个模型", "success");
+        polishFetchStatus->Set(L"查到 " + std::to_wstring(names.size()) + L" 个模型", "success");
         polishModel->Open();
     }
 
-    static bool IsLocalBusy(const std::string &state)
-    {
-        return state == "downloading" || state == "extracting" || state == "importing";
-    }
+    // ---- 快照 -> 界面 ----
 
-    const Json *LocalStatusOf(const std::string &id) const
-    {
-        const Json *statuses = context.model.Find("voice_input.local_asr_status");
-        if (!statuses || !statuses->is_object() || !statuses->contains(id))
-            return nullptr;
-        return &(*statuses)[id];
-    }
-
-    static std::wstring LocalStatusText(const Json *status)
-    {
-        const std::string state = status && status->is_object() ? status->value("state", std::string()) : "";
-        if (state == "ready")
-            return L"模型已就绪，可以离线识别";
-        if (state == "downloading")
-            return L"下载中 " + std::to_wstring(status->value("progress", 0)) + L"%";
-        if (state == "extracting")
-            return L"校验并解压中…";
-        if (state == "importing")
-            return L"导入并校验中…";
-        if (state == "error")
-        {
-            const std::string error = status->value("error", std::string());
-            return L"失败：" + (error.empty() ? std::wstring(L"未知原因") : Widen(error));
-        }
-        const std::string detail = status && status->is_object() ? status->value("detail", std::string()) : "";
-        return detail.empty() ? L"未下载" : L"未就绪：" + Widen(detail) + L"，点「下载」补齐";
-    }
-
-    // 只按当前快照刷新所选模型那一行；忙碌时每 2 秒要一次新快照。
-    void UpdateLocalRow()
-    {
-        const auto found = localCatalog.find(localModel);
-        if (found == localCatalog.end())
-        {
-            localModelInfo->SetText(L"");
-            localStatus->SetText(L"请选择一个模型");
-            localDownload->SetDisabled(true);
-            localImport->SetDisabled(true);
-            localDeleteBox->SetVisible(false);
-            return;
-        }
-        const Json &entry = found->second;
-        std::wstring info = Widen(entry.value("description", std::string()));
-        static constexpr std::pair<const char *, const wchar_t *> kMeta[] = {
-            {"sizeHint", L"下载 "}, {"memoryHint", L"运行时内存 "}, {"license", L"许可 "}};
-        for (const auto &[key, label] : kMeta)
-        {
-            const std::string part = entry.value(key, std::string());
-            if (!part.empty())
-                info += L"；" + std::wstring(label) + Widen(part);
-        }
-        localModelInfo->SetText(info);
-        localModelUrl = entry.value("url", std::string());
-        localVadLinkBox->SetVisible(entry.value("needsVad", false));
-
-        bool anyBusy = false;
-        if (const Json *statuses = context.model.Find("voice_input.local_asr_status");
-            statuses && statuses->is_object())
-        {
-            for (const auto &item : statuses->items())
-                anyBusy = anyBusy || IsLocalBusy(item.value().value("state", std::string()));
-        }
-        const Json *status = LocalStatusOf(localModel);
-        const std::string state = status && status->is_object() ? status->value("state", std::string()) : "";
-        const bool installed = status && status->is_object() && status->value("modelInstalled", false);
-        localStatus->SetText(LocalStatusText(status));
-        localDownload->SetDisabled(state == "ready" || anyBusy);
-        localImport->SetDisabled(anyBusy);
-        localImportBox->SetVisible(state != "ready");
-        localDeleteBox->SetVisible(installed && !IsLocalBusy(state));
-        if (anyBusy && !localPollPending)
-        {
-            localPollPending = true;
-            std::weak_ptr<VoicePage> weak = weak_from_this();
-            SetTimeout(2000, [weak]() {
-                if (auto page = weak.lock())
-                {
-                    page->localPollPending = false;
-                    page->context.model.Post("localAsrModelStatusRequest");
-                    // 宿主只在快照有变化时才推送：进度没动的那几轮收不到快照，不能指望回包来续约，
-                    // 否则轮询在第一次「进度不变」时就断了，界面会一直停在下载中。按手上的快照自己续，
-                    // 回到空闲（就绪、出错）的那份快照必然与忙碌态不同，一定会推来，届时这里不再续。
-                    page->UpdateLocalRow();
-                }
-            });
-        }
-    }
-
-    void SyncLocal()
-    {
-        const SettingsModel &model = context.model;
-        if (localOrder.empty())
-        {
-            if (const Json *catalog = model.Find("voice_input.local_asr_catalog"); catalog && catalog->is_array())
-            {
-                std::vector<DropdownOption> options;
-                for (const Json &entry : *catalog)
-                {
-                    if (!entry.is_object() || !entry.contains("id") || !entry["id"].is_string())
-                        continue;
-                    const std::string id = entry["id"].get<std::string>();
-                    localCatalog[id] = entry;
-                    localOrder.push_back(id);
-                    options.push_back({Widen(entry.value("title", id)), id, false, {}});
-                }
-                if (!options.empty())
-                    localModelDropdown->SetOptions(std::move(options));
-            }
-        }
-        localRuntimeUrl = model.GetString("voice_input.local_asr_runtime_url");
-        localVadUrl = model.GetString("voice_input.local_asr_vad_url");
-        localModel = model.GetString("voice_input.local_asr_model");
-        if (localCatalog.count(localModel))
-            localModelDropdown->SetValue(localModel);
-        else if (!localOrder.empty())
-            localModelDropdown->SetValue(localOrder.front());
-        // 配置里还没选（或选了目录里没有的 id）时，界面上显示首项，操作也针对它。
-        if (!localCatalog.count(localModel) && !localOrder.empty())
-            localModel = localOrder.front();
-        UpdateLocalRow();
-    }
-
-    // 下载、导入前确保配置里记着这个模型：用户点了哪个就用哪个，不必再去下拉框里确认一次。
-    void PersistLocalModel()
-    {
-        if (context.model.GetString("voice_input.local_asr_model") != localModel)
-            Write("voice_input.local_asr_model", localModel);
-    }
-
-    VisualPtr BuildLocalBlock()
-    {
-        auto column = std::make_shared<Column>(0.0f);
-        column->SetMargin({0.0f, 4.0f, 0.0f, 0.0f});
-        column->Add(MakeDescription(
-            L"在本机离线识别：录音不离开这台电脑，不需要 Token，也不产生费用。模型与 sherpa-onnx 运行库"
-            L"（约 7 MB）都不随安装包分发，点「下载」时缺什么补什么；整句模型还会下载约 0.6 MB 的断句模型 "
-            L"silero_vad。应用内下载较慢时，可以用下面的链接在浏览器里下好，再点「导入」逐个选中；也可以在"
-            L"「高级」页设置网络代理。模型首次使用要载入几秒，闲置几分钟后自动释放内存。"));
-
-        auto grid = std::make_shared<FormGrid>();
-        localModelDropdown = MakeGridDropdown({});
-        localModelDropdown->SetOnChanged([this](size_t, const DropdownOption &option) {
-            localModel = option.value;
-            Write("voice_input.local_asr_model", option.value);
-            UpdateLocalRow();
-        });
-        grid->Add(std::make_shared<Field>(L"本地模型", localModelDropdown));
-        grid->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
-        column->Add(grid);
-
-        localModelInfo = MakeDescription(L"");
-        localModelInfo->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
-        column->Add(localModelInfo);
-
-        SettingsModel *model = &context.model;
-        localStatus = std::make_shared<Label>(L"未下载", BodyStyle());
-        localDownload = std::make_shared<Button>(L"下载", ButtonKind::Secondary);
-        localDownload->SetOnClick([this, model]() {
-            PersistLocalModel();
-            model->Post("localAsrModelDownload", Json{{"modelId", localModel}});
-        });
-        localImport = std::make_shared<Button>(L"导入", ButtonKind::Secondary);
-        localImport->SetOnClick([this, model]() {
-            PersistLocalModel();
-            model->Post("localAsrModelImport", Json{{"modelId", localModel}});
-        });
-        localImportBox = std::make_shared<Hideable>(localImport, true);
-        auto remove = std::make_shared<Button>(L"删除", ButtonKind::Secondary);
-        remove->SetOnClick([this, model]() {
-            const std::string id = localModel;
-            const auto found = localCatalog.find(id);
-            const std::wstring title =
-                found != localCatalog.end() ? Widen(found->second.value("title", id)) : Widen(id);
-            context.host.Confirm(L"删除本地语音模型“" + title + L"”？之后需要重新下载。", [model, id](bool confirmed) {
-                if (confirmed)
-                    model->Post("localAsrModelDelete", Json{{"modelId", id}});
-            });
-        });
-        localDeleteBox = std::make_shared<Hideable>(remove, false);
-        auto actions = std::make_shared<Row>(8.0f);
-        actions->Add(localDownload);
-        actions->Add(localImportBox);
-        actions->Add(localDeleteBox);
-        auto statusRow = std::make_shared<Row>(12.0f);
-        statusRow->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
-        statusRow->Add(localStatus, 1.0f);
-        statusRow->Add(actions);
-        column->Add(statusRow);
-
-        // 浏览器下载的备用通道：三个组件各一个直链。
-        auto link = [model](const wchar_t *text, std::string *url) {
-            auto label = std::make_shared<Label>(text, CaptionStyle(), TextRole::Accent);
-            label->SetOnClick([model, url]() {
-                if (!url->empty())
-                    model->Post("openExternalUrl", *url);
-            });
-            return label;
-        };
-        auto links = std::make_shared<Row>(14.0f);
-        links->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
-        links->Add(std::make_shared<Label>(L"浏览器下载：", CaptionStyle(), TextRole::Muted));
-        links->Add(link(L"模型压缩包", &localModelUrl));
-        links->Add(link(L"运行库压缩包", &localRuntimeUrl));
-        localVadLinkBox = std::make_shared<Hideable>(link(L"silero_vad.onnx", &localVadUrl), true);
-        links->Add(localVadLinkBox);
-        column->Add(links);
-
-        localBlock = std::make_shared<Hideable>(column, false);
-        return localBlock;
-    }
-
-    // applyVoiceConfig
     void Sync()
     {
         if (localWrites > 0)
             return;
         const SettingsModel &model = context.model;
         enabled->SetChecked(model.GetBool("voice_input.enabled"));
-        appKey->SetText(Widen(model.GetString("voice_input.asr_app_key")));
-        asrEndpoint->SetText(Widen(model.GetString("voice_input.asr_endpoint")));
-        asrModel->SetText(Widen(model.GetString("voice_input.asr_model")));
-        boostingTableId->SetText(Widen(model.GetString("voice_input.doubao_boosting_table_id")));
-        polishEndpoint->SetText(Widen(model.GetString("voice_input.polish_endpoint")));
-        polishModel->Input()->SetText(Widen(model.GetString("voice_input.polish_model")));
-        // A missing Resource ID must not leave a stale value from an earlier load.
-        const std::string resource = model.GetString("voice_input.asr_resource_id");
-        resourceId->SetText(Widen(Narrow(Trim(Widen(resource))).empty() ? kDoubaoDefaultResourceId : resource));
+        hotkeyGroup.SetValue(model.GetString("voice_input.hotkey_mode", "ralt"));
+        SyncModels();
 
         if (const Json *raw = model.Find("voice_input.polish_presets"); raw && raw->is_array())
         {
@@ -726,24 +1136,10 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
                 presets = std::move(next);
         }
 
-        asrProvider = model.GetString("voice_input.asr_provider", "doubao");
-        asrTokens = ReadProviderMap(model, "voice_input", "asr_token", asrProvider, kAsrProviders, true);
-        asrProviderDropdown->SetValue(asrProvider);
-        authMode = model.GetString("voice_input.doubao_auth_mode") == "legacy" ? "legacy" : "api_key";
-        authModeDropdown->SetValue(authMode);
-        // The endpoint stays free text, so mirror whatever it holds onto the picker.
-        if (!Value(asrEndpoint).empty())
-            doubaoEndpoint->SetValue(Value(asrEndpoint));
-        SyncLocal();
-        SyncAsrProviderUi();
-
-        polishProvider = model.GetString("voice_input.polish_provider", "siliconflow");
+        const std::string provider = model.GetString("voice_input.polish_provider", "openai");
+        polishProvider = PolishProviderOf(provider).id;
         polishProviderDropdown->SetValue(polishProvider);
-        polishTokens = ReadProviderMap(model, "voice_input", "polish_token", polishProvider, kPolishProviders, true);
-        asrToken->SetText(Widen(asrTokens[asrProvider]));
-        polishToken->SetText(Widen(polishTokens[polishProvider]));
-        if (const auto it = PolishDefaults().find(polishProvider); it != PolishDefaults().end())
-            polishModel->Input()->SetPlaceholder(Widen(it->second.model));
+        ShowPolishSlot();
 
         promptId = model.GetString("voice_input.polish_prompt_id", "cleanup");
         if (promptId == "custom")
@@ -754,7 +1150,8 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         customPrompts["custom_2"] = model.GetString("voice_input.polish_prompt_custom_2");
         customPrompts["custom_3"] = model.GetString("voice_input.polish_prompt_custom_3");
         promptDropdown->SetValue(promptId);
-        FillPrompt(promptId, model.GetString("voice_input.polish_prompt"));
+        if (!prompt->IsFocused())
+            FillPrompt(promptId, model.GetString("voice_input.polish_prompt"));
 
         const Json *start = model.Find("voice_input.start_sound");
         const Json *end = model.Find("voice_input.end_sound");
@@ -770,21 +1167,377 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         soundMaster->SetChecked(startSound->IsChecked() || endSound->IsChecked());
     }
 
-    VisualPtr Build()
+    // ---- 搭界面 ----
+
+    // 1. 语音输入：总开关与一句话状态。
+    void BuildMaster(PageBuilder &page)
     {
-        PageBuilder page(L"语音输入");
-        auto self = shared_from_this();
-        std::weak_ptr<VoicePage> weak = self;
-
-        context.OnMessage("apiModelListResult", [weak](const Json &message) {
-            if (auto page = weak.lock())
-                page->OnPolishModels(message);
-        });
-
-        // 启用语音输入. The snapshot reports `enabled`; the setter takes `voice_input`.
+        // The snapshot reports `enabled`; the setter takes `voice_input`.
         enabled = std::make_shared<ToggleSwitch>(false);
         enabled->SetOnChanged([this](bool on) { Write("voice_input.voice_input", on); });
-        page.AddSection(MakeRows({MakeRow(L"启用语音输入", L"在右键菜单中点击“语音输入”开始或停止录音", enabled)}));
+        statusPill = std::make_shared<StatusPill>(L"未启用", "pending");
+        auto statusLabel = std::make_shared<Label>(L"状态", BodyStyle());
+        IndexSettingTitle(statusLabel, L"语音输入状态");
+        page.AddSection(
+            MakeRows({MakeRow(L"启用语音输入",
+                              L"按下面选的快捷键说话，文字直接打进输入框。识别在这台电脑上完成，不联网。", enabled),
+                      BasicRow(statusLabel, statusPill, 32.0f, 0.0f)}));
+    }
+
+    // 2. 录音快捷键：六选一，外加长按类方式的空格锁定。
+    void BuildHotkeys(PageBuilder &page)
+    {
+        auto column = std::make_shared<Column>(0.0f);
+        column->Add(Heading(L"录音快捷键", L"右 Alt、Ctrl+F9、Ctrl+Win、右 Ctrl+右 Alt、鼠标中键"));
+        column->Add(SectionDescription(L"选一种开始录音的方式，同一时间只用一种。"));
+        hotkeyGroup.SetValue("ralt");
+        for (const HotkeyChoice &choice : kHotkeyChoices)
+        {
+            auto option = hotkeyGroup.Add(choice.label, choice.id);
+            option->SetInnerPadding({0.0f, 6.0f, 0.0f, 6.0f});
+            column->Add(option);
+        }
+        hotkeyGroup.SetOnChanged([this](const std::string &value) { Write("voice_input.hotkey_mode", value); });
+
+        auto divider = std::make_shared<Divider>(Divider::Kind::Option);
+        divider->SetMargin({0.0f, 8.0f, 0.0f, 4.0f});
+        column->Add(divider);
+        column->Add(BindCheck(context, L"录音时按空格锁定", "voice_input.hotkey_hold_space_lock"));
+        // 说明文字与复选框的文字左对齐（方框连同它两侧的空共 37）。
+        auto lockNote =
+            MakeDescription(L"只对「长按」和「按住」的方式有效：锁定后松手不会停止，再按一次快捷键才结束。");
+        lockNote->SetMargin({37.0f, -4.0f, 0.0f, 0.0f});
+        column->Add(lockNote);
+        auto escapeNote = MakeDescription(L"录音中按 Esc 取消本次录音。");
+        escapeNote->SetMargin({0.0f, 10.0f, 0.0f, 0.0f});
+        column->Add(escapeNote);
+        page.AddSection(column);
+    }
+
+    // 3. 本地模型：目录一行、模型列表、浏览器下载的直链。
+    void BuildModels(PageBuilder &page)
+    {
+        SettingsModel *model = &context.model;
+        auto column = std::make_shared<Column>(0.0f);
+        column->Add(Heading(L"本地模型", L"离线识别模型的下载、导入、删除与存放目录"));
+        column->Add(
+            SectionDescription(L"模型下载一次就保存在这台电脑上，之后不用联网。第一次下载时会顺带装好"
+                               L"运行库（约 7 MB）。下载慢的话，可以先用浏览器下好压缩包，再点「导入…」选中它。"));
+
+        // 模型目录
+        auto directoryTitle = RowText(L"模型目录", L"模型保存位置");
+        TextStyle tagStyle = CaptionStyle();
+        tagStyle.wrap = false;
+        directoryDefaultTag =
+            std::make_shared<Hideable>(std::make_shared<Label>(L"默认", tagStyle, TextRole::Muted), true);
+        auto titleRow = std::make_shared<Row>(8.0f);
+        titleRow->Add(directoryTitle);
+        titleRow->Add(directoryDefaultTag);
+        directoryChange = RowButton(L"更改…");
+        directoryChange->SetOnClick([this]() { PostDirectory("choose"); });
+        auto reset = RowButton(L"恢复默认");
+        reset->SetOnClick([this]() { PostDirectory("reset"); });
+        directoryResetBox = std::make_shared<Hideable>(reset, false);
+        auto open = RowButton(L"打开文件夹");
+        open->SetOnClick([this]() { PostDirectory("open"); });
+        auto directoryActions = std::make_shared<Row>(8.0f);
+        directoryActions->SetWrap(true, 6.0f);
+        directoryActions->Add(directoryChange);
+        directoryActions->Add(directoryResetBox);
+        directoryActions->Add(open);
+        // 宽度够时标题在左、按钮在右；窄窗口里按钮折到标题下面一行，不压在标题上。
+        auto directoryHead = std::make_shared<Row>(12.0f);
+        directoryHead->SetWrap(true, 8.0f);
+        directoryHead->SetJustify(Row::Justify::SpaceBetween);
+        directoryHead->Add(titleRow);
+        directoryHead->Add(directoryActions);
+        column->Add(directoryHead);
+
+        TextStyle pathStyle = BodyStyle();
+        pathStyle.size = 13.0f;
+        pathStyle.wrap = true;
+        directoryPath = std::make_shared<Label>(L"", pathStyle, TextRole::Secondary);
+        directoryPath->SetMargin({0.0f, 6.0f, 0.0f, 0.0f});
+        column->Add(directoryPath);
+        auto directoryNote = MakeDescription(L"更改后不会移动已下载的模型；新文件夹里找不到的模型会显示为未安装。");
+        directoryNote->SetMargin({0.0f, 4.0f, 0.0f, 0.0f});
+        column->Add(directoryNote);
+        directoryWarning = MakeNotice({0.0f, 6.0f, 0.0f, 0.0f});
+        column->Add(directoryWarning.box);
+        directoryStatus = std::make_shared<StatusText>();
+        directoryStatus->SetMargin({0.0f, 6.0f, 0.0f, 0.0f});
+        column->Add(directoryStatus);
+
+        auto divider = std::make_shared<Divider>(Divider::Kind::Option);
+        divider->SetMargin({0.0f, 14.0f, 0.0f, 6.0f});
+        column->Add(divider);
+
+        selectionWarning = MakeNotice({0.0f, 6.0f, 0.0f, 4.0f});
+        column->Add(selectionWarning.box);
+        modelList = std::make_shared<Column>(0.0f);
+        column->Add(modelList);
+
+        // 浏览器下载的备用通道：模型、运行库、断句模型各一个直链，下好后用任意一行的「导入…」。
+        auto link = [model](const wchar_t *text, std::string *url) {
+            TextStyle style = CaptionStyle();
+            style.wrap = false;
+            auto label = std::make_shared<Label>(text, style, TextRole::Accent);
+            label->SetOnClick([model, url]() {
+                if (!url->empty())
+                    model->Post("openExternalUrl", *url);
+            });
+            return label;
+        };
+        TextStyle linkCaption = CaptionStyle();
+        linkCaption.wrap = false;
+        auto links = std::make_shared<Row>(14.0f);
+        links->SetWrap(true, 2.0f);
+        links->SetMargin({0.0f, 10.0f, 0.0f, 0.0f});
+        links->Add(std::make_shared<Label>(L"浏览器下载：", linkCaption, TextRole::Muted));
+        links->Add(link(L"所选模型的压缩包", &linkModelUrl));
+        links->Add(link(L"运行库", &linkRuntimeUrl));
+        linkVadBox = std::make_shared<Hideable>(link(L"断句模型 silero_vad.onnx", &linkVadUrl), false);
+        links->Add(linkVadBox);
+        column->Add(links);
+        page.AddSection(column);
+    }
+
+    // 4. 纠正词：添加一行、列表、批量导入面板、导出。
+    void BuildCorrections(PageBuilder &page)
+    {
+        auto column = std::make_shared<Column>(0.0f);
+        column->Add(Heading(L"纠正词", L"识别成 A 时自动改成 B，批量导入、导出"));
+        column->Add(
+            SectionDescription(L"识别成 A 时自动改成 B。适合总被认错的人名、术语，比如把「剪权」改成「鉴权」。"));
+
+        InputBox::Options fromOptions;
+        fromOptions.placeholder = L"例如 剪权";
+        correctionFrom = std::make_shared<InputBox>(fromOptions);
+        InputBox::Options toOptions;
+        toOptions.placeholder = L"例如 鉴权";
+        correctionTo = std::make_shared<InputBox>(toOptions);
+        correctionAdd = std::make_shared<PlainButton>(L"添加", ModelFetchButtonStyle());
+        correctionAdd->SetOnClick([this]() { AddCorrection(); });
+        auto addRow = std::make_shared<Row>(8.0f);
+        addRow->SetAlign(Row::Align::End);
+        addRow->Add(std::make_shared<Field>(L"识别成", correctionFrom), 1.0f);
+        addRow->Add(std::make_shared<Field>(L"改为", correctionTo), 1.0f);
+        addRow->Add(correctionAdd);
+        column->Add(addRow);
+        correctionStatus = std::make_shared<StatusText>();
+        correctionStatus->SetMargin({0.0f, 7.0f, 0.0f, 0.0f});
+        column->Add(correctionStatus);
+
+        correctionList = std::make_shared<VoiceCorrectionList>();
+        correctionList->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
+        correctionList->SetOnDelete([this](const VoiceCorrectionList::Entry &entry) {
+            PostCorrections("delete", Json{{"from", Narrow(entry.from)}});
+        });
+        column->Add(correctionList);
+
+        TextStyle countStyle = CaptionStyle();
+        countStyle.wrap = false;
+        correctionCount = std::make_shared<Label>(L"共 0 条", countStyle, TextRole::Muted);
+        auto importToggle = RowButton(L"批量导入…");
+        importToggle->SetOnClick([this]() { importPanel->SetVisible(!importPanel->IsVisible()); });
+        auto exportButton = RowButton(L"导出…");
+        exportButton->SetOnClick([this]() { PostCorrections("export"); });
+        auto listActions = std::make_shared<Row>(8.0f);
+        listActions->Add(importToggle);
+        listActions->Add(exportButton);
+        auto listFooter = std::make_shared<Row>(12.0f);
+        listFooter->SetMargin({0.0f, 10.0f, 0.0f, 0.0f});
+        listFooter->Add(correctionCount, 1.0f);
+        listFooter->Add(listActions);
+        column->Add(listFooter);
+
+        // 批量导入面板
+        auto panel = std::make_shared<Column>(0.0f);
+        auto panelDivider = std::make_shared<Divider>(Divider::Kind::Option);
+        panelDivider->SetMargin({0.0f, 14.0f, 0.0f, 12.0f});
+        panel->Add(panelDivider);
+        TextStyle panelTitle = BodyStyle();
+        panelTitle.weight = DWRITE_FONT_WEIGHT_MEDIUM;
+        panel->Add(std::make_shared<Label>(L"批量导入", panelTitle));
+        auto format = MakeDescription(L"每行一条，写成「错词 -> 正词」，也认 Tab、= 和 →。以 # 开头的行会跳过。");
+        format->SetMargin({0.0f, 2.0f, 0.0f, 8.0f});
+        panel->Add(format);
+        InputBox::Options importOptions;
+        TextStyle importFont = BodyStyle();
+        importOptions.font = importFont;
+        importOptions.multiline = true;
+        importOptions.height = 132.0f;
+        importOptions.lineHeight = 1.6f;
+        importOptions.scrollbar = InputBox::Options::Scrollbar::Thin;
+        importOptions.placeholder = L"剪权 -> 鉴权";
+        importText = std::make_shared<InputBox>(importOptions);
+        panel->Add(importText);
+
+        auto fromFile = std::make_shared<PlainButton>(L"从文件读取…", CredentialButtonStyle());
+        fromFile->SetOnClick([this]() { PostCorrections("readFile"); });
+        auto fileRow = std::make_shared<Row>(0.0f);
+        fileRow->SetMargin({0.0f, 8.0f, 0.0f, 6.0f});
+        fileRow->Add(fromFile);
+        panel->Add(fileRow);
+
+        importMode.SetValue("append");
+        auto append = importMode.Add(L"新增（保留已有，同名的以新的为准）", "append");
+        append->SetInnerPadding({0.0f, 5.0f, 0.0f, 5.0f});
+        panel->Add(append);
+        auto replace = importMode.Add(L"覆盖（清空后导入）", "replace");
+        replace->SetInnerPadding({0.0f, 5.0f, 0.0f, 5.0f});
+        panel->Add(replace);
+
+        importRun = std::make_shared<Button>(L"导入", ButtonKind::Primary);
+        importRun->SetOnClick([this]() { RunImport(); });
+        auto close = std::make_shared<Button>(L"收起", ButtonKind::Neutral);
+        close->SetOnClick([this]() { importPanel->SetVisible(false); });
+        auto panelActions = std::make_shared<Row>(10.0f);
+        panelActions->SetMargin({0.0f, 10.0f, 0.0f, 0.0f});
+        panelActions->Add(importRun);
+        panelActions->Add(close);
+        panel->Add(panelActions);
+        importStatus = std::make_shared<StatusText>();
+        importStatus->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
+        panel->Add(importStatus);
+        importPanel = std::make_shared<Hideable>(panel, false);
+        column->Add(importPanel);
+        page.AddSection(column);
+    }
+
+    // 5. 文本润色：服务商、地址、模型、Token、测试连接、提示词。
+    void BuildPolish(PageBuilder &page)
+    {
+        auto column = std::make_shared<Column>(0.0f);
+        auto header = std::make_shared<SettingRow>(
+            MakeTitle(L"文本润色", L"OpenAI 兼容、Claude、接口地址、模型、Token、提示词"),
+            BindToggle(context, "voice_input.polish_text", [this](bool) { UpdatePolishHint(); }));
+        header->SetMargin({0.0f, 0.0f, 0.0f, 12.0f});
+        column->Add(header);
+        column->Add(SectionDescription(L"识别完成后，把文字交给你自己填写的服务整理一遍再上屏。"
+                                       L"只会连接下面填的地址，可以是内网地址；出错或超时就原样上屏。"));
+        auto grid = std::make_shared<FormGrid>();
+        std::vector<DropdownOption> providers;
+        for (const PolishProviderChoice &choice : kPolishProviders)
+            providers.push_back({choice.label, choice.id, false, {}});
+        polishProviderDropdown = MakeGridDropdown(std::move(providers));
+        polishProviderDropdown->SetOnChanged(
+            [this](size_t, const DropdownOption &option) { SwitchPolishProvider(option.value); });
+        grid->Add(std::make_shared<Field>(L"服务商", polishProviderDropdown));
+
+        // 地址、模型、Token 各占一整行：窗口再窄（最窄时卡片里只有 300 来宽）输入框也够用。
+        // 地址排在模型前面，因为「查询模型」要先有地址。
+        InputBox::Options endpointOptions;
+        endpointOptions.placeholder = PolishProviderOf(polishProvider).endpointExample;
+        polishEndpoint = std::make_shared<InputBox>(endpointOptions);
+        polishEndpoint->SetOnCommit([this](const std::wstring &text) {
+            Write(SlotPath("endpoint"), Narrow(Trim(text)));
+            UpdatePolishHint();
+        });
+        grid->Add(std::make_shared<Field>(L"接口地址（必填）", polishEndpoint), true);
+
+        // 模型下拉复用 AI 联想页的同一个控件，差别只是选中后写当前服务商的 polish_model_<id>。
+        polishModel = std::make_shared<ModelCombo>();
+        polishModel->SetOnPicked([this](const std::wstring &value) {
+            Write(SlotPath("model"), Narrow(Trim(value)));
+            UpdatePolishHint();
+        });
+        polishModel->SetOnFetch([this]() { FetchPolishModels(); });
+        polishModel->Input()->SetPlaceholder(L"填写模型名，或点右边的「查询模型」");
+        polishModel->Input()->SetOnCommit([this](const std::wstring &text) {
+            Write(SlotPath("model"), Narrow(Trim(text)));
+            UpdatePolishHint();
+        });
+        polishFetchButton = std::make_shared<PlainButton>(L"查询模型", ModelFetchButtonStyle());
+        polishFetchButton->SetOnClick([this]() { FetchPolishModels(); });
+        auto polishModelRow = std::make_shared<Row>(8.0f);
+        polishModelRow->SetAlign(Row::Align::Stretch);
+        polishModelRow->Add(polishModel, 1.0f);
+        polishModelRow->Add(polishFetchButton);
+        polishFetchStatus = std::make_shared<StatusText>();
+        polishFetchStatus->SetMargin({0.0f, 7.0f, 0.0f, 0.0f});
+        auto polishModelField = std::make_shared<Field>(L"模型（必填）", polishModelRow);
+        polishModelField->Add(polishFetchStatus);
+        grid->Add(polishModelField, true);
+
+        InputBox::Options tokenOptions;
+        tokenOptions.font = MonospaceStyle();
+        tokenOptions.letterSpacing = MonospaceTokenSpacing();
+        tokenOptions.password = true;
+        tokenOptions.reveal = true;
+        polishToken = std::make_shared<InputBox>(tokenOptions);
+        polishToken->SetOnCommit([this](const std::wstring &text) { Write(SlotPath("token"), Narrow(Trim(text))); });
+        grid->Add(std::make_shared<Field>(L"Token（不需要鉴权的服务可以留空）", polishToken), true);
+        column->Add(grid);
+        polishHint = MakeNotice({0.0f, 10.0f, 0.0f, 0.0f});
+        column->Add(polishHint.box);
+
+        auto button = std::make_shared<PlainButton>(L"测试连接", CredentialButtonStyle());
+        auto status = std::make_shared<StatusText>();
+        auto testRow = std::make_shared<Row>(12.0f);
+        testRow->SetMargin({0.0f, 14.0f, 0.0f, 0.0f});
+        testRow->Add(button);
+        testRow->Add(status, 1.0f);
+        column->Add(testRow);
+        polishTest = std::make_unique<CredentialTest>(
+            context, button, status, []() { return std::string("voice.polish"); },
+            [this]() { return PolishTestConfig(); });
+
+        // .voice-prompt-header: margin 18px 0 10px, items at the bottom.
+        Dropdown::Options promptOptions = GridDropdown();
+        promptOptions.matchToggleWidth = false;
+        promptOptions.fixedWidth = 220.0f;
+        promptDropdown = std::make_shared<Dropdown>(Options({{"cleanup", L"精炼整理"},
+                                                             {"faithful", L"忠实校对"},
+                                                             {"zh2en", L"中翻英"},
+                                                             {"casual", L"口语整理"},
+                                                             {"custom_1", L"自定义一"},
+                                                             {"custom_2", L"自定义二"},
+                                                             {"custom_3", L"自定义三"}}),
+                                                    promptOptions);
+        promptDropdown->SetHeight(40.0f);
+        promptDropdown->SetHorizontalAlignment(msimeui::HorizontalAlignment::Leading);
+        promptDropdown->SetOnChanged([this](size_t, const DropdownOption &option) { OnPromptSelected(option.value); });
+        auto reset = std::make_shared<PlainButton>(L"恢复默认", PromptResetButtonStyle());
+        reset->SetMargin({0.0f, 0.0f, 0.0f, 1.0f});
+        reset->SetOnClick([this]() { ResetPrompt(); });
+        auto promptHeader = std::make_shared<Row>(16.0f);
+        promptHeader->SetAlign(Row::Align::End);
+        promptHeader->SetMargin({0.0f, 18.0f, 0.0f, 10.0f});
+        promptHeader->Add(std::make_shared<Field>(L"润色提示词", promptDropdown), 1.0f);
+        promptHeader->Add(reset);
+        column->Add(promptHeader);
+
+        InputBox::Options promptBoxOptions;
+        TextStyle promptFont = BodyStyle();
+        promptFont.size = kFontDefault;
+        promptBoxOptions.font = promptFont;
+        promptBoxOptions.multiline = true;
+        promptBoxOptions.height = 220.0f;
+        // `.voice-prompt`: line-height 1.65, resize: vertical, Chrome's own scrollbar.
+        promptBoxOptions.lineHeight = 1.65f;
+        promptBoxOptions.resizable = true;
+        promptBoxOptions.placeholder = L"选择预设后可直接使用，也可改成自己的提示词。";
+        prompt = std::make_shared<InputBox>(promptBoxOptions);
+        prompt->SetOnCommit([this](const std::wstring &text) { SavePromptText(text); });
+        // The <textarea> is inline-block: its line box adds the strut's descent below it.
+        prompt->SetMargin({0.0f, 0.0f, 0.0f, 4.5f});
+        column->Add(prompt);
+        page.AddSection(column);
+    }
+
+    // 6. 其他：识别语言、提示音、录音时静音、边说边显示、上屏方式。
+    void BuildOther(PageBuilder &page)
+    {
+        auto column = std::make_shared<Column>(0.0f);
+        column->Add(Heading(L"其他"));
+        Dropdown::Options narrow;
+        narrow.minWidth = 132.0f;
+        narrow.matchToggleWidth = true;
+        column->Add(
+            BasicRow(RowText(L"识别语言"),
+                     BindDropdown(context, "voice_input.language",
+                                  Options({{"zh-cn", L"简体中文"}, {"en", L"English"}, {"auto", L"自动"}}), narrow)));
 
         // 录音提示音
         {
@@ -813,350 +1566,73 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
             details->SetMargin({18.0f, 4.0f, 0.0f, 0.0f});
             soundDetails = std::make_shared<Hideable>(details, false);
             expander->SetOnToggled([this](bool expanded) { soundDetails->SetVisible(expanded); });
-            auto column = std::make_shared<Column>(0.0f);
             column->Add(BasicRow(expander, soundMaster));
             column->Add(soundDetails);
-            page.AddSection(column);
         }
 
-        page.AddSection(
-            MakeRows({MakeRow(L"录音时静音其他声音", L"录音期间暂时关闭系统中其他应用的播放声音，结束后自动恢复",
-                              BindToggle(context, "voice_input.mute_system_audio"))}));
+        auto describedRow = [this](const wchar_t *title, const wchar_t *description, const char *path) {
+            auto left = std::make_shared<Column>(0.0f);
+            left->Add(RowText(title, description));
+            auto desc = MakeDescription(description);
+            desc->SetMargin({0.0f, 2.0f, 0.0f, 0.0f});
+            left->Add(desc);
+            return std::make_shared<MinHeight>(std::make_shared<SettingRow>(left, BindToggle(context, path)), 50.0f,
+                                               Thickness{0.0f, 5.0f, 0.0f, 5.0f});
+        };
+        column->Add(describedRow(L"录音时静音其他声音", L"录音期间暂时关掉其他程序的声音，结束后自动恢复。",
+                                 "voice_input.mute_system_audio"));
+        column->Add(describedRow(L"边说边显示在输入框里",
+                                 L"识别中的文字直接出现在输入框里，说完再上屏。用边说边出字的模型、"
+                                 L"并且上屏方式是「TSF 上屏」时有效。",
+                                 "voice_input.stream_inline_preedit"));
+        column->Add(BasicRow(
+            RowText(L"识别结果上屏方式", L"TSF、SendInput、Ctrl+V"),
+            BindDropdown(context, "voice_input.commit_mode",
+                         Options({{"tsf", L"TSF 上屏"}, {"sendinput", L"SendInput"}, {"ctrl_v", L"Ctrl+V 上屏"}}),
+                         narrow)));
+        page.AddSection(column);
+    }
 
-        // 语音输入快捷键: `.shortcut-section` has no padding of its own.
-        {
-            auto column = std::make_shared<Column>(0.0f);
-            column->SetMargin({-24.0f, -20.0f, -24.0f, -20.0f});
-            auto heading = std::make_shared<Column>(0.0f);
-            heading->SetPadding({22.0f, 18.0f, 22.0f, 18.0f});
-            heading->Add(MakeTitle(L"语音输入快捷键"));
-            heading->Add(MakeDescription(L"勾选启用对应快捷键；长按快捷键松开后停止录音，录音时按 Space 可锁定"));
-            column->Add(heading);
-            auto options = std::make_shared<Column>(0.0f);
-            options->SetPadding({24.0f, 0.0f, 24.0f, 4.0f});
-            options->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
-            const std::pair<const wchar_t *, const char *> hotkeys[] = {
-                {L"RAlt（长按录音）", "voice_input.hotkey_ralt"},
-                {L"Ctrl + Win（长按录音）", "voice_input.hotkey_ctrl_win"},
-                {L"RCtrl + RAlt（长按录音）", "voice_input.hotkey_rctrl_ralt"},
-                {L"长按快捷键 + Space（锁定录音）", "voice_input.hotkey_hold_space_lock"},
-                {L"Ctrl + F9（开始 / 停止录音）", "voice_input.hotkey_ctrl_f9"},
-            };
-            for (size_t i = 0; i < std::size(hotkeys); ++i)
-            {
-                if (i > 0)
-                    options->Add(std::make_shared<Divider>(Divider::Kind::Option));
-                options->Add(BindCheck(context, hotkeys[i].first, hotkeys[i].second));
-            }
-            column->Add(options);
-            page.AddSection(column);
-        }
+    VisualPtr Build()
+    {
+        PageBuilder page(L"语音输入");
+        std::weak_ptr<VoicePage> weak = shared_from_this();
 
-        // ASR API
-        {
-            auto column = std::make_shared<Column>(0.0f);
-            column->Add(Heading(L"ASR API"));
-            column->Add(SectionDescription(L"豆包为流式识别；OpenAI、SiliconFlow、Groq 走 OpenAI 兼容的语音转写接口；"
-                                           L"本地模型在本机离线识别，需先下载模型。"
-                                           L"每个提供商的 Token 分开保存，切换时只换当前使用的那一份。"));
-            auto grid = std::make_shared<FormGrid>();
-            asrProviderDropdown = MakeGridDropdown(Options({{"doubao", L"豆包"},
-                                                            {"openai", L"OpenAI"},
-                                                            {"siliconflow", L"SiliconFlow"},
-                                                            {"groq", L"Groq"},
-                                                            {"local", L"本地模型（离线）"}}));
-            asrProviderDropdown->SetOnChanged(
-                [this](size_t, const DropdownOption &option) { SwitchAsrProvider(option.value); });
-            grid->Add(std::make_shared<Field>(L"服务提供商", asrProviderDropdown));
+        context.OnMessage("apiModelListResult", [weak](const Json &message) {
+            if (auto page = weak.lock())
+                page->OnPolishModels(message);
+        });
+        context.OnMessage("localAsrModelDirectoryResponse", [weak](const Json &message) {
+            if (auto page = weak.lock())
+                page->OnDirectoryResponse(message);
+        });
+        context.OnMessage("voiceCorrectionsResponse", [weak](const Json &message) {
+            if (auto page = weak.lock())
+                page->OnCorrectionsResponse(message);
+        });
 
-            authModeDropdown =
-                MakeGridDropdown(Options({{"api_key", L"新版控制台 API Key"}, {"legacy", L"旧版控制台 App ID"}}));
-            authModeDropdown->SetOnChanged([this](size_t, const DropdownOption &option) {
-                Write("voice_input.doubao_auth_mode", option.value);
-                authMode = option.value == "legacy" ? "legacy" : "api_key";
-                SyncAsrProviderUi();
-            });
-            authModeField = std::make_shared<Hideable>(std::make_shared<Field>(L"豆包鉴权方式", authModeDropdown));
-            grid->Add(authModeField);
+        BuildMaster(page);
+        BuildHotkeys(page);
+        BuildModels(page);
+        BuildCorrections(page);
+        BuildPolish(page);
+        BuildOther(page);
 
-            auto commit = [this](const char *path) {
-                return [this, path](const std::wstring &text) { Write(path, Narrow(Trim(text))); };
-            };
-            appKey = std::make_shared<InputBox>(InputBox::Options{});
-            appKey->SetOnCommit(commit("voice_input.asr_app_key"));
-            appKeyField = std::make_shared<Hideable>(std::make_shared<Field>(L"App ID / App Key", appKey));
-            grid->Add(appKeyField);
-
-            InputBox::Options modelOptions;
-            modelOptions.placeholder = L"whisper-1";
-            asrModel = std::make_shared<InputBox>(modelOptions);
-            asrModel->SetOnCommit(commit("voice_input.asr_model"));
-            asrModelField = std::make_shared<Hideable>(std::make_shared<Field>(L"模型", asrModel));
-            grid->Add(asrModelField);
-
-            InputBox::Options tokenOptions;
-            tokenOptions.font = MonospaceStyle();
-            tokenOptions.letterSpacing = MonospaceTokenSpacing();
-            tokenOptions.password = true;
-            tokenOptions.reveal = true;
-            asrToken = std::make_shared<InputBox>(tokenOptions);
-            asrToken->SetOnCommit([this](const std::wstring &text) {
-                asrTokens[asrProvider] = Narrow(Trim(text));
-                Write("voice_input.asr_token_" + asrProvider, asrTokens[asrProvider]);
-            });
-            asrTokenField = std::make_shared<Field>(L"Access Token / API Key", asrToken);
-            asrTokenBox = std::make_shared<Hideable>(asrTokenField);
-            grid->Add(asrTokenBox, true);
-
-            asrEndpoint = std::make_shared<InputBox>(InputBox::Options{});
-            asrEndpoint->SetOnCommit([this](const std::wstring &text) {
-                Write("voice_input.asr_endpoint", Narrow(Trim(text)));
-                if (!Value(asrEndpoint).empty())
-                    doubaoEndpoint->SetValue(Value(asrEndpoint));
-            });
-            asrEndpointBox = std::make_shared<Hideable>(std::make_shared<Field>(L"接口地址", asrEndpoint));
-            grid->Add(asrEndpointBox, true);
-
-            InputBox::Options resourceOptions;
-            resourceOptions.placeholder = Widen(kDoubaoDefaultResourceId);
-            resourceId = std::make_shared<InputBox>(resourceOptions);
-            resourceId->SetText(Widen(kDoubaoDefaultResourceId));
-            resourceId->SetOnCommit([this](const std::wstring &text) {
-                std::string value = Narrow(Trim(text));
-                if (value.empty())
-                {
-                    value = kDoubaoDefaultResourceId;
-                    resourceId->SetText(Widen(value));
-                }
-                Write("voice_input.asr_resource_id", value);
-            });
-            auto resourceField = std::make_shared<Field>(L"Resource ID（资源 ID）", resourceId);
-            resourceField->Add(FieldDescription(
-                L"填写豆包控制台已开通服务的资源 ID，留空则恢复默认的 2.0 小时版。2.0 并发版为 "
-                L"volc.seedasr.sauc.concurrent；只开通了 1.0 服务的填 volc.bigasr.sauc.duration（小时版）或 "
-                L"volc.bigasr.sauc.concurrent（并发版）。"));
-            resourceIdField = std::make_shared<Hideable>(resourceField);
-            grid->Add(resourceIdField, true);
-            column->Add(grid);
-            column->Add(BuildLocalBlock());
-
-            auto button = std::make_shared<PlainButton>(L"测试配置", CredentialButtonStyle());
-            auto status = std::make_shared<StatusText>();
-            auto testRow = std::make_shared<Row>(12.0f);
-            testRow->SetMargin({0.0f, 14.0f, 0.0f, 0.0f});
-            testRow->Add(button);
-            testRow->Add(status, 1.0f);
-            asrTestBox = std::make_shared<Hideable>(testRow);
-            column->Add(asrTestBox);
-            asrTest = std::make_unique<CredentialTest>(
-                context, button, status, []() { return std::string("voice.asr"); },
-                [this]() { return AsrTestConfig(); });
-
-            // 豆包识别选项
-            auto options = std::make_shared<Column>(0.0f);
-            options->SetMargin({0.0f, 20.0f, 0.0f, 0.0f});
-            auto optionsTitle = MakeTitle(L"豆包识别选项");
-            optionsTitle->SetMargin({0.0f, 0.0f, 0.0f, 4.0f});
-            options->Add(optionsTitle);
-            doubaoEndpoint = std::make_shared<Dropdown>(
-                Options({{"wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream", L"整句流式（准确率更高）"},
-                         {"wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async", L"双向流式（增量结果）"}}));
-            doubaoEndpoint->SetOnChanged([this](size_t, const DropdownOption &option) {
-                asrEndpoint->SetText(Widen(option.value));
-                Write("voice_input.asr_endpoint", option.value);
-            });
-            // A plain `.voice-field` outside the grid: 16px label inline with the dropdown.
-            auto endpointRow = std::make_shared<Row>(4.0f);
-            TextStyle inherited = BodyStyle();
-            inherited.size = kFontDefault;
-            auto endpointLabel = std::make_shared<Label>(L"流式接口", inherited);
-            IndexSettingTitle(endpointLabel, L"流式接口");
-            endpointRow->Add(endpointLabel);
-            endpointRow->Add(doubaoEndpoint);
-            options->Add(endpointRow);
-            options->Add(
-                MakeDescription(L"整句流式边录边传、说完返回整句，官方称准确率更高并推荐用于输入法；"
-                                L"双向流式返回增量结果，实时上屏刷新更频繁。选择后会同步写入上方“接口地址”。"));
-            auto optionRow = [this](const wchar_t *title, const wchar_t *description, const char *path) {
-                auto left = std::make_shared<Column>(0.0f);
-                left->Add(RowText(title, description));
-                auto desc = MakeDescription(description);
-                desc->SetMargin({0.0f, 2.0f, 0.0f, 0.0f});
-                left->Add(desc);
-                return BasicRow(left, BindToggle(context, path), 50.0f);
-            };
-            options->Add(
-                optionRow(L"数字格式化", L"将口述数字转换为常用数字格式（ITN）", "voice_input.doubao_enable_itn"));
-            options->Add(optionRow(L"标点预测", L"根据语义自动补充标点符号", "voice_input.doubao_enable_punc"));
-            options->Add(optionRow(L"语义顺滑", L"减少重复、犹豫和口头语；与文本润色同时开启时可能产生二次改写",
-                                   "voice_input.doubao_enable_ddc"));
-            InputBox::Options hotwordOptions;
-            hotwordOptions.placeholder = L"在豆包语音自学习平台创建后填写";
-            boostingTableId = std::make_shared<InputBox>(hotwordOptions);
-            boostingTableId->SetOnCommit(commit("voice_input.doubao_boosting_table_id"));
-            auto hotword = std::make_shared<Field>(L"热词表 ID", boostingTableId);
-            hotword->SetMargin({0.0f, 10.0f, 0.0f, 0.0f});
-            options->Add(hotword);
-            options->Add(MakeDescription(L"每次识别使用一张热词表；留空时不使用热词。"));
-            doubaoOptions = std::make_shared<Hideable>(options);
-            column->Add(doubaoOptions);
-            page.AddSection(column);
-        }
-
-        // 文本润色 API
-        {
-            auto column = std::make_shared<Column>(0.0f);
-            auto header = std::make_shared<SettingRow>(MakeTitle(L"文本润色 API"),
-                                                       BindToggle(context, "voice_input.polish_text"));
-            header->SetMargin({0.0f, 0.0f, 0.0f, 12.0f});
-            column->Add(header);
-            column->Add(
-                SectionDescription(L"SiliconFlow、OpenAI、DeepSeek、Groq 均走 OpenAI 兼容的 Chat Completions 接口。"));
-            auto grid = std::make_shared<FormGrid>();
-            polishProviderDropdown = MakeGridDropdown(Options({{"siliconflow", L"SiliconFlow"},
-                                                               {"openai", L"OpenAI"},
-                                                               {"deepseek", L"DeepSeek"},
-                                                               {"groq", L"Groq"}}));
-            polishProviderDropdown->SetOnChanged(
-                [this](size_t, const DropdownOption &option) { SwitchPolishProvider(option.value); });
-            grid->Add(std::make_shared<Field>(L"服务提供商", polishProviderDropdown));
-
-            // 模型下拉复用 AI 联想页的同一个控件：模型清单端点只依赖 Token 与地址，
-            // 这里的差别只是选中后写 voice_input.polish_model。
-            polishModel = std::make_shared<ModelCombo>();
-            polishModel->SetOnPicked(
-                [this](const std::wstring &value) { Write("voice_input.polish_model", Narrow(Trim(value))); });
-            polishModel->SetOnFetch([this]() { FetchPolishModels(); });
-            if (const auto it = PolishDefaults().find(polishProvider); it != PolishDefaults().end())
-                polishModel->Input()->SetPlaceholder(Widen(it->second.model));
-            polishModel->Input()->SetOnCommit([this](const std::wstring &text) {
-                // 空值表示回到默认模型：写空串让后端补默认值，界面上显示占位符。
-                Write("voice_input.polish_model", Narrow(Trim(text)));
-            });
-            polishFetchButton = std::make_shared<PlainButton>(L"查询模型", ModelFetchButtonStyle());
-            polishFetchButton->SetOnClick([this]() { FetchPolishModels(); });
-            auto polishModelRow = std::make_shared<Row>(8.0f);
-            polishModelRow->SetAlign(Row::Align::Stretch);
-            polishModelRow->Add(polishModel, 1.0f);
-            polishModelRow->Add(polishFetchButton);
-            polishFetchStatus = std::make_shared<StatusText>();
-            polishFetchStatus->SetMargin({0.0f, 7.0f, 0.0f, 0.0f});
-            auto polishModelField = std::make_shared<Field>(L"模型", polishModelRow);
-            polishModelField->Add(polishFetchStatus);
-            grid->Add(polishModelField);
-
-            auto thinking = BindDropdown(
-                context, "voice_input.polish_thinking",
-                Options({{"disabled", L"关闭"}, {"low", L"低"}, {"high", L"高"}, {"max", L"最高"}}), GridDropdown());
-            thinking->SetHeight(40.0f);
-            auto thinkingField = std::make_shared<Field>(L"思考强度", thinking);
-            thinkingField->Add(FieldDescription(
-                L"仅 DeepSeek 生效。开启后润色更细致，但上屏前要多等几秒到几十秒，超过 30 秒直接上屏原文。"));
-            grid->Add(thinkingField);
-
-            InputBox::Options tokenOptions;
-            tokenOptions.font = MonospaceStyle();
-            tokenOptions.letterSpacing = MonospaceTokenSpacing();
-            tokenOptions.password = true;
-            tokenOptions.reveal = true;
-            polishToken = std::make_shared<InputBox>(tokenOptions);
-            polishToken->SetOnCommit([this](const std::wstring &text) {
-                polishTokens[polishProvider] = Narrow(Trim(text));
-                Write("voice_input.polish_token_" + polishProvider, polishTokens[polishProvider]);
-            });
-            grid->Add(std::make_shared<Field>(L"API Token", polishToken), true);
-
-            polishEndpoint = std::make_shared<InputBox>(InputBox::Options{});
-            polishEndpoint->SetOnCommit(
-                [this](const std::wstring &text) { Write("voice_input.polish_endpoint", Narrow(Trim(text))); });
-            grid->Add(std::make_shared<Field>(L"接口地址", polishEndpoint), true);
-            column->Add(grid);
-
-            auto button = std::make_shared<PlainButton>(L"测试配置", CredentialButtonStyle());
-            auto status = std::make_shared<StatusText>();
-            auto testRow = std::make_shared<Row>(12.0f);
-            testRow->SetMargin({0.0f, 14.0f, 0.0f, 0.0f});
-            testRow->Add(button);
-            testRow->Add(status, 1.0f);
-            column->Add(testRow);
-            polishTest = std::make_unique<CredentialTest>(
-                context, button, status, []() { return std::string("voice.polish"); },
-                [this]() { return PolishTestConfig(); });
-
-            // .voice-prompt-header: margin 18px 0 10px, items at the bottom.
-            Dropdown::Options promptOptions = GridDropdown();
-            promptOptions.matchToggleWidth = false;
-            promptOptions.fixedWidth = 220.0f;
-            promptDropdown = std::make_shared<Dropdown>(Options({{"cleanup", L"精炼整理"},
-                                                                 {"faithful", L"忠实校对"},
-                                                                 {"zh2en", L"中翻英"},
-                                                                 {"casual", L"口语整理"},
-                                                                 {"custom_1", L"自定义一"},
-                                                                 {"custom_2", L"自定义二"},
-                                                                 {"custom_3", L"自定义三"}}),
-                                                        promptOptions);
-            promptDropdown->SetHeight(40.0f);
-            promptDropdown->SetHorizontalAlignment(msimeui::HorizontalAlignment::Leading);
-            promptDropdown->SetOnChanged(
-                [this](size_t, const DropdownOption &option) { OnPromptSelected(option.value); });
-            auto reset = std::make_shared<PlainButton>(L"恢复默认", PromptResetButtonStyle());
-            reset->SetMargin({0.0f, 0.0f, 0.0f, 1.0f});
-            reset->SetOnClick([this]() { ResetPrompt(); });
-            auto promptHeader = std::make_shared<Row>(16.0f);
-            promptHeader->SetAlign(Row::Align::End);
-            promptHeader->SetMargin({0.0f, 18.0f, 0.0f, 10.0f});
-            promptHeader->Add(std::make_shared<Field>(L"润色提示词", promptDropdown), 1.0f);
-            promptHeader->Add(reset);
-            column->Add(promptHeader);
-
-            InputBox::Options promptBoxOptions;
-            TextStyle promptFont = BodyStyle();
-            promptFont.size = kFontDefault;
-            promptBoxOptions.font = promptFont;
-            promptBoxOptions.multiline = true;
-            promptBoxOptions.height = 220.0f;
-            // `.voice-prompt`: line-height 1.65, resize: vertical, Chrome's own scrollbar.
-            promptBoxOptions.lineHeight = 1.65f;
-            promptBoxOptions.resizable = true;
-            promptBoxOptions.placeholder = L"选择预设后可直接使用，也可改成自己的提示词。";
-            prompt = std::make_shared<InputBox>(promptBoxOptions);
-            prompt->SetOnCommit([this](const std::wstring &text) { SavePromptText(text); });
-            // The <textarea> is inline-block: its line box adds the strut's descent below it.
-            prompt->SetMargin({0.0f, 0.0f, 0.0f, 4.5f});
-            column->Add(prompt);
-            page.AddSection(column);
-        }
-
-        // 基础设置
-        {
-            auto column = std::make_shared<Column>(0.0f);
-            column->Add(Heading(L"基础设置"));
-            Dropdown::Options narrow;
-            narrow.minWidth = 132.0f;
-            narrow.matchToggleWidth = true;
-            column->Add(BasicRow(RowText(L"识别语言"),
-                                 BindDropdown(context, "voice_input.language",
-                                              Options({{"zh-cn", L"简体中文"}, {"en", L"English"}, {"auto", L"自动"}}),
-                                              narrow)));
-            column->Add(BasicRow(
-                RowText(L"识别结果上屏方式"),
-                BindDropdown(context, "voice_input.commit_mode",
-                             Options({{"tsf", L"TSF 上屏"}, {"sendinput", L"SendInput"}, {"ctrl_v", L"Ctrl+V 上屏"}}),
-                             narrow)));
-            column->Add(
-                BasicRow(RowText(L"流式 inline 预编辑"), BindToggle(context, "voice_input.stream_inline_preedit")));
-            column->Add(SectionDescription(
-                L"豆包或本地模型（Fun-ASR-Nano 除外）识别时，已识别文字直接显示在输入框中，松开录音键后上屏。仅 TSF "
-                L"上屏时生效。"));
-            page.AddSection(column);
-        }
-
-        SyncAsrProviderUi();
         context.OnConfig([weak]() {
             if (auto page = weak.lock())
                 page->Sync();
         });
-        return page.Build();
+        root = std::make_shared<VoicePageRoot>(
+            page.Build(),
+            [weak]() {
+                if (auto page = weak.lock())
+                    page->OnShown();
+            },
+            [weak]() {
+                if (auto page = weak.lock())
+                    page->OnRendered();
+            });
+        return root;
     }
 };
 
@@ -1168,10 +1644,254 @@ std::vector<std::shared_ptr<VoicePage>> &KeepAlive()
 }
 } // namespace
 
-VisualPtr BuildVoicePage(PageContext &context)
+// ---------------------------------------------------------------------------------
+// 纠正词列表
+// ---------------------------------------------------------------------------------
+namespace
 {
-    auto page = std::make_shared<VoicePage>(context);
+constexpr size_t kNoRow = static_cast<size_t>(-1);
+
+TextStyle CaptionRowStyle()
+{
+    TextStyle style = BodyStyle();
+    style.size = kFontCaption;
+    return style;
+}
+
+// 单行文字，放不下时末尾省略。
+void DrawCell(msimeui::DeviceResources &dr, const std::wstring &text, const RectF &cell, const D2D1_COLOR_F &color)
+{
+    ID2D1RenderTarget *target = dr.GetRenderTarget();
+    if (!target || text.empty() || cell.width <= 0.0f)
+        return;
+    TextLayout layout;
+    layout.Set(text, BodyStyle());
+    IDWriteTextLayout *dwrite = layout.Get(cell.width);
+    if (!dwrite)
+        return;
+    dwrite->SetMaxWidth(cell.width);
+    DWRITE_TRIMMING trimming = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+    Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis;
+    DWriteFactory()->CreateEllipsisTrimmingSign(dwrite, ellipsis.GetAddressOf());
+    dwrite->SetTrimming(&trimming, ellipsis.Get());
+    DWRITE_TEXT_METRICS metrics{};
+    dwrite->GetMetrics(&metrics);
+    if (ID2D1SolidColorBrush *brush = dr.GetSolidColorBrush(color))
+        target->DrawTextLayout(D2D1::Point2F(cell.x, cell.y + (cell.height - metrics.height) * 0.5f), dwrite, brush,
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+} // namespace
+
+void VoiceCorrectionList::SetEntries(std::vector<Entry> entries)
+{
+    entries_ = std::move(entries);
+    hovered_ = kNoRow;
+    pressed_ = kNoRow;
+    deleteHot_ = false;
+    LayoutScrollbar();
+    InvalidateMeasure();
+    InvalidateVisual();
+}
+
+const std::vector<VoiceCorrectionList::Entry> &VoiceCorrectionList::Entries() const
+{
+    return entries_;
+}
+
+void VoiceCorrectionList::SetOnDelete(std::function<void(const Entry &entry)> handler)
+{
+    onDelete_ = std::move(handler);
+}
+
+RectF VoiceCorrectionList::RowRect(size_t i) const
+{
+    const float scroll = scrollbar_.GetPlacedOffset(window_ ? window_->GetDpi() : 96.0f);
+    const float border = CssBorder();
+    return {bounds_.x + border, bounds_.y + border + static_cast<float>(i) * kRow - scroll,
+            std::max(bounds_.width - border * 2.0f, 0.0f), kRow};
+}
+
+RectF VoiceCorrectionList::DeleteRect(size_t i) const
+{
+    const RectF row = RowRect(i);
+    return {row.x + row.width - kDeleteWidth - 10.0f, row.y + 5.0f, kDeleteWidth, kRow - 10.0f};
+}
+
+float VoiceCorrectionList::GetScrollOffset() const
+{
+    return scrollbar_.GetOffset();
+}
+
+SizeF VoiceCorrectionList::Measure(const SizeF &availableSize)
+{
+    const float rows = entries_.empty() ? 1.0f : std::min(static_cast<float>(entries_.size()), kVisibleRows);
+    return {availableSize.width, rows * kRow + CssBorder() * 2.0f};
+}
+
+void VoiceCorrectionList::Arrange(const RectF &finalRect)
+{
+    bounds_ = finalRect;
+    LayoutScrollbar();
+}
+
+void VoiceCorrectionList::Render(msimeui::DeviceResources &dr)
+{
+    const Palette &p = CurrentPalette();
+    ID2D1RenderTarget *target = dr.GetRenderTarget();
+    if (!target)
+        return;
+    constexpr float kRadius = 6.0f;
+    const float border = CssBorder();
+    FillRounded(dr, bounds_, kRadius, p.surfaceSunken);
+    StrokeRounded(dr, bounds_, kRadius, p.controlBorder, border);
+    if (entries_.empty())
+    {
+        DrawTextInRect(dr, L"还没有纠正词", CaptionRowStyle(), bounds_, p.textMuted, true);
+        return;
+    }
+    const RectF inner = Deflate(bounds_, Thickness{border, border, border, border});
+    target->PushAxisAlignedClip(ToD2D(inner), D2D1_ANTIALIAS_MODE_ALIASED);
+    for (size_t i = 0; i < entries_.size(); ++i)
+    {
+        const RectF row = RowRect(i);
+        if (row.y + row.height < inner.y)
+            continue;
+        if (row.y > inner.y + inner.height)
+            break;
+        if (i == hovered_)
+            FillRect(dr, row, p.dropdownItemHover);
+        if (i > 0)
+            DrawLine(dr, {row.x + 12.0f, row.y}, {row.x + row.width - 12.0f, row.y}, p.divider, border);
+        // 两栏各占一半，中间一个箭头；右边留给删除按钮。
+        const float textLeft = row.x + 12.0f;
+        const float textRight = DeleteRect(i).x - 10.0f;
+        const float arrowWidth = 28.0f;
+        const float column = std::max((textRight - textLeft - arrowWidth) * 0.5f, 0.0f);
+        DrawCell(dr, entries_[i].from, {textLeft, row.y, column, row.height}, p.text);
+        DrawTextInRect(dr, L"→", BodyStyle(), {textLeft + column, row.y, arrowWidth, row.height}, p.textMuted, true);
+        const bool removes = entries_[i].to.empty();
+        DrawCell(dr, removes ? std::wstring(L"（删掉这个词）") : entries_[i].to,
+                 {textLeft + column + arrowWidth, row.y, column, row.height}, removes ? p.textMuted : p.text);
+        const RectF remove = DeleteRect(i);
+        const bool hot = i == hovered_ && deleteHot_;
+        if (hot)
+            FillRounded(dr, remove, 5.0f, p.buttonSecondaryHover);
+        DrawTextInRect(dr, L"删除", CaptionRowStyle(), remove, hot ? p.dangerText : p.textMuted, true);
+    }
+    target->PopAxisAlignedClip();
+    scrollbar_.Render(dr, p.scrollbarThumb, p.scrollbarThumbHover);
+}
+
+bool VoiceCorrectionList::OnMouseMove(const POINT &point, WPARAM keyState)
+{
+    if (!window_)
+        return false;
+    const PointF dip = window_->ClientPixelsToDips(point);
+    bool changed = scrollbar_.Move(dip, keyState);
+    if (!scrollbar_.IsDragging())
+    {
+        const size_t row = scrollbar_.IsOnScrollbar(dip) ? kNoRow : HitRow(dip);
+        const bool hot = row != kNoRow && Contains(DeleteRect(row), dip);
+        changed = changed || row != hovered_ || hot != deleteHot_;
+        hovered_ = row;
+        deleteHot_ = hot;
+    }
+    if (changed)
+        InvalidateVisual();
+    return true;
+}
+
+void VoiceCorrectionList::OnMouseLeave()
+{
+    scrollbar_.Leave();
+    hovered_ = kNoRow;
+    deleteHot_ = false;
+    InvalidateVisual();
+}
+
+bool VoiceCorrectionList::OnMouseDown(const POINT &point, WPARAM)
+{
+    pressed_ = kNoRow;
+    if (!window_)
+        return false;
+    const PointF dip = window_->ClientPixelsToDips(point);
+    if (scrollbar_.IsOnScrollbar(dip))
+    {
+        scrollbar_.Press(dip);
+        InvalidateVisual();
+        return true;
+    }
+    const size_t row = HitRow(dip);
+    if (row != kNoRow && Contains(DeleteRect(row), dip))
+        pressed_ = row;
+    return true;
+}
+
+bool VoiceCorrectionList::OnMouseUp(const POINT &point, WPARAM)
+{
+    const PointF dip = window_ ? window_->ClientPixelsToDips(point) : PointF{};
+    if (scrollbar_.IsDragging())
+    {
+        scrollbar_.Release(dip);
+        pressed_ = kNoRow;
+        InvalidateVisual();
+        return true;
+    }
+    const size_t pressed = pressed_;
+    pressed_ = kNoRow;
+    if (pressed != kNoRow && pressed < entries_.size() && HitRow(dip) == pressed &&
+        Contains(DeleteRect(pressed), dip) && onDelete_)
+    {
+        // 回调里会换掉 entries_：先拷一份。
+        const Entry entry = entries_[pressed];
+        const auto handler = onDelete_;
+        handler(entry);
+    }
+    return true;
+}
+
+bool VoiceCorrectionList::OnMouseWheel(const POINT &point, short delta, WPARAM)
+{
+    if (!window_ || !HitTest(window_->ClientPixelsToDips(point)) || !scrollbar_.CanScroll())
+        return false;
+    // 滚到头就不拦了，让页面接着滚。
+    if (!scrollbar_.Wheel(delta))
+        return false;
+    InvalidateVisual();
+    return true;
+}
+
+HCURSOR VoiceCorrectionList::GetCursor() const
+{
+    return LoadCursor(nullptr, deleteHot_ ? IDC_HAND : IDC_ARROW);
+}
+
+size_t VoiceCorrectionList::HitRow(const PointF &point) const
+{
+    if (!Contains(bounds_, point) || entries_.empty())
+        return kNoRow;
+    const float scroll = scrollbar_.GetPlacedOffset(window_ ? window_->GetDpi() : 96.0f);
+    const float local = point.y - bounds_.y - CssBorder() + scroll;
+    if (local < 0.0f)
+        return kNoRow;
+    const size_t row = static_cast<size_t>(local / kRow);
+    return row < entries_.size() ? row : kNoRow;
+}
+
+void VoiceCorrectionList::LayoutScrollbar()
+{
+    scrollbar_.Layout(static_cast<float>(entries_.size()) * kRow + CssBorder() * 2.0f, bounds_.height, bounds_);
+}
+
+VisualPtr BuildVoicePage(PageContext &context, VoicePageOptions options)
+{
+    auto page = std::make_shared<VoicePage>(context, std::move(options));
     KeepAlive().push_back(page);
     return page->Build();
+}
+
+VisualPtr BuildVoicePage(PageContext &context)
+{
+    return BuildVoicePage(context, VoicePageOptions{});
 }
 } // namespace native_settings

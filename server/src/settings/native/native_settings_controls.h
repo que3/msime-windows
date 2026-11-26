@@ -713,6 +713,10 @@ class RadioOption : public msimeui::Visual
 {
   public:
     RadioOption(std::wstring text, bool checked = false);
+    const std::wstring &GetText() const
+    {
+        return text_.Text();
+    }
     void SetOnSelected(std::function<void()> handler);
     void SetChecked(bool checked);
     bool IsChecked() const;
@@ -1010,6 +1014,58 @@ class BitmapImage : public msimeui::Visual
     float width_ = 0.0f;
     float height_ = 0.0f;
     float radius_ = 0.0f;
+};
+
+// 圆圈里一个小问号的图标：指针停在上面（或者点一下、聚焦后按回车）时，在弹出层显示一段说明文字。
+// 给那些「一句话说得清、但不值得常驻占一行」的提示用，比如语音页每个模型的优点。
+//
+// 提示框的配色取 --tooltip-*，阴影取 --dropdown-menu-shadow（按比例缩小），都在绘制时读当前主题，
+// 切换深浅色只需要重绘。它画在场景的弹出层里，不参与命中测试，所以不会抢走焦点、也不挡住下面的控件；
+// 指针移开、所在页面滚动、点击别处、按 Esc 或切换页面时消失。尺寸全部是 DIP，跟着窗口 DPI 缩放。
+class HelpTip : public msimeui::Visual
+{
+  public:
+    explicit HelpTip(std::wstring text);
+    ~HelpTip() override;
+
+    void SetText(std::wstring text);
+    const std::wstring &GetText() const;
+    // 提示框是否正显示着。
+    bool IsOpen() const;
+    // 提示框在窗口里的位置；没显示时是空矩形。
+    RectF GetTipBounds() const;
+    // 指针停留多久后显示，默认 300ms；0 表示立刻。点击和键盘打开不受它影响。
+    void SetHoverDelay(UINT milliseconds);
+
+    SizeF Measure(const SizeF &availableSize) override;
+    void Arrange(const RectF &finalRect) override;
+    void Render(msimeui::DeviceResources &dr) override;
+    bool IsFocusable() const override;
+    void OnFocusChanged(bool focused) override;
+    bool OnMouseDown(const POINT &point, WPARAM keyState) override;
+    bool OnMouseUp(const POINT &point, WPARAM keyState) override;
+    void OnMouseEnter() override;
+    void OnMouseLeave() override;
+    bool OnKeyDown(WPARAM key, LPARAM lParam) override;
+    bool KeepsPopupsOpenOnClick() const override;
+
+  private:
+    class Bubble;
+    struct Shared;
+    void Open();
+    void Close();
+    void CancelDelay();
+    RectF IconRect() const;
+
+    std::wstring text_;
+    std::shared_ptr<Bubble> bubble_;
+    // 弹出层的关闭回调和延时器都可能比这个控件活得久，它们只拿这份共享状态。
+    std::shared_ptr<Shared> shared_;
+    UINT hoverDelayMs_ = 300;
+    UINT_PTR delayTimer_ = 0;
+    bool hovered_ = false;
+    bool pressed_ = false;
+    bool focused_ = false;
 };
 
 // Reads an SVG asset of the settings window (<data dir>\assets\settings\<relative>).
