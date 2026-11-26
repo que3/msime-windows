@@ -221,7 +221,7 @@
     "message": {
       "type": "configUpdate",
       "data": {
-        "path": "input.mode",
+        "path": "input.schema",
         "value": "cn"
       }
     },
@@ -234,7 +234,7 @@
     "message": {
       "type": "configUpdate",
       "data": {
-        "path": "input.mode"
+        "path": "input.schema"
       }
     },
     "valid": false,

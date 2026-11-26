@@ -847,21 +847,6 @@ TEST_CASE(QuickPhraseGroupStaysWholeAndAheadOfAsyncCandidates)
     REQUIRE_EQ(items[2].word, std::string("你"));
 }
 
-TEST_CASE(JapaneseSingleKanaPairStaysAheadOfCloudCandidate)
-{
-    std::vector<WordItem> items = {
-        WordItem("Ka", "か", 1000000, CandidateSource::Generated),
-        WordItem("Ka", "カ", 999999, CandidateSource::Generated),
-        WordItem("ka", "蚊", 1, CandidateSource::CloudSuggestion),
-        WordItem("ka", "科", 100, CandidateSource::Database),
-    };
-
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 2);
-    REQUIRE_EQ(items[0].word, std::string("か"));
-    REQUIRE_EQ(items[1].word, std::string("カ"));
-    REQUIRE_EQ(items[2].source, CandidateSource::CloudSuggestion);
-}
-
 TEST_CASE(EngineShuangpinAiCandidateConsumesFullRawInput)
 {
     EngineInputSession session(SchemeType::Shuangpin);
@@ -1734,10 +1719,6 @@ TEST_CASE(UnitlessSchemesReportNoSegmentBoundaries)
     EngineInputSession wubi(SchemeType::Wubi);
     InputLetters(wubi, "nihao");
     REQUIRE(wubi.segment_raw_boundaries().empty());
-
-    EngineInputSession japanese(SchemeType::JapaneseRomaji);
-    InputLetters(japanese, "nihao");
-    REQUIRE(japanese.segment_raw_boundaries().empty());
 }
 
 TEST_CASE(SegmentBoundariesKeepHelpcodeAndJianpinTailAsTheirOwnUnits)

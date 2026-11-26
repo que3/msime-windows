@@ -43,12 +43,10 @@ TEST_CASE(dr_dict_lookup_word_is_trimmed_and_bounded)
 TEST_CASE(dr_dict_preedit_lookup_text_joins_prefix_and_raw)
 {
     using DrDictLookup::PreeditLookupText;
-    REQUIRE(PreeditLookupText(L"", L"hello", false) == L"hello");
-    REQUIRE(PreeditLookupText(L"你好", L"shijie", false) == L"你好shijie");
-    // R 模式的 'R' 只是显示前缀。
-    REQUIRE(PreeditLookupText(L"", L"Rkonnichiha", true) == L"konnichiha");
-    REQUIRE(PreeditLookupText(L"", L"Rust", false) == L"Rust");
-    REQUIRE(PreeditLookupText(L"", L"", false).empty());
+    REQUIRE(PreeditLookupText(L"", L"hello") == L"hello");
+    REQUIRE(PreeditLookupText(L"你好", L"shijie") == L"你好shijie");
+    REQUIRE(PreeditLookupText(L"", L"Rust") == L"Rust");
+    REQUIRE(PreeditLookupText(L"", L"").empty());
 }
 
 namespace

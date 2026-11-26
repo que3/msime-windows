@@ -265,6 +265,11 @@ bool NotifyImeServerStopForBackup();
 // 其余跟随新默认值；模板里没有的旧键被丢弃。baseline 为空时一律保留用户值。
 std::string MergeConfigIntoTemplate(const std::string &template_text, const std::string &user_text,
                                     const std::string &baseline_text);
+// 官方 TSF DLL 会绕过 Server 直接读 config.toml 里的少数键，其中 [input] mode = "japanese" 让它进入日语
+// 按键模式。日语输入和中日英循环已经移除，用户配置里残留的这些值在每次加载配置时改写掉（mode 改回
+// "chinese"，[keybindings] trilingual_cycle 改回 false），DLL 和 Server 对状态的认识才一致。
+// 返回改写后的文本；没有要改的、或文本解析不过时原样返回。只动这几个值，其余内容与格式不变。
+std::string NeutralizeRemovedFeatureConfig(const std::string &text);
 bool ReloadImeConfigIfChanged();
 const std::filesystem::path &GetImeConfigPath();
 const std::string &GetConfiguredSessionBackend();
@@ -302,20 +307,8 @@ const std::vector<std::string> &GetSystemFontFamilies();
 // typographic family name Chromium expects in CSS. Returns the input on failure.
 std::string ResolveSystemFontFamilyForCss(const std::string &font);
 SchemeType GetConfiguredInputScheme();
-// The Chinese scheme is preserved while Japanese mode is active.
-SchemeType GetConfiguredActiveInputScheme();
 std::string GetConfiguredInputSchemeName();
 bool SetConfiguredInputScheme(const std::string &scheme);
-const std::string &GetConfiguredInputMode();
-bool SetConfiguredInputMode(const std::string &mode);
-bool GetConfiguredTrilingualCycleEnabled();
-bool SetConfiguredTrilingualCycleEnabled(bool enabled);
-// Runtime language during cycling; the saved preference remains GetConfiguredInputMode().
-const std::string &GetActiveInputMode();
-// Changes memory only. The key handler applies the session and publishes in request order.
-bool SetActiveInputMode(const std::string &mode);
-const std::string &GetConfiguredJapaneseSchema();
-bool SetConfiguredJapaneseSchema(const std::string &schema);
 const std::string &GetConfiguredCharacterSet();
 bool SetConfiguredCharacterSet(const std::string &character_set);
 bool GetConfiguredCharacterSetShortcutEnabled();
@@ -648,8 +641,6 @@ bool GetConfiguredJianpinModeEnabled();
 bool SetConfiguredJianpinModeEnabled(bool enabled);
 bool GetConfiguredYModeEnabled();
 bool SetConfiguredYModeEnabled(bool enabled);
-bool GetConfiguredRModeEnabled();
-bool SetConfiguredRModeEnabled(bool enabled);
 // V 模式：数字转中文、算式计算。双拼按大写 V 触发，全拼大小写 V 都可以，规则见
 // engine/contracts/v_mode_input.h。
 bool GetConfiguredVModeEnabled();

@@ -31,8 +31,6 @@ enum class VariantExpansion
 
 inline VariantExpansion VariantExpansionFor(const WordItem &item)
 {
-    if (item.scheme == SchemeType::JapaneseRomaji)
-        return VariantExpansion::Unchanged;
     switch (item.source)
     {
     case CandidateSource::Database:
@@ -323,14 +321,12 @@ struct CandidateSpellingSettings
 
 /**
  * 给一条云或 AI 候选填上排序后的第一写法，插进列表的项与插入前判定用的探针都由它填。
- * 按 ShouldConvertCandidateTextToTraditional 不做简转繁时（简体字形、日语方案、U 模式拆字列表）原样返回；
+ * 按 ShouldConvertCandidateTextToTraditional 不做简转繁时（简体字形、U 模式拆字列表）原样返回；
  * 没有写法时也原样返回。不查写法记录。
  */
 inline WordItem WithFirstTraditionalSpellingOf(WordItem item, const CandidateSpellingSettings &settings)
 {
-    if (!ShouldConvertCandidateTextToTraditional(settings.traditional_character_set,
-                                                 settings.scheme == SchemeType::JapaneseRomaji,
-                                                 settings.radical_candidate_list))
+    if (!ShouldConvertCandidateTextToTraditional(settings.traditional_character_set, settings.radical_candidate_list))
         return item;
     auto spelled = ExpandTraditionalVariants({item}, settings.index, settings.region, NoRememberedSpellings());
     return spelled.empty() ? item : std::move(spelled.front());

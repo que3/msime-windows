@@ -407,8 +407,8 @@ bool IsAnimatableImagePath(const std::string &path);
 
 // 悬浮工具栏按钮键（status、fullwidth、punctuation、character_set、emoji、screen_keyboard、settings）的
 // 状态名，即 images 表的键；无状态的按钮是空表。不是按钮键时返回 nullptr。
-//   status: cn / en / ja / caps / en-candidate；fullwidth: full / half；punctuation: cn / en；
-//   character_set: simplified / traditional
+//   status: cn / en / ja / caps / en-candidate（ja 只为旧皮肤保留：日语输入已移除，不再显示）；
+//   fullwidth: full / half；punctuation: cn / en；character_set: simplified / traditional
 const std::vector<std::string> *ToolbarButtonStates(const std::string &key);
 
 // 指定主题下实际要画的面板图：浅色主题优先 light_source，没写就用 source。

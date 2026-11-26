@@ -944,7 +944,6 @@ TEST_CASE(stats_store_upsert_first_word_selection_increments_independently)
 // The Chinese-candidate gate (the policy half of the capture): engine-ranked
 // Chinese output counts; mixed-in English, emoji-style synthetic lists, date
 // formats, translation glosses and the raw-fallback placeholder do not.
-// Japanese candidates are excluded by scheme at the call site.
 TEST_CASE(stats_capture_policy_counts_toward_first_word_selection)
 {
     using MsimeStats::CountsTowardFirstWordSelection;

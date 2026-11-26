@@ -29,8 +29,7 @@ class Store;
 // first-word hit rate. It follows the user decisions: only selections from an
 // engine-ranked Chinese candidate list count; mixed-in English dictionary
 // hits, emoji/kaomoji/unicode-style synthetic lists and the translation-page
-// glosses do not. Japanese candidates are excluded by scheme at the call site
-// (R-mode temporary session), English mode by the mode flag there.
+// glosses do not. English mode is excluded by the mode flag at the call site.
 inline constexpr bool CountsTowardFirstWordSelection(const WordItem &item)
 {
     switch (item.source)

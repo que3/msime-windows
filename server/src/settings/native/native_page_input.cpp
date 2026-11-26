@@ -393,49 +393,6 @@ class OpacityBox : public msimeui::Container
     bool dimmed_ = false;
 };
 
-// `.input-mode-options`: grid 1fr auto 1fr, gap 12px (the divider in the auto track is empty).
-class TwoColumns : public msimeui::Panel
-{
-  public:
-    TwoColumns(VisualPtr left, VisualPtr right)
-    {
-        AddChild(std::move(left));
-        AddChild(std::move(right));
-    }
-
-    SizeF Measure(const SizeF &availableSize) override
-    {
-        const float column = std::max((availableSize.width - 24.0f) * 0.5f, 0.0f);
-        float height = 0.0f;
-        for (const auto &child : children_)
-            height = std::max(height, child->MeasureInLayout({column, availableSize.height}).height);
-        height_ = height;
-        return {availableSize.width, height};
-    }
-
-    void Arrange(const RectF &finalRect) override
-    {
-        bounds_ = finalRect;
-        const float column = std::max((finalRect.width - 24.0f) * 0.5f, 0.0f);
-        for (size_t i = 0; i < children_.size(); ++i)
-        {
-            const SizeF size = children_[i]->MeasureInLayout({column, finalRect.height});
-            children_[i]->ArrangeInLayout({finalRect.x + static_cast<float>(i) * (column + 24.0f),
-                                           finalRect.y + (finalRect.height - size.height) * 0.5f, size.width,
-                                           size.height});
-        }
-    }
-
-    void Render(msimeui::DeviceResources &dr) override
-    {
-        for (const auto &child : children_)
-            child->Render(dr);
-    }
-
-  private:
-    float height_ = 0.0f;
-};
-
 // Title (+ description) where the title is a sub item (`.section-item-row .section-title`).
 VisualPtr SubBlock(std::wstring title, std::wstring description, bool descriptionMargin = true)
 {
@@ -1280,12 +1237,8 @@ struct InputPage
 {
     PageContext *context = nullptr;
 
-    // Input mode
-    std::vector<std::shared_ptr<Hideable>> chineseSections;
-    std::shared_ptr<Hideable> japaneseSection;
-    std::shared_ptr<RadioGroup> modeGroup = std::make_shared<RadioGroup>();
+    // Input scheme
     std::shared_ptr<RadioGroup> schemeGroup = std::make_shared<RadioGroup>();
-    std::shared_ptr<RadioGroup> japaneseGroup = std::make_shared<RadioGroup>();
     std::shared_ptr<Dropdown> shuangpin;
     std::shared_ptr<Label> shuangpinDirectory;
     std::shared_ptr<Hideable> shuangpinDirectoryBox;
@@ -1434,25 +1387,7 @@ struct InputPage
         showPosBlock->SetDisabled(!enabled);
         singleSenseBlock->SetDisabled(!enabled);
     }
-
-    void SyncMode(const std::string &mode)
-    {
-        const bool japanese = mode == "japanese";
-        for (auto &section : chineseSections)
-            section->SetVisible(!japanese);
-        japaneseSection->SetVisible(japanese);
-    }
 };
-
-// Section card that can be hidden (`hidden` attribute) without leaving its margin behind.
-std::shared_ptr<Hideable> AddHideableSection(PageBuilder &page, VisualPtr content, bool visible = true)
-{
-    auto section = std::make_shared<Section>(std::move(content));
-    section->SetMargin({0.0f, 0.0f, 0.0f, 18.0f});
-    auto box = std::make_shared<Hideable>(section, visible);
-    page.AddRaw(box, 0.0f);
-    return box;
-}
 
 // `.content-page-option`: column, margin-top 8px, items separated by .input-option-divider.
 std::shared_ptr<Column> OptionList(const std::vector<VisualPtr> &items, float marginTop = 8.0f)
@@ -1538,12 +1473,6 @@ std::shared_ptr<ToggleSwitch> Toggle(PageContext &context, const char *path)
     return BindToggle(context, path);
 }
 
-VisualPtr WithMarginTop(VisualPtr visual, float top)
-{
-    visual->SetMargin({0.0f, top, 0.0f, 0.0f});
-    return visual;
-}
-
 std::vector<DropdownOption> BuiltinShuangpin()
 {
     return Options({{"xiaohe", L"小鹤双拼"},
@@ -1576,20 +1505,6 @@ VisualPtr BuildInputPage(PageContext &context)
     HostServices *host = &context.host;
     PageBuilder page(L"输入");
 
-    // ---- 输入模式 ----
-    {
-        auto chinese = s->modeGroup->Add(L"中文", "chinese");
-        auto japanese = s->modeGroup->Add(L"日文", "japanese");
-        s->modeGroup->SetValue("chinese");
-        s->modeGroup->SetOnChanged([s, model](const std::string &mode) {
-            s->SyncMode(mode);
-            model->Update("input.mode", mode);
-        });
-        auto grid = std::make_shared<TwoColumns>(chinese, japanese);
-        page.AddSection(Col({MakeTitleBlock(L"输入模式", L"切换中文或日文输入，并保留各模式上次选择的方案"),
-                             WithMarginTop(grid, 12.0f)}));
-    }
-
     // ---- 输入方案 ----
     {
         auto quanpin = s->schemeGroup->Add(L"全拼", "quanpin");
@@ -1602,7 +1517,7 @@ VisualPtr BuildInputPage(PageContext &context)
                             std::make_shared<Divider>(Divider::Kind::Option), wubi},
                            8.0f);
         options->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
-        s->chineseSections.push_back(AddHideableSection(page, Col({MakeTitle(L"输入方案"), options})));
+        page.AddSection(Col({MakeTitle(L"输入方案"), options}));
     }
 
     // ---- 双拼方案 ----
@@ -1612,7 +1527,7 @@ VisualPtr BuildInputPage(PageContext &context)
         settings.minWidth = 110.0f;
         settings.menuMinWidth = 110.0f;
         s->shuangpin = BindDropdown(context, "input.shuangpin_schema", BuiltinShuangpin(), settings);
-        s->chineseSections.push_back(AddHideableSection(page, MakeRow(L"双拼方案", L"", s->shuangpin)));
+        page.AddSection(MakeRow(L"双拼方案", L"", s->shuangpin));
     }
 
     // ---- 自定义双拼 ----
@@ -1659,7 +1574,7 @@ VisualPtr BuildInputPage(PageContext &context)
         row->SetAlign(Row::Align::Start);
         row->Add(left, 1.0f);
         row->Add(actions);
-        s->chineseSections.push_back(AddHideableSection(page, row));
+        page.AddSection(row);
     }
 
     // ---- 五笔方案 ----
@@ -1677,8 +1592,7 @@ VisualPtr BuildInputPage(PageContext &context)
             if (auto toggle = weakZ.lock())
                 toggle->SetChecked(model->GetString("input.wubi_z_mode") == "wildcard");
         });
-        s->chineseSections.push_back(AddHideableSection(
-            page,
+        page.AddSection(
             Col({MakeRow(L"五笔方案", L"", scheme),
                  ItemSetting(L"拼音混输", L"同一串字母同时给五笔码表和全拼，五笔候选在前",
                              Toggle(context, "input.wubi_mixed_pinyin"), true, false),
@@ -1690,24 +1604,7 @@ VisualPtr BuildInputPage(PageContext &context)
                  ItemSetting(L"第五码将首选上屏",
                              L"完整四码后再敲字母时上屏首选，并把该字母留作下一组合开头；关闭只在拼音混输开启时生效，"
                              L"这个字母并入混输串；混输关闭时仍按顶字上屏，不会丢字",
-                             Toggle(context, "input.wubi_fifth_code_top_commit"), false, true)})));
-    }
-
-    // ---- 日语方案 ----
-    {
-        auto romaji = s->japaneseGroup->Add(L"罗马音", "romaji");
-        s->japaneseGroup->SetValue("romaji");
-        s->japaneseGroup->SetOnChanged([model](const std::string &value) {
-            if (value == "romaji")
-                model->Update("input.japanese_schema", value);
-        });
-        auto options = Col({romaji}, 8.0f);
-        options->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
-        s->japaneseSection =
-            AddHideableSection(page,
-                               Col({MakeTitle(L"日语方案"), options,
-                                    Description(L"直接输入罗马音，提供平假名、片假名及日语词库候选", 10.0f)}),
-                               false);
+                             Toggle(context, "input.wubi_fifth_code_top_commit"), false, true)}));
     }
 
     // ---- 输入纠错 ----
@@ -2125,13 +2022,9 @@ VisualPtr BuildInputPage(PageContext &context)
     // ---- Snapshot -> page (config-sync.ts) ----
     context.OnConfig([s, state, model, host, &context]() {
         (void)state;
-        const std::string mode = model->GetString("input.mode") == "japanese" ? "japanese" : "chinese";
-        s->modeGroup->SetValue(mode);
-        s->SyncMode(mode);
         const std::string schema = model->GetString("input.schema");
         if (schema == "quanpin" || schema == "shuangpin" || schema == "wubi")
             s->schemeGroup->SetValue(schema);
-        s->japaneseGroup->SetValue("romaji");
 
         // Custom shuangpin schemas follow the built-in ones; broken ones are listed greyed out.
         if (const Json *schemas = model->Find("input.custom_shuangpin_schemas"); schemas && schemas->is_array())

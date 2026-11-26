@@ -430,8 +430,6 @@ const wchar_t *kPinyinCodes[kSampleCount] = {L"(fL)", L"(fC)", L"(kK)", L"(vA)",
 // wubi86 里 ggtt 的前九个候选，按出厂权重排列。
 const wchar_t *kWubiWords[kSampleCount] = {L"五笔",     L"来来往往", L"开玩笑",   L"一笑",    L"一笔",
                                            L"环球航行", L"事事处处", L"平平稳稳", L"事事物物"};
-// 日文罗马音 nijigen（二次元）：首选整词，其余是日文候选源对 ni 给出的读作「に」的单字汉字，按原顺序排列。
-const wchar_t *kJapaneseWords[kSampleCount] = {L"二次元", L"似", L"煮", L"荷", L"尼", L"二", L"丹", L"児", L"仁"};
 
 struct PreviewSample
 {
@@ -454,9 +452,6 @@ std::wstring ShuangpinPinyinPreedit(const std::string &schemeName)
 
 PreviewSample SampleFor(const SettingsModel &model)
 {
-    // 日文模式只有罗马音一种方案，预编辑就是原样的罗马音，没有辅助码。
-    if (model.GetString("input.mode", "chinese") == "japanese")
-        return {L"nijigen", kJapaneseWords, nullptr};
     const std::string schema = model.GetString("input.schema", "shuangpin");
     if (schema == "wubi")
         return {L"ggtt", kWubiWords, nullptr};

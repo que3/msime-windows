@@ -150,7 +150,7 @@ TEST_CASE(config_round_trips_under_non_ascii_profile_path)
         REQUIRE(SetConfiguredInputStateShortcut(2, "Ctrl+Period"));
         REQUIRE(SetConfiguredInputStateShortcut(1, "Ctrl+Shift+Space"));
 
-        REQUIRE(SetConfiguredInputMode("japanese"));
+        REQUIRE(SetConfiguredCharacterSet("traditional"));
         REQUIRE(SetConfiguredInputScheme("wubi"));
         for (const std::string &position : {"top-left", "top", "top-right", "bottom-left", "bottom", "bottom-right"})
         {
@@ -170,7 +170,7 @@ TEST_CASE(config_round_trips_under_non_ascii_profile_path)
         REQUIRE_EQ(GetConfiguredCaretStateIndicatorPosition(), std::string("bottom-right"));
 
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("japanese"));
+        REQUIRE_EQ(GetConfiguredCharacterSet(), std::string("traditional"));
         REQUIRE_EQ(GetConfiguredInputSchemeName(), std::string("wubi"));
 
         const std::vector<std::string> fonts = {"SimSun", "Font#1", "Font]2", "Font\\\"3", "微软雅黑"};
@@ -348,7 +348,7 @@ TEST_CASE(config_reload_detects_a_change_that_keeps_the_same_timestamp)
         ScopedConfigLocation location(unique_root);
         WriteText(config_path, "[input]\nschema = \"quanpin\"\n");
         InitImeConfig();
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Quanpin);
+        REQUIRE(GetConfiguredInputScheme() == SchemeType::Quanpin);
         const auto stamp = fs::last_write_time(config_path);
 
         // 模拟「两次写入落在同一个时间刻度」：内容换成双拼，但修改时间保持原样。
@@ -359,7 +359,7 @@ TEST_CASE(config_reload_detects_a_change_that_keeps_the_same_timestamp)
         REQUIRE(fs::last_write_time(config_path) == stamp);
 
         REQUIRE(ReloadImeConfigIfChanged());
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Shuangpin);
+        REQUIRE(GetConfiguredInputScheme() == SchemeType::Shuangpin);
 
         // 内容确实没再变时不能每次都当成变了，否则轮询会退化成每次全量重载。
         REQUIRE(!ReloadImeConfigIfChanged());
@@ -369,127 +369,49 @@ TEST_CASE(config_reload_detects_a_change_that_keeps_the_same_timestamp)
     fs::remove_all(unique_root, ec);
 }
 
-TEST_CASE(trilingual_runtime_language_preserves_preferences_without_writing_config)
+// 官方 TSF DLL 自己读 config.toml 的 [input] mode。日语输入移除后，用户配置里残留的 "japanese" 和中日英
+// 循环开关要在加载时改写到文件里，其余内容（注释、别的键、已不认识的旧键）一个字节都不动。
+TEST_CASE(config_load_neutralizes_removed_japanese_keys_on_disk)
 {
     namespace fs = std::filesystem;
-    const fs::path unique_root = MakeProfileRoot() / L"trilingual";
+    const fs::path unique_root = MakeProfileRoot() / L"neutralize";
     const fs::path data_dir = unique_root / L"metasequoiaime";
+    const fs::path config_path = data_dir / L"config.toml";
     std::error_code ec;
     fs::remove_all(unique_root, ec);
-    SeedTemplate(data_dir);
+    fs::create_directories(data_dir, ec);
+    REQUIRE(!ec);
+
+    const std::string residual = "# 用户注释\n[input]\nmode = \"Japanese\" # 旧版写的\nschema = \"quanpin\"\n"
+                                 "japanese_schema = \"romaji\"\n[keybindings]\ntrilingual_cycle = true\n"
+                                 "[utility]\nr_mode = true\n";
+    const std::string neutral = "# 用户注释\n[input]\nmode = \"chinese\" # 旧版写的\nschema = \"quanpin\"\n"
+                                "japanese_schema = \"romaji\"\n[keybindings]\ntrilingual_cycle = false\n"
+                                "[utility]\nr_mode = true\n";
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig(residual), neutral);
+    // 已经中和过、从来没有这些键、解析不过的文本都原样返回。
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig(neutral), neutral);
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig("[input]\nschema = \"wubi\"\n"),
+               std::string("[input]\nschema = \"wubi\"\n"));
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig("mode = \"japanese\" {{{"), std::string("mode = \"japanese\" {{{"));
+    // 别的分节里同名的键不是输入模式。
+    const std::string other_section = "[frequency_adjustment]\nmode = \"japanese\"\n";
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig(other_section), other_section);
 
     {
         ScopedConfigLocation location(unique_root);
+        WriteText(config_path, residual);
         InitImeConfig();
-        REQUIRE(!GetConfiguredTrilingualCycleEnabled());
-        REQUIRE(SetConfiguredInputScheme("wubi"));
-        REQUIRE(SetConfiguredTrilingualCycleEnabled(true));
-        const fs::path config_path = GetImeConfigPath();
-        const std::string before_cycle = ReadText(config_path);
-        const auto before_cycle_write_time = fs::last_write_time(config_path);
-        // Prevent replacement of the config file: language switching must not
-        // need write access, even while another process holds the file open.
-        const HANDLE config_guard =
-            CreateFileW(config_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-        REQUIRE(config_guard != INVALID_HANDLE_VALUE);
-        const bool switched = SetActiveInputMode("japanese");
-        CloseHandle(config_guard);
-        REQUIRE(switched);
-        REQUIRE(GetConfiguredTrilingualCycleEnabled());
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("chinese"));
-        REQUIRE_EQ(GetActiveInputMode(), std::string("japanese"));
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::JapaneseRomaji);
-        REQUIRE_EQ(GetConfiguredInputSchemeName(), std::string("wubi"));
-        REQUIRE_EQ(ReadText(config_path), before_cycle);
-        REQUIRE(fs::last_write_time(config_path) == before_cycle_write_time);
+        REQUIRE_EQ(ReadText(config_path), neutral);
+        REQUIRE(GetConfiguredInputScheme() == SchemeType::Quanpin);
+        // 改写是加载的一部分，不能被自己当成外部变更再重载一遍。
+        REQUIRE(!ReloadImeConfigIfChanged());
 
-        // Generic settings/file-watcher reloads must preserve the runtime language.
-        REQUIRE(SetConfiguredCandidateFontSize(18));
-        InvalidateImeConfigWriteTime();
+        // 运行中被外部（旧版设置程序、手改）写回去，下一次轮询重载时照样改掉。
+        WriteText(config_path, residual + "# 再次写回\n");
         REQUIRE(ReloadImeConfigIfChanged());
-        REQUIRE_EQ(GetActiveInputMode(), std::string("japanese"));
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("chinese"));
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::JapaneseRomaji);
-
-        REQUIRE(SetActiveInputMode("chinese"));
-        REQUIRE(GetConfiguredTrilingualCycleEnabled());
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Wubi);
-        REQUIRE(!SetActiveInputMode("english"));
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("chinese"));
-        REQUIRE_EQ(GetActiveInputMode(), std::string("chinese"));
-
-        // Choosing a language in settings restarts the cycle from it, but the
-        // cycle switch is a separate shortcut setting and stays on.
-        REQUIRE(SetActiveInputMode("japanese"));
-        REQUIRE(SetConfiguredInputMode("chinese"));
-        REQUIRE(GetConfiguredTrilingualCycleEnabled());
-        REQUIRE_EQ(GetActiveInputMode(), std::string("chinese"));
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Wubi);
-        REQUIRE(SetConfiguredInputMode("japanese"));
-        InitImeConfig();
-        REQUIRE(GetConfiguredTrilingualCycleEnabled());
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("japanese"));
-        REQUIRE_EQ(GetActiveInputMode(), std::string("japanese"));
-        REQUIRE(SetActiveInputMode("chinese"));
-        REQUIRE(SetConfiguredInputMode("chinese"));
-        InitImeConfig();
-        REQUIRE(GetConfiguredTrilingualCycleEnabled());
-        REQUIRE_EQ(GetActiveInputMode(), std::string("chinese"));
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Wubi);
-        // The switch is stored with the other language hotkeys, and only there.
-        const std::string stored = ReadText(config_path);
-        const auto keybindings_position = stored.find("\n[keybindings]");
-        REQUIRE(keybindings_position != std::string::npos);
-        REQUIRE(stored.find("trilingual_cycle") > keybindings_position);
-        REQUIRE(stored.find("trilingual_cycle = true", keybindings_position) != std::string::npos);
-
-        REQUIRE(SetConfiguredTrilingualCycleEnabled(true));
-        REQUIRE(SetActiveInputMode("japanese"));
-        // Disabling the cycle preference also drops its runtime override.
-        REQUIRE(SetConfiguredTrilingualCycleEnabled(false));
-        REQUIRE_EQ(GetActiveInputMode(), std::string("chinese"));
-        REQUIRE(!SetActiveInputMode("japanese"));
-
-        REQUIRE(SetConfiguredTrilingualCycleEnabled(true));
-        REQUIRE(SetActiveInputMode("japanese"));
-        // A process initialization starts from the stored preference.
-        InitImeConfig();
-        REQUIRE(GetConfiguredTrilingualCycleEnabled());
-        REQUIRE_EQ(GetActiveInputMode(), std::string("chinese"));
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Wubi);
-
-        // A preference edit made by another process resets the runtime language.
-        REQUIRE(SetActiveInputMode("chinese"));
-        std::string external_config = ReadText(config_path);
-        const auto mode_position = external_config.find("\nmode = \"chinese\"");
-        REQUIRE(mode_position != std::string::npos);
-        external_config.replace(mode_position, std::string("\nmode = \"chinese\"").size(), "\nmode = \"japanese\"");
-        WriteText(config_path, external_config);
-        InvalidateImeConfigWriteTime();
-        REQUIRE(ReloadImeConfigIfChanged());
-        REQUIRE_EQ(GetActiveInputMode(), std::string("japanese"));
-        REQUIRE(SetActiveInputMode("chinese"));
-        external_config = ReadText(config_path);
-        const auto cycle_position = external_config.find("trilingual_cycle = true");
-        REQUIRE(cycle_position != std::string::npos);
-        external_config.replace(cycle_position, std::string("trilingual_cycle = true").size(),
-                                "trilingual_cycle = false");
-        WriteText(config_path, external_config);
-        InvalidateImeConfigWriteTime();
-        REQUIRE(ReloadImeConfigIfChanged());
-        REQUIRE_EQ(GetActiveInputMode(), std::string("japanese"));
-        REQUIRE(!GetConfiguredTrilingualCycleEnabled());
-
-        REQUIRE(SetConfiguredInputMode("chinese"));
-        REQUIRE(SetConfiguredInputScheme("shuangpin"));
-        REQUIRE(SetConfiguredTsfPreeditStyle("raw"));
-        REQUIRE(SetConfiguredTsfPreeditShuangpinQuanpin(true));
-        REQUIRE(SetConfiguredTrilingualCycleEnabled(true));
-        REQUIRE_EQ(GlobalSettings::getTsfPreeditStyle(), std::string("pinyin"));
-        REQUIRE(SetActiveInputMode("japanese"));
-        REQUIRE_EQ(GlobalSettings::getTsfPreeditStyle(), std::string("raw"));
-        REQUIRE(SetActiveInputMode("chinese"));
-        REQUIRE_EQ(GlobalSettings::getTsfPreeditStyle(), std::string("pinyin"));
+        REQUIRE_EQ(ReadText(config_path), neutral + "# 再次写回\n");
+        REQUIRE(!ReloadImeConfigIfChanged());
     }
 
     fs::remove_all(unique_root, ec);
@@ -766,9 +688,9 @@ TEST_CASE(config_recovers_unparseable_file_and_saves)
     {
         ScopedConfigLocation local_app_data_env(local_app_data);
         InitImeConfig();
-        REQUIRE(SetConfiguredInputMode("japanese"));
+        REQUIRE(SetConfiguredCharacterSet("traditional"));
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("japanese"));
+        REQUIRE_EQ(GetConfiguredCharacterSet(), std::string("traditional"));
     }
 
     fs::remove_all(unique_root, ec);
@@ -790,9 +712,9 @@ TEST_CASE(config_overwrites_readonly_file)
         InitImeConfig();
         const fs::path config_path = data_dir / L"config.toml";
         REQUIRE(SetFileAttributesW(config_path.c_str(), FILE_ATTRIBUTE_READONLY));
-        REQUIRE(SetConfiguredInputMode("japanese"));
+        REQUIRE(SetConfiguredCharacterSet("traditional"));
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("japanese"));
+        REQUIRE_EQ(GetConfiguredCharacterSet(), std::string("traditional"));
     }
 
     fs::remove_all(unique_root, ec);
@@ -827,22 +749,22 @@ TEST_CASE(config_migrates_legacy_acp_mangled_path)
     fs::create_directories(mangled_dir, ec);
     REQUIRE(!ec);
     const std::string stock = ReadText(data_dir / L"config.default.toml");
-    // 锚定行首：default_ime_mode = "chinese" 也包含这个子串，且在模板里排在 [input] mode 之前。
-    const std::string from = "\nmode = \"chinese\"";
+    // 锚定行首：floating_toolbar_character_set、toggle_character_set_ctrl_shift_f 也包含这个子串。
+    const std::string from = "\ncharacter_set = \"simplified\"";
     const auto pos = stock.find(from);
     REQUIRE(pos != std::string::npos);
     WriteText(data_dir / L"config.toml", stock + "\n# leftover-installer-marker\n");
     std::string leftover = stock;
-    leftover.replace(pos, from.size(), "\nmode = \"japanese\"");
+    leftover.replace(pos, from.size(), "\ncharacter_set = \"traditional\"");
     WriteText(mangled_dir / L"config.toml", leftover);
 
     {
         ScopedConfigLocation local_app_data_env(local_app_data);
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("japanese"));
+        REQUIRE_EQ(GetConfiguredCharacterSet(), std::string("traditional"));
         REQUIRE(SetConfiguredInputScheme("wubi"));
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("japanese"));
+        REQUIRE_EQ(GetConfiguredCharacterSet(), std::string("traditional"));
         REQUIRE_EQ(GetConfiguredInputSchemeName(), std::string("wubi"));
     }
 

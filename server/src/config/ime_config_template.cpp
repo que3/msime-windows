@@ -3,6 +3,7 @@
 #include "config/ime_config_internal.h"
 #include <fmt/xchar.h>
 #include <Windows.h>
+#include <algorithm>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -331,4 +332,32 @@ std::string MergeConfigIntoTemplate(const std::string &template_text, const std:
                                     const std::string &baseline_text)
 {
     return MergeTomlIntoTemplate(template_text, ParseTomlAssignments(user_text), ParseTomlAssignments(baseline_text));
+}
+
+std::string NeutralizeRemovedFeatureConfig(const std::string &text)
+{
+    toml::table tbl;
+    try
+    {
+        tbl = toml::parse(text);
+    }
+    catch (const toml::parse_error &)
+    {
+        return text;
+    }
+
+    std::string result = text;
+    // DLL 把值转成小写再比，这里照做：mode = "Japanese" 在它眼里同样是日语模式。
+    std::string mode = tbl["input"]["mode"].value_or(std::string());
+    std::transform(mode.begin(), mode.end(), mode.begin(),
+                   [](unsigned char ch) { return static_cast<char>(ch >= 'A' && ch <= 'Z' ? ch - 'A' + 'a' : ch); });
+    if (mode == "japanese")
+    {
+        ReplaceTomlValuePreservingFormatting(result, "input", "mode", "\"chinese\"");
+    }
+    if (tbl["keybindings"]["trilingual_cycle"].value_or(false))
+    {
+        ReplaceTomlValuePreservingFormatting(result, "keybindings", "trilingual_cycle", "false");
+    }
+    return result != text && TomlTextIsParseable(result) ? result : text;
 }

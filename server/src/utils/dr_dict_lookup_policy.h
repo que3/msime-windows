@@ -77,14 +77,10 @@ inline std::wstring NormalizeWord(const std::wstring &word)
     return result;
 }
 
-// 预编辑查询用的文字：造词时已选的前缀 + 剩余的原始按键。R 模式（临时日语）的原始串开头有一个
-// 只用于显示的 'R'，查询时去掉。
-inline std::wstring PreeditLookupText(const std::wstring &prefix_text, const std::wstring &raw, bool r_mode_prefix)
+// 预编辑查询用的文字：造词时已选的前缀 + 剩余的原始按键。
+inline std::wstring PreeditLookupText(const std::wstring &prefix_text, const std::wstring &raw)
 {
-    std::wstring rest = raw;
-    if (r_mode_prefix && !rest.empty() && rest.front() == L'R')
-        rest.erase(0, 1);
-    return NormalizeWord(prefix_text + rest);
+    return NormalizeWord(prefix_text + raw);
 }
 
 // UTF-16 -> UTF-8，孤立的代理项换成 U+FFFD，保证 DR Dict 收到的是合法 UTF-8。

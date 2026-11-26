@@ -51,7 +51,7 @@ struct WordItem
     // 产出该候选的输入方案。五笔拼音混输时同一个组合里既有五笔码表候选又有拼音候选，
     // 调频、删除、固定位置和上屏后的组合推进都必须按候选自己的方案走，不能按会话方案
     // 一刀切。默认 Quanpin：拼音、英文、云、本地模式候选共用拼音侧的读写路径，只有
-    // 五笔与日语候选需要显式标成自己的方案。
+    // 五笔候选需要显式标成自己的方案。
     SchemeType scheme = SchemeType::Quanpin;
     int fixed_position = 0;
     bool fuzzy = false; // Matched typed code may differ from canonical pronunciation.
@@ -85,7 +85,7 @@ struct WordItem
     std::string reading;
     // 繁体模式下这一项显示与上屏的写法，由 server 展开候选列表时填（见
     // server/src/ipc/traditional_variant_expansion_policy.h），组页与上屏读它。空表示这一项没有
-    // 展开，输出文字由 server 按当前字形从 word 得到（简体模式、日语方案、U 模式拆字列表下就是 word）。
+    // 展开，输出文字由 server 按当前字形从 word 得到（简体模式、U 模式拆字列表下就是 word）。
     // 引擎不填也不读；word 始终是简体底词，学习与删除都按 word 走。
     std::string output_text;
     // 同一个底词展开出的第几项：0 是这个底词在列表里留下的第一项，大于 0 是紧跟在它后面的其余写法。

@@ -55,13 +55,6 @@ extern bool g_kaomoji_mode_triggered;
 extern bool g_symbol_mode_triggered;
 extern bool g_jianpin_mode_triggered;
 extern bool g_y_mode_triggered;
-extern bool g_r_mode_triggered;
-extern std::shared_ptr<IInputSession> g_r_mode_original_session;
-// The other native language's session, parked by a language cycle so switching
-// back neither rebuilds the engine nor reopens msime.db on the key path. Worker
-// thread only, like g_inputSession; a task that recreates the session from
-// config drops it, since a scheme or profile change makes it stale.
-extern std::shared_ptr<IInputSession> g_language_cycle_parked_session;
 extern bool g_english_input_mode;
 // Glosses are a cache keyed by TranslationIdentity, not the current page's
 // results: the next keystroke's page mostly repeats the same words, and
@@ -142,7 +135,7 @@ AsyncRequestOrigin FindCloudRequestOrigin(const std::string &input, uint64_t gen
 AsyncRequestOrigin FindEnglishRequestOrigin(const std::string &input, uint64_t generation);
 AsyncRequestOrigin FindMixedRequestOrigin(const std::string &input, uint64_t generation);
 AsyncRequestOrigin FindAiRequestOrigin(const std::string &input, uint64_t generation);
-// 不属于当前候选列表的文字的输出形式：繁体字符集下做简转繁，日语方案原样输出。这类文字有只有一条译义时
+// 不属于当前候选列表的文字的输出形式：繁体字符集下做简转繁。这类文字有只有一条译义时
 // 直接上屏的那条译义、AI 上下文、按键原串。当前候选列表里的某条候选（含译文页上列出的译义）不要用它，
 // 用 CandidateOutputText；造词前缀用 creating_word.prefix_text。
 std::string CandidateTextForOutput(const std::string &text);
@@ -154,7 +147,7 @@ bool IsRadicalCandidateListActive();
 // 选词时要在推进组合、为下一段重新组页之前取，之后读到的是下一张列表的字形。
 const std::string &ShownCandidateCharacterSet();
 // 当前候选列表里一条候选的显示与上屏文字，字形取 ShownCandidateCharacterSet。
-// 不做简转繁时（简体、日语方案、U 模式拆字结果）是 word；繁体时是展开填的写法，没展开的候选转成繁体。
+// 不做简转繁时（简体、U 模式拆字结果）是 word；繁体时是展开填的写法，没展开的候选转成繁体。
 // 同一条候选的显示文字与上屏文字都要取自这里，两者才一致。要在 reset_state 之前取，理由同
 // IsRadicalCandidateListActive。只在任务线程上调用。
 std::string CandidateOutputText(const WordItem &item);
@@ -174,7 +167,7 @@ FanyImeIpc::CandidateSpellingSettings CandidateListSpellingSettings();
 // 当前候选列表是按繁体组的页时，给一条要插进列表的云或 AI 候选填上排序后的第一写法；否则原样返回
 // （规则见 FanyImeIpc::WithFirstTraditionalSpellingOf）。
 WordItem WithFirstTraditionalSpelling(WordItem item);
-// 一段简体文字整串的第一写法：ShownCandidateCharacterSet 是繁体（非日语方案）时取排序后的第一种写法，
+// 一段简体文字整串的第一写法：ShownCandidateCharacterSet 是繁体时取排序后的第一种写法，
 // 否则原样返回。不看 U 模式：造词前缀不来自拆字结果。
 std::string FirstSpellingOfText(const std::string &text);
 // 一段简体文字整串按当前地区排序（不计写法记录）的第一种繁体写法，不看字形设置；没有写法时原样返回。
@@ -182,9 +175,9 @@ std::string RegionalFirstSpellingOfText(const std::string &text);
 // 当前造词已选部分（GlobalIme::composition.creating_word）的简体底词、显示文字与第一写法标记。
 // ShownCandidateCharacterSet 与第一段选中时不同，第一写法标记为 false，上屏按显示的文字拼接。
 FanyImeIpc::ChosenText CreatingWordChosenText();
-// 选中 item 这一刻的候选环境，判定要不要读写繁体写法记录（见 FanyImeIpc::RemembersVariantChoices）。
-// item 本身是日语候选时按日语方案算。要在 reset_state 之前取，理由同 IsRadicalCandidateListActive。
-FanyImeIpc::VariantChoiceScope CurrentVariantChoiceScope(const WordItem &item);
+// 选中候选这一刻的候选环境，判定要不要读写繁体写法记录（见 FanyImeIpc::RemembersVariantChoices）。
+// 要在 reset_state 之前取，理由同 IsRadicalCandidateListActive。
+FanyImeIpc::VariantChoiceScope CurrentVariantChoiceScope();
 // 每个按键包到达时调用：记下它是否来自密码 / PIN 输入框，并在宿主或焦点会话变化时清空 AI 上下文。
 void NoteAiContextKeySource(uint64_t client_id, uint64_t activation_epoch, bool sensitive_field);
 void AppendAiContext(const std::string &committed_word);
@@ -280,7 +273,7 @@ void EnqueueLearnEnglishSlotTask(const std::string &code, int english_index, std
 void EnqueueLearnDateTimeOrderTask(const std::string &format_id, uint64_t client_id, uint64_t activation_epoch);
 // 从用户日志库查繁体写法记录的查询函数。每次调用都在调用线程上查日志库。
 const FanyImeIpc::RememberedSpellingLookup &RememberedSpellingFromUserJournal();
-// 下面四个函数的 scope 都由调用方在 reset_state 之前取（见 CurrentVariantChoiceScope）。
+// 下面带 scope 的函数，scope 都由调用方在 reset_state 之前取（见 CurrentVariantChoiceScope）。
 // 选中 item 之后，按 FanyImeIpc::VariantChoiceForSelection 记下或删掉写法记录。要改时在调用线程上算好改动，
 // 交给后台写线程，不等写完就返回：写完之前查到旧记录。写入失败时重试，都失败时记一条诊断日志。没有改动时不入队。
 // 只在任务线程上调用。
@@ -297,7 +290,7 @@ void EnqueueRememberOrForgetComposedTraditionalVariant(const FanyImeIpc::Variant
 void RememberOrForgetSelectedTraditionalVariant(const FanyImeIpc::VariantChoiceScope &scope, const WordItem &item);
 // 删除候选 item 之后，按 FanyImeIpc::VariantChoiceWordToForgetOnDelete 删掉它的底词在所有键下的写法记录。
 // 在调用线程上直接写日志库，返回之后再查记录读到的就是改过的样子。
-void ForgetTraditionalVariantsOfDeletedCandidate(const FanyImeIpc::VariantChoiceScope &scope, const WordItem &item);
+void ForgetTraditionalVariantsOfDeletedCandidate(const WordItem &item);
 
 // event_listener_keys.cpp
 // 把译文页或日期页换回进入之前的那一屏，进入之后切过字形时按当前字形换写法；都没打开时什么都不做。
@@ -306,7 +299,7 @@ void ExitCandidateSubPage();
 bool EnterDateTimeCandidatePage(const std::string &keyword);
 // 日期页上置顶、固定位置之后按新顺序重查，页码和高亮位留在原处。
 void RebuildDateTimeCandidatePage();
-// 工具栏语言按钮：开了中日英循环时和循环热键走同一步，否则仍是中英二态切换。
+// 工具栏语言按钮：中英二态切换。
 void HandleToolbarLanguageToggle(bool from_ime_enabled);
 
 // event_listener.cpp

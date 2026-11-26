@@ -129,10 +129,7 @@ bool ClientNegotiatedCompositionRestore(uint64_t client_id);
 // True only for a versioned client that advertised CaretStateIndicator, i.e.
 // its character-set shortcut KeyEvent carries a caret anchor in point[].
 bool ClientNegotiatedCaretStateIndicator(uint64_t client_id);
-// Only clients that advertised the dedicated cycle reply can receive it.
-bool ClientNegotiatedTrilingualCycle(uint64_t client_id);
 bool ClientNegotiatedInputStateShortcuts(uint64_t client_id);
-bool ClientNegotiatedTemporaryJapanese(uint64_t client_id);
 // Whether the client handles the CancelComposition worker opcode (FanyImeProtocol::ServerCompositionCancel).
 bool ClientNegotiatedServerCompositionCancel(uint64_t client_id);
 // Records a FocusFieldState from this client's current Main registration. Only
@@ -202,12 +199,11 @@ void SendToTsfWorkerThreadViaNamedpipe(UINT msg_type, const std::wstring &pipeDa
 // currently focused client (settings UI often steals activation).
 void BroadcastToTsfWorkerThreadViaNamedpipe(UINT msg_type, const std::wstring &pipeData,
                                             uint64_t excluded_client_id = 0);
-// Sends active language and scheme-dependent key policies without reloading a session.
+// InputModeChanged 的负载：官方 TSF DLL 用它维护自己的「日语按键模式」并刷新语言栏图标，"1" 表示日语。
+// 日语输入已移除，Server 在原来的每个发送点恒发 "0"；opcode 与线格式不变。
+inline constexpr const wchar_t *kInputModeChangedChinesePayload = L"0";
+// Sends the input mode and scheme-dependent key policies without reloading a session.
 void BroadcastConfiguredInputModeState(uint64_t excluded_input_mode_client_id = 0);
-// TrilingualCycleChanged goes only to clients that negotiated TrilingualCycle.
-// A non-zero activation_epoch also requires that activation to be current.
-bool SendTrilingualCycleState(uint64_t client_id, uint64_t activation_epoch = 0);
-void BroadcastTrilingualCycleState();
 
 namespace Global
 {
