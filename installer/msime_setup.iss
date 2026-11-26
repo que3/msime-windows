@@ -796,6 +796,14 @@ begin
   Result := CompareText(FileName, 'custom_translations.txt') = 0;
 end;
 
+function IsUserVoiceCorrectionsFile(const FileName: String): Boolean;
+begin
+  { 语音输入的纠正词表（设置页「语音输入 → 纠正词」写出来的）。它是用户一条条攒下来的内容，
+    没有出厂副本可回退：覆盖安装不删、换数据目录时跟着搬走（两份名单必须同步，
+    installer/tests/preserve-user-data.ps1 核对）。}
+  Result := CompareText(FileName, 'voice_corrections.txt') = 0;
+end;
+
 function IsUserSkinDirectory(const FileName: String): Boolean;
 begin
   { 外部皮肤在 %LOCALAPPDATA%\metasequoiaime\skins，升级安装不得清掉。}
@@ -836,6 +844,7 @@ begin
     IsUserStatisticsDatabase(FileName) or
     IsUserConfigFile(FileName) or
     IsUserTranslationFile(FileName) or
+    IsUserVoiceCorrectionsFile(FileName) or
     IsUserSkinDirectory(FileName) or
     IsUserShuangpinDirectory(FileName) or
     IsUserSyncStateFile(FileName) or
@@ -1536,7 +1545,7 @@ begin
     '"' + RemoveBackslashUnlessRoot(OldDir) + '" "' + RemoveBackslashUnlessRoot(NewDir) + '" ' +
     'msime_user.db msime_user.db-wal msime_user.db-shm msime_user.db-journal ' +
     'stats.db stats.db-wal stats.db-shm stats.db-journal ' +
-    'config.toml config.base.toml custom_translations.txt sync_state.json ' +
+    'config.toml config.base.toml custom_translations.txt voice_corrections.txt sync_state.json ' +
     '/MOVE /R:2 /W:1 /NJH /NJS /NP /NFL /NDL',
     '',
     SW_HIDE,
