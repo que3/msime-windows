@@ -4,6 +4,8 @@
 #include "settings/native/native_page_voice_fields.h"
 #include "settings/native/native_settings_pill.h"
 
+#include "ai/chat_protocol.h"
+
 #include "msimeui/DeviceResources.h"
 #include "msimeui/Window.h"
 
@@ -38,29 +40,6 @@ constexpr HotkeyChoice kHotkeyChoices[] = {
     {"mouse_middle_toggle", L"单击鼠标中键开始，再单击结束"},
     {"mouse_middle_hold", L"按住鼠标中键，松开结束"},
 };
-
-// 润色服务商。没有任何内置地址：占位符只是告诉用户该填成什么样子，用的是内网地址的写法。
-struct PolishProviderChoice
-{
-    const char *id;
-    const wchar_t *label;
-    const wchar_t *endpointExample;
-};
-
-constexpr PolishProviderChoice kPolishProviders[] = {
-    {"openai", L"OpenAI 兼容", L"例如 http://192.168.1.10:8000/v1/chat/completions"},
-    {"claude", L"Claude", L"例如 http://192.168.1.10:8000/v1/messages"},
-};
-
-const PolishProviderChoice &PolishProviderOf(const std::string &id)
-{
-    for (const PolishProviderChoice &choice : kPolishProviders)
-    {
-        if (id == choice.id)
-            return choice;
-    }
-    return kPolishProviders[0];
-}
 
 // FALLBACK_PRESETS: used until the snapshot brings the Server's built-in prompts.
 struct Preset
@@ -939,7 +918,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         SetUnlessEditing(polishEndpoint, Widen(model.GetString(SlotPath("endpoint"))));
         SetUnlessEditing(polishModel->Input(), Widen(model.GetString(SlotPath("model"))));
         SetUnlessEditing(polishToken, Widen(model.GetString(SlotPath("token"))));
-        polishEndpoint->SetPlaceholder(PolishProviderOf(polishProvider).endpointExample);
+        polishEndpoint->SetPlaceholder(AiEndpointPlaceholder(polishProvider));
         UpdatePolishHint();
     }
 
@@ -963,7 +942,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         polishEndpoint->SetText(Widen(model.GetString(SlotPath("endpoint"))));
         polishModel->Input()->SetText(Widen(model.GetString(SlotPath("model"))));
         polishToken->SetText(Widen(model.GetString(SlotPath("token"))));
-        polishEndpoint->SetPlaceholder(PolishProviderOf(provider).endpointExample);
+        polishEndpoint->SetPlaceholder(AiEndpointPlaceholder(provider));
         // 上一个服务商查到的模型清单、测试结果都不再适用。
         polishModel->SetModels({});
         polishFetchStatus->Clear();
@@ -1137,7 +1116,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         }
 
         const std::string provider = model.GetString("voice_input.polish_provider", "openai");
-        polishProvider = PolishProviderOf(provider).id;
+        polishProvider = ChatProtocol::NormalizeProvider(provider);
         polishProviderDropdown->SetValue(polishProvider);
         ShowPolishSlot();
 
@@ -1418,8 +1397,10 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
                                        L"只会连接下面填的地址，可以是内网地址；出错或超时就原样上屏。"));
         auto grid = std::make_shared<FormGrid>();
         std::vector<DropdownOption> providers;
-        for (const PolishProviderChoice &choice : kPolishProviders)
-            providers.push_back({choice.label, choice.id, false, {}});
+        // 服务商清单、地址和模型的占位示例与 AI 联想页是同一份（native_page_voice_fields.h）：没有任何
+        // 内置地址，占位符只是告诉用户该填成什么样子，用的是内网地址的写法。
+        for (const auto &[id, label] : AiProviderChoices())
+            providers.push_back({label, id, false, {}});
         polishProviderDropdown = MakeGridDropdown(std::move(providers));
         polishProviderDropdown->SetOnChanged(
             [this](size_t, const DropdownOption &option) { SwitchPolishProvider(option.value); });
@@ -1428,7 +1409,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         // 地址、模型、Token 各占一整行：窗口再窄（最窄时卡片里只有 300 来宽）输入框也够用。
         // 地址排在模型前面，因为「查询模型」要先有地址。
         InputBox::Options endpointOptions;
-        endpointOptions.placeholder = PolishProviderOf(polishProvider).endpointExample;
+        endpointOptions.placeholder = AiEndpointPlaceholder(polishProvider);
         polishEndpoint = std::make_shared<InputBox>(endpointOptions);
         polishEndpoint->SetOnCommit([this](const std::wstring &text) {
             Write(SlotPath("endpoint"), Narrow(Trim(text)));
@@ -1443,7 +1424,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
             UpdatePolishHint();
         });
         polishModel->SetOnFetch([this]() { FetchPolishModels(); });
-        polishModel->Input()->SetPlaceholder(L"填写模型名，或点右边的「查询模型」");
+        polishModel->Input()->SetPlaceholder(AiModelPlaceholder());
         polishModel->Input()->SetOnCommit([this](const std::wstring &text) {
             Write(SlotPath("model"), Narrow(Trim(text)));
             UpdatePolishHint();
