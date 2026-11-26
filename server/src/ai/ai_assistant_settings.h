@@ -24,8 +24,10 @@ inline constexpr int kMinCandidateLimit = 1;
 inline constexpr int kMaxCandidateLimit = 10;
 inline constexpr int kDefaultCandidateLimit = 3;
 
-// 联想只要几个短候选，输出上限给小一点：模型答得快，跑偏时也不会拖到超时。
-inline constexpr int kMaxOutputTokens = 200;
+// 联想只要几个短候选，正文几十个 token 就够。上限留到 512 是给默认带思考的模型（内网常见的 Qwen3、
+// DeepSeek-R1 一类）留出思考段的余量：上限只是封顶，不思考的模型照样几十个 token 就答完，不会变慢；
+// 而上限太小时这类模型会在出正文之前把额度用完，表现成「怎么都不出候选」。跑偏时仍有超时兜底。
+inline constexpr int kMaxOutputTokens = 512;
 
 inline bool IsValidJsonMode(std::string_view mode)
 {

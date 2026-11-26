@@ -46,7 +46,7 @@ TEST_CASE(ai_request_is_a_small_plain_chat_request)
     REQUIRE_EQ(body["messages"][1]["role"].get<std::string>(), std::string("user"));
     // 输出上限给小：候选只有几个短词，模型答得快，跑偏时也不会拖到超时。
     REQUIRE_EQ(body["max_tokens"].get<int>(), AiAssistant::kMaxOutputTokens);
-    REQUIRE(AiAssistant::kMaxOutputTokens <= 256);
+    REQUIRE(AiAssistant::kMaxOutputTokens <= 512);
     // 地址是用户填的，不知道对面是谁：不带任何厂商私有字段，也不带采样参数。
     for (const char *field : {"thinking", "enable_thinking", "reasoning_effort", "temperature", "top_p",
                               "max_completion_tokens", "response_format"})
