@@ -1,312 +1,428 @@
-#include "tests/includes/settings_window_harness.h"
-#include "tests/includes/test_framework.h"
+#include "tests/includes/voice_page_scene.h"
 
-#include "settings/native/native_page_voice_fields.h"
-#include "settings/native/native_settings_model.h"
-#include "settings/native/native_settings_pages.h"
-
-#include <set>
 #include <string>
 #include <vector>
 
-using native_settings::Json;
-
-// 语音输入页的「本地模型（离线）」：选中后隐藏 Token、接口地址与测试按钮，显示模型选择与下载行；
-// 下载按钮带着所选模型 id 发 localAsrModelDownload，并先把它记进配置。
+// 语音输入页的「本地模型」分区：模型列表的每一行按磁盘状态给出文字和按钮，行尾的「?」提示写着这个
+// 模型的优点；模型目录一行能更改、恢复默认、打开；页面在屏幕上时定期向宿主要最新的磁盘状态。
 namespace
 {
-class NullHost : public native_settings::HostServices
-{
-  public:
-    explicit NullHost(msimeui::Window &window) : window_(window)
-    {
-    }
-    HWND Hwnd() const override
-    {
-        return nullptr;
-    }
-    msimeui::Window *Window() const override
-    {
-        return &window_;
-    }
-    void ShowToast(const std::wstring &, bool) override
-    {
-    }
-    void Confirm(const std::wstring &, std::function<void(bool)> done, const std::wstring &, const std::wstring &,
-                 const std::wstring &) override
-    {
-        confirmed = true;
-        done(true);
-    }
-    void ShowModal(native_settings::VisualPtr, std::function<void()>) override
-    {
-    }
-    void CloseModal() override
-    {
-    }
-    void NavigateTo(const std::string &) override
-    {
-    }
-    void ScrollIntoView(const msimeui::Visual &) override
-    {
-    }
-    bool confirmed = false;
+using namespace voice_page_test;
+using native_settings::HelpTip;
+using native_settings::RadioOption;
 
-  private:
-    msimeui::Window &window_;
-};
+// 页面上的单选圈按从上到下的顺序：前六个是录音快捷键，接着每个模型一个。
+constexpr size_t kHotkeyRadios = 6;
 
-Json Catalog()
+std::vector<RadioOption *> ModelRadios(VoicePageScene &scene)
 {
-    return Json::array({Json{{"id", "x-asr-zh-en-streaming"},
-                             {"title", "中英流式（X-ASR）"},
-                             {"description", "自带标点"},
-                             {"sizeHint", "约 134 MB"},
-                             {"memoryHint", "约 0.5 GB"},
-                             {"license", "Apache-2.0"},
-                             {"url", "https://github.com/example/stream.tar.bz2"},
-                             {"needsVad", false}},
-                        Json{{"id", "sense-voice-small"},
-                             {"title", "快速整句（SenseVoice）"},
-                             {"description", "速度最快"},
-                             {"sizeHint", "约 163 MB"},
-                             {"memoryHint", "约 0.9 GB"},
-                             {"license", "FunASR Model License 1.1"},
-                             {"url", "https://github.com/example/sense.tar.bz2"},
-                             {"needsVad", true}}});
+    const auto radios = scene.Visible<RadioOption>();
+    REQUIRE(radios.size() >= kHotkeyRadios + 3);
+    return {radios.begin() + kHotkeyRadios, radios.begin() + kHotkeyRadios + 3};
 }
 
-Json Status(const std::string &state, bool installed = false, int progress = 0)
+Json WithStatus(Json voice, const std::string &id, const Json &status)
 {
-    return Json{{"state", state}, {"progress", progress}, {"error", ""}, {"detail", ""}, {"modelInstalled", installed}};
+    voice["local_asr_status"][id] = status;
+    return voice;
 }
 
-// BuildVoicePage keeps the page alive for the rest of the process together with its context.
-class VoicePageScene
+bool Overlaps(const msimeui::RectF &a, const msimeui::RectF &b)
 {
-  public:
-    static VoicePageScene &Create()
-    {
-        return *new VoicePageScene();
-    }
+    return a.x < b.x + b.width - 0.5f && b.x < a.x + a.width - 0.5f && a.y < b.y + b.height - 0.5f &&
+           b.y < a.y + a.height - 0.5f;
+}
 
-    void Snapshot(const std::string &provider, const std::string &model, const Json &statuses)
+// 页面上能点的东西（按钮、「?」图标）不压在文字（标签、单选项）上，也不伸出页面右边。
+void RequireNothingOverlaps(VoicePageScene &scene)
+{
+    std::vector<msimeui::RectF> controls;
+    for (auto *button : scene.Visible<native_settings::Button>())
+        controls.push_back(button->GetBounds());
+    for (auto *tip : scene.Visible<HelpTip>())
+        controls.push_back(tip->GetBounds());
+    std::vector<msimeui::RectF> texts;
+    for (auto *label : scene.Visible<native_settings::Label>())
+        texts.push_back(label->GetBounds());
+    for (auto *radio : scene.Visible<RadioOption>())
+        texts.push_back(radio->GetBounds());
+    REQUIRE(controls.size() >= 6);
+    REQUIRE(texts.size() >= 20);
+    for (const auto &control : controls)
     {
-        this->model.Receive(Json{{"type", "configSnapshot"},
-                                 {"data",
-                                  {{"voice_input",
-                                    {{"asr_provider", provider},
-                                     {"local_asr_model", model},
-                                     {"local_asr_catalog", Catalog()},
-                                     {"local_asr_status", statuses},
-                                     {"local_asr_runtime_url", "https://github.com/example/runtime.tar.bz2"},
-                                     {"local_asr_vad_url", "https://github.com/example/silero_vad.onnx"}}}}}}
-                                .dump());
-        harness.Layout();
+        REQUIRE(control.x >= 0.0f);
+        REQUIRE(control.x + control.width <= scene.width + 0.5f);
+        for (const auto &text : texts)
+            REQUIRE(!Overlaps(control, text));
     }
-
-    template <class T> std::set<T *> Visible()
-    {
-        std::set<T *> found;
-        for (float y = 0; y < 2400; y += 6)
-            for (float x = 0; x < 800; x += 6)
-                if (auto *visual = dynamic_cast<T *>(harness.VisualAt(x, y)))
-                    found.insert(visual);
-        return found;
-    }
-
-    bool LabelVisible(const std::wstring &text)
-    {
-        for (auto *label : Visible<native_settings::Label>())
-            if (label->GetText() == text)
-                return true;
-        return false;
-    }
-
-    int CountLabels(const std::wstring &text)
-    {
-        int count = 0;
-        for (auto *label : Visible<native_settings::Label>())
-            count += label->GetText() == text ? 1 : 0;
-        return count;
-    }
-
-    bool LabelStartsWith(const std::wstring &prefix)
-    {
-        for (auto *label : Visible<native_settings::Label>())
-            if (label->GetText().rfind(prefix, 0) == 0)
-                return true;
-        return false;
-    }
-
-    native_settings::Button *FindButton(const std::wstring &text)
-    {
-        for (auto *button : Visible<native_settings::Button>())
-            if (button->Text() == text)
-                return button;
-        return nullptr;
-    }
-
-    bool PlainButtonVisible(const std::wstring &text)
-    {
-        for (auto *button : Visible<native_settings::voice_fields::PlainButton>())
-            if (button->Text() == text)
-                return true;
-        return false;
-    }
-
-    void Click(native_settings::Button *button)
-    {
-        const auto rect = button->GetBounds();
-        harness.Click(rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f);
-    }
-
-    std::vector<Json> Sent(const std::string &type)
-    {
-        std::vector<Json> found;
-        for (const std::string &raw : sent)
-        {
-            const Json message = Json::parse(raw, nullptr, false);
-            if (message.is_object() && message.value("type", std::string()) == type)
-                found.push_back(message);
-        }
-        return found;
-    }
-
-    bool ConfigWritten(const std::string &path, const std::string &value)
-    {
-        for (const Json &message : Sent("configUpdate"))
-            if (message["data"].value("path", std::string()) == path &&
-                message["data"].value("value", std::string()) == value)
-                return true;
-        return false;
-    }
-
-    SettingsWindowHarness harness;
-    std::vector<std::string> sent;
-    native_settings::SettingsModel model;
-    NullHost host;
-    native_settings::PageContext context;
-
-  private:
-    VoicePageScene()
-        : harness(96.0f, {800.0f, 2400.0f}), model([this](const std::string &message) { sent.push_back(message); }),
-          host(harness.Window()), context(model, host)
-    {
-        harness.SetRoot(native_settings::BuildVoicePage(context));
-    }
-};
+    for (size_t i = 0; i < controls.size(); ++i)
+        for (size_t j = i + 1; j < controls.size(); ++j)
+            REQUIRE(!Overlaps(controls[i], controls[j]));
+}
 } // namespace
 
-TEST_CASE(voice_page_local_provider_replaces_cloud_fields)
+// 识别只在本机做：页面上没有任何云端识别的服务商、Token、接口地址或测试按钮。
+TEST_CASE(voice_page_has_no_cloud_recognition)
 {
     auto &scene = VoicePageScene::Create();
-    scene.Snapshot("doubao", "", Json::object());
-    // ASR 与文本润色各有一个「接口地址」。
-    REQUIRE(scene.CountLabels(L"接口地址") == 2);
-    REQUIRE(scene.PlainButtonVisible(L"测试配置"));
-    REQUIRE(!scene.LabelVisible(L"本地模型"));
-
-    scene.Snapshot("local", "", Json{{"x-asr-zh-en-streaming", Status("absent")}});
-    REQUIRE(scene.LabelVisible(L"本地模型"));
-    REQUIRE(scene.CountLabels(L"接口地址") == 1);
-    REQUIRE(!scene.LabelVisible(L"Access Token / API Key"));
-    REQUIRE(!scene.LabelVisible(L"API Key"));
-    REQUIRE(scene.LabelVisible(L"未下载"));
-    REQUIRE(scene.LabelVisible(L"运行库压缩包"));
-    // 流式模型不需要 VAD，不给它的下载链接。
-    REQUIRE(!scene.LabelVisible(L"silero_vad.onnx"));
-    REQUIRE(scene.FindButton(L"下载") != nullptr);
-    REQUIRE(scene.FindButton(L"删除") == nullptr);
-
-    // 配置里还没选模型：点下载时把界面上的首项记进配置，再请求下载它。
-    scene.Click(scene.FindButton(L"下载"));
-    REQUIRE(scene.ConfigWritten("voice_input.local_asr_model", "x-asr-zh-en-streaming"));
-    const auto downloads = scene.Sent("localAsrModelDownload");
-    REQUIRE(downloads.size() == 1);
-    REQUIRE(downloads[0]["data"]["modelId"] == "x-asr-zh-en-streaming");
+    scene.Snapshot(DefaultVoice());
+    for (const wchar_t *gone : {L"豆包", L"ASR API", L"SiliconFlow", L"Groq", L"DeepSeek", L"思考强度", L"Access Token",
+                                L"API Key", L"Resource ID", L"热词", L"服务提供商", L"鉴权方式"})
+        REQUIRE(!scene.LabelContaining(gone));
+    // 只有文本润色还有接口地址和连接测试。
+    REQUIRE(scene.LabelVisible(L"接口地址（必填）"));
+    REQUIRE(!scene.LabelVisible(L"接口地址"));
+    REQUIRE(scene.FindPlainButton(L"测试连接") != nullptr);
+    REQUIRE(scene.FindPlainButton(L"测试配置") == nullptr);
+    scene.onScreen = false;
 }
 
-TEST_CASE(voice_page_local_model_status_drives_actions)
+// 页面显示出来时（窗口对页面根调 Attach）才向宿主要数据；之后的状态都从快照来。
+TEST_CASE(voice_page_asks_for_fresh_state_when_shown)
 {
     auto &scene = VoicePageScene::Create();
-    scene.Snapshot(
-        "local", "sense-voice-small",
-        Json{{"sense-voice-small", Status("downloading", false, 42)}, {"x-asr-zh-en-streaming", Status("absent")}});
-    REQUIRE(scene.LabelVisible(L"下载中 42%"));
-    REQUIRE(scene.LabelVisible(L"silero_vad.onnx"));
-    auto *download = scene.FindButton(L"下载");
-    REQUIRE(download != nullptr && download->IsDisabled());
+    REQUIRE(scene.Sent("localAsrModelStatusRequest").size() == 1);
+    const Json list = scene.LastCorrectionsRequest("list");
+    REQUIRE(list.is_object());
+    REQUIRE(!list.value("requestId", std::string()).empty());
+    scene.onScreen = false;
+}
 
-    scene.Snapshot(
-        "local", "sense-voice-small",
-        Json{{"sense-voice-small", Status("ready", true, 100)}, {"x-asr-zh-en-streaming", Status("absent")}});
-    REQUIRE(scene.LabelStartsWith(L"模型已就绪"));
-    REQUIRE(scene.FindButton(L"下载")->IsDisabled());
-    REQUIRE(scene.FindButton(L"导入") == nullptr);
-    auto *remove = scene.FindButton(L"删除");
-    REQUIRE(remove != nullptr);
-    scene.Click(remove);
-    REQUIRE(scene.host.confirmed);
+TEST_CASE(voice_page_model_rows_follow_disk_state)
+{
+    auto &scene = VoicePageScene::Create();
+    scene.Snapshot(DefaultVoice());
+    // 三个模型都没装：每行「未安装」，能下载、能导入，没有可删的。
+    REQUIRE(scene.LabelVisible(L"未安装"));
+    REQUIRE(scene.Buttons(L"下载").size() == 3);
+    REQUIRE(scene.Buttons(L"导入…").size() == 3);
+    REQUIRE(scene.Buttons(L"删除").empty());
+    // 下载大小和内存占用写在每一行里。
+    REQUIRE(scene.LabelVisible(L"· 下载约 134 MB · 运行时内存约 0.5 GB"));
+    REQUIRE(scene.LabelVisible(L"· 下载约 78 MB · 运行时内存约 0.3 GB"));
+    // 当前选中的模型没装，页面明说。
+    REQUIRE(scene.LabelContaining(L"当前选择的模型「中英流式（X-ASR）」还没有安装"));
+
+    // 第二行（SenseVoice）点下载：带着它自己的 id，不改动已有的选择。
+    scene.sent.clear();
+    scene.Click(scene.Buttons(L"下载")[1]);
+    const auto downloads = scene.Sent("localAsrModelDownload");
+    REQUIRE(downloads.size() == 1);
+    REQUIRE(downloads[0]["data"]["modelId"] == "sense-voice-small");
+    REQUIRE(scene.ConfigPathsWritten().empty());
+
+    // 下载中：这一行显示进度、没有按钮；其余行的下载、导入点不了（同一时刻只跑一个任务）。
+    Json voice = WithStatus(DefaultVoice(), "sense-voice-small", Status("downloading", false, 42));
+    voice["local_asr_busy"] = true;
+    scene.Snapshot(voice);
+    REQUIRE(scene.LabelVisible(L"下载中 42%"));
+    REQUIRE(scene.Buttons(L"下载").size() == 2);
+    for (auto *button : scene.Buttons(L"下载"))
+        REQUIRE(button->IsDisabled());
+    for (auto *button : scene.Buttons(L"导入…"))
+        REQUIRE(button->IsDisabled());
+
+    voice = WithStatus(DefaultVoice(), "sense-voice-small", Status("extracting", false, 0));
+    voice["local_asr_busy"] = true;
+    scene.Snapshot(voice);
+    REQUIRE(scene.LabelVisible(L"解压中…"));
+
+    // 装好了：「已安装」，只剩删除。
+    scene.Snapshot(WithStatus(DefaultVoice(), "sense-voice-small", Status("ready", true, 100)));
+    REQUIRE(scene.LabelVisible(L"已安装"));
+    REQUIRE(scene.Buttons(L"下载").size() == 2);
+    REQUIRE(scene.Buttons(L"导入…").size() == 2);
+    REQUIRE(!scene.Buttons(L"下载")[0]->IsDisabled());
+    REQUIRE(scene.Buttons(L"删除").size() == 1);
+    scene.sent.clear();
+    scene.Click(scene.FindButton(L"删除"));
+    REQUIRE(scene.host.confirmMessage.find(L"快速整句（SenseVoice）") != std::wstring::npos);
     const auto deletes = scene.Sent("localAsrModelDelete");
     REQUIRE(deletes.size() == 1);
     REQUIRE(deletes[0]["data"]["modelId"] == "sense-voice-small");
+
+    // 文件被别的程序删掉了：下一份快照里它回到「未安装」，下载又可以点。
+    scene.Snapshot(DefaultVoice());
+    REQUIRE(!scene.LabelVisible(L"已安装"));
+    REQUIRE(scene.Buttons(L"下载").size() == 3);
+    REQUIRE(scene.Buttons(L"删除").empty());
+
+    // 出错：原因写在行里，可以重新下载。
+    scene.Snapshot(WithStatus(DefaultVoice(), "paraformer-zh-small", Status("error", false, 0, "下载中断")));
+    REQUIRE(scene.LabelVisible(L"出错"));
+    REQUIRE(scene.LabelContaining(L"下载中断。可以再试一次，或者用浏览器下好压缩包后点「导入…」。"));
+    REQUIRE(scene.Buttons(L"下载").size() == 3);
+
+    // 只装了一部分（比如手动导入了模型，运行库还没有）。
+    scene.Snapshot(WithStatus(DefaultVoice(), "paraformer-zh-small", Status("absent", true, 0, "", "还缺运行库")));
+    REQUIRE(scene.LabelVisible(L"未装全"));
+    REQUIRE(scene.LabelVisible(L"还缺运行库，点「下载」补齐。"));
+    REQUIRE(scene.Buttons(L"删除").size() == 1);
+    scene.onScreen = false;
 }
 
-// 宿主对内容不变的快照不再推送：下载进度停在同一个百分比时，轮询收不到回包，必须自己续上，
-// 否则界面会一直停在「下载中 0%」，下完了也不变。
-TEST_CASE(voice_page_local_poll_survives_unchanged_snapshots)
+// 选中的模型被外部删除后，页首状态和「本地模型」里的提醒都要说清楚；装回来提醒消失。
+TEST_CASE(voice_page_warns_when_selected_model_is_missing)
 {
     auto &scene = VoicePageScene::Create();
-    scene.Snapshot("local", "x-asr-zh-en-streaming", Json{{"x-asr-zh-en-streaming", Status("downloading", false, 0)}});
+    scene.Snapshot(WithStatus(DefaultVoice(), "x-asr-zh-en-streaming", Status("ready", true, 100)));
+    REQUIRE(!scene.LabelContaining(L"还没有安装"));
+
+    scene.Snapshot(DefaultVoice());
+    REQUIRE(scene.LabelContaining(L"当前选择的模型「中英流式（X-ASR）」还没有安装，语音输入暂时用不了"));
+
+    // 配置里没选（或选了目录里没有的 id）：提醒去选一个；这时点哪一行的下载就选中哪一行。
+    Json voice = DefaultVoice();
+    voice["local_asr_model"] = "";
+    scene.Snapshot(voice);
+    REQUIRE(scene.LabelContaining(L"还没有选择模型"));
+    for (auto *radio : ModelRadios(scene))
+        REQUIRE(!radio->IsChecked());
     scene.sent.clear();
-    const auto pump = [](ULONGLONG ms) {
-        const ULONGLONG deadline = GetTickCount64() + ms;
-        MSG message{};
-        while (GetTickCount64() < deadline)
+    scene.Click(scene.Buttons(L"下载")[2]);
+    REQUIRE(scene.ConfigWritten("voice_input.local_asr_model", "paraformer-zh-small"));
+    REQUIRE(scene.Sent("localAsrModelDownload")[0]["data"]["modelId"] == "paraformer-zh-small");
+    scene.onScreen = false;
+}
+
+// 模型是单选：点哪一行的圈就把它写进 local_asr_model，没安装的也可以先选。
+TEST_CASE(voice_page_selecting_a_model_writes_config)
+{
+    auto &scene = VoicePageScene::Create();
+    scene.Snapshot(DefaultVoice());
+    auto radios = ModelRadios(scene);
+    REQUIRE(radios[0]->GetText() == L"中英流式（X-ASR）");
+    REQUIRE(radios[1]->GetText() == L"快速整句（SenseVoice）");
+    REQUIRE(radios[2]->GetText() == L"轻量（Paraformer）");
+    REQUIRE(radios[0]->IsChecked());
+    REQUIRE(!radios[1]->IsChecked());
+
+    scene.sent.clear();
+    const auto rect = radios[1]->GetBounds();
+    scene.harness.Click(rect.x + 14.0f, rect.y + rect.height * 0.5f);
+    REQUIRE(scene.ConfigWritten("voice_input.local_asr_model", "sense-voice-small"));
+    radios = ModelRadios(scene);
+    REQUIRE(!radios[0]->IsChecked());
+    REQUIRE(radios[1]->IsChecked());
+    REQUIRE(!radios[2]->IsChecked());
+    // 整句模型需要断句模型：浏览器下载的直链里多出它。
+    REQUIRE(scene.LabelVisible(L"断句模型 silero_vad.onnx"));
+    scene.onScreen = false;
+}
+
+// 设置窗口最窄能拖到 600 DIP 宽，这时页面只有 350 左右：模型行把按钮折到名称下面、目录一行把按钮折到
+// 标题下面，谁也不压着谁；「?」仍在每行的最右边。宽窗口里则排成一行。
+TEST_CASE(voice_page_layout_holds_from_wide_to_narrowest_window)
+{
+    for (const float dpi : {96.0f, 144.0f})
+    {
+        for (const float width : {VoicePageScene::kWidth, 560.0f, 420.0f, 350.0f})
         {
-            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
-            {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
-            Sleep(20);
-        }
-    };
-    // 不再喂任何快照，只泵消息：两秒一轮，5 秒内至少该有两次状态请求。
-    pump(5000);
-    REQUIRE(scene.Sent("localAsrModelStatusRequest").size() >= 2);
+            auto &scene = VoicePageScene::Create(dpi, 2000, width);
+            // 一行已安装（只有删除）、一行出错（文字最长）、其余未安装；目录改过（多一个「恢复默认」）。
+            Json voice = WithStatus(DefaultVoice(), "x-asr-zh-en-streaming", Status("ready", true, 100));
+            voice["local_asr_status"]["paraformer-zh-small"] = Status(
+                "error", false, 0, "sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2 的大小或校验和与发布文件不符");
+            voice["local_asr_model_dir"] = "D:\\语音 模型";
+            voice["local_asr_dir"] = {{"path", "D:\\一个 比较 长的\\目录 名字\\语音 模型\\voice-asr"},
+                                      {"defaultPath", "C:\\数据\\models\\voice-asr"},
+                                      {"isDefault", false},
+                                      {"writable", true}};
+            scene.Snapshot(voice);
+            scene.Click(scene.FindButton(L"批量导入…"));
+            RequireNothingOverlaps(scene);
 
-    // 回到就绪后停止轮询：已排上的那一轮最多再发一次，之后安静。
-    scene.Snapshot("local", "x-asr-zh-en-streaming", Json{{"x-asr-zh-en-streaming", Status("ready", true, 100)}});
-    pump(2500);
-    scene.sent.clear();
-    pump(4500);
-    REQUIRE(scene.Sent("localAsrModelStatusRequest").empty());
+            const auto tips = scene.Visible<HelpTip>();
+            REQUIRE(tips.size() == 3);
+            const auto radios = ModelRadios(scene);
+            for (size_t i = 0; i < tips.size(); ++i)
+            {
+                // 「?」在自己那一行、页面的最右一列。
+                const auto icon = tips[i]->GetBounds();
+                REQUIRE(icon.x > width * 0.6f);
+                REQUIRE(icon.x == tips[0]->GetBounds().x);
+                REQUIRE(icon.y + icon.height > radios[i]->GetBounds().y);
+                if (i + 1 < radios.size())
+                    REQUIRE(icon.y < radios[i + 1]->GetBounds().y);
+            }
+            scene.onScreen = false;
+        }
+    }
 }
 
-TEST_CASE(voice_page_switching_to_local_keeps_token_slots_untouched)
+// 每个模型行的右端有一个「?」图标，悬停时弹出这个模型的一句话优点。
+TEST_CASE(voice_page_model_row_tip_shows_advantage)
+{
+    for (const float dpi : {96.0f, 120.0f, 144.0f, 192.0f})
+    {
+        auto &scene = VoicePageScene::Create(dpi);
+        scene.Snapshot(DefaultVoice());
+        const auto tips = scene.Visible<HelpTip>();
+        REQUIRE(tips.size() == 3);
+        REQUIRE(tips[0]->GetText() == L"边说边出字，中英文混着说也准，占内存最少");
+        REQUIRE(tips[1]->GetText() == L"出字最快，还能听懂日语、韩语和粤语");
+        REQUIRE(tips[2]->GetText() == L"体积最小、下载最快，适合老电脑；不带标点");
+
+        const auto radios = ModelRadios(scene);
+        for (size_t i = 0; i < tips.size(); ++i)
+        {
+            // 图标在自己那一行的最右边。
+            const auto icon = tips[i]->GetBounds();
+            const auto row = radios[i]->GetBounds();
+            REQUIRE(icon.y + icon.height > row.y && icon.y < row.y + 80.0f);
+            for (auto *button : scene.Visible<native_settings::Button>())
+            {
+                const auto rect = button->GetBounds();
+                if (rect.y + rect.height > icon.y && rect.y < icon.y + icon.height)
+                    REQUIRE(rect.x + rect.width <= icon.x);
+            }
+
+            REQUIRE(!tips[i]->IsOpen());
+            scene.harness.Move(icon.x + icon.width * 0.5f, icon.y + icon.height * 0.5f);
+            REQUIRE(tips[i]->IsOpen());
+            // 提示框完整落在窗口里，不盖住图标本身。
+            const auto bubble = tips[i]->GetTipBounds();
+            REQUIRE(bubble.width > 40.0f && bubble.height > 20.0f);
+            REQUIRE(bubble.x >= 0.0f && bubble.x + bubble.width <= VoicePageScene::kWidth);
+            REQUIRE(bubble.y + bubble.height <= icon.y || bubble.y >= icon.y + icon.height);
+            // 它不接收输入：指针下面仍然是图标，焦点也没有被拿走。
+            REQUIRE(scene.harness.VisualAt(bubble.x + bubble.width * 0.5f, bubble.y + bubble.height * 0.5f) !=
+                    static_cast<msimeui::Visual *>(tips[i]));
+            REQUIRE(dynamic_cast<HelpTip *>(
+                        scene.harness.VisualAt(icon.x + icon.width * 0.5f, icon.y + icon.height * 0.5f)) == tips[i]);
+            // 指针移到别的行：这一个收起。
+            scene.harness.Move(icon.x - 300.0f, icon.y + icon.height * 0.5f);
+            REQUIRE(!tips[i]->IsOpen());
+        }
+        scene.onScreen = false;
+    }
+}
+
+TEST_CASE(voice_page_model_directory_row)
 {
     auto &scene = VoicePageScene::Create();
-    scene.Snapshot("doubao", "", Json::object());
+    scene.Snapshot(DefaultVoice());
+    // 没改过：显示默认目录并标「默认」，没有可恢复的。
+    REQUIRE(scene.LabelVisible(L"C:\\数据\\models\\voice-asr"));
+    REQUIRE(scene.LabelVisible(L"默认"));
+    REQUIRE(scene.FindButton(L"恢复默认") == nullptr);
+    REQUIRE(scene.FindButton(L"更改…") != nullptr);
+    REQUIRE(scene.FindButton(L"打开文件夹") != nullptr);
+    REQUIRE(scene.LabelContaining(L"更改后不会移动已下载的模型"));
+
+    // 更改：只告诉宿主「用户要选目录」，路径由宿主的对话框给，页面自己不传路径。
     scene.sent.clear();
-    // 下拉框选「本地模型（离线）」：走与用户点选相同的 SwitchAsrProvider。
-    native_settings::Dropdown *provider = nullptr;
-    for (auto *dropdown : scene.Visible<native_settings::Dropdown>())
-        if (dropdown->GetValue() == "doubao")
-            provider = dropdown;
-    REQUIRE(provider != nullptr);
-    // 「本地模型（离线）」是最后一项：打开菜单、↑ 跳到末项、回车选中。
-    REQUIRE(provider->GetOptions().back().value == "local");
-    scene.harness.GiveWindowKeyboardFocus();
-    const auto rect = provider->GetBounds();
-    scene.harness.Click(rect.x + 20.0f, rect.y + rect.height * 0.5f);
-    scene.harness.Key(VK_UP);
-    scene.harness.Key(VK_RETURN);
-    REQUIRE(provider->GetValue() == "local");
-    REQUIRE(scene.ConfigWritten("voice_input.asr_provider", "local"));
-    REQUIRE(scene.LabelVisible(L"本地模型"));
-    // asr_token_local 这个槽位不存在，写它会让宿主报「设置保存失败」。
-    for (const Json &message : scene.Sent("configUpdate"))
-        REQUIRE(message["data"].value("path", std::string()) != "voice_input.asr_token_local");
+    scene.Click(scene.FindButton(L"更改…"));
+    auto requests = scene.Sent("localAsrModelDirectoryRequest");
+    REQUIRE(requests.size() == 1);
+    REQUIRE(requests[0]["data"]["action"] == "choose");
+    REQUIRE(requests[0]["data"].size() == 2);
+    const std::string chooseId = requests[0]["data"]["requestId"];
+
+    // 宿主拒绝（目录写不进去）：把原因显示出来，目录不变。
+    scene.Receive(Json{{"type", "localAsrModelDirectoryResponse"},
+                       {"requestId", chooseId},
+                       {"action", "choose"},
+                       {"ok", false},
+                       {"message", "这个文件夹无法写入，请换一个。"},
+                       {"cancelled", false}});
+    REQUIRE(scene.LabelVisible(L"这个文件夹无法写入，请换一个。"));
+    REQUIRE(scene.LabelVisible(L"C:\\数据\\models\\voice-asr"));
+
+    // 换成功：快照带来新目录，「默认」标记消失，多出「恢复默认」；新目录里没有的模型显示为未安装。
+    Json voice = DefaultVoice();
+    voice["local_asr_model_dir"] = "D:\\语音 模型";
+    voice["local_asr_dir"] = {{"path", "D:\\语音 模型"},
+                              {"defaultPath", "C:\\数据\\models\\voice-asr"},
+                              {"isDefault", false},
+                              {"writable", true}};
+    scene.Snapshot(voice);
+    REQUIRE(scene.LabelVisible(L"D:\\语音 模型"));
+    REQUIRE(!scene.LabelVisible(L"默认"));
+    REQUIRE(scene.Buttons(L"下载").size() == 3);
+    auto *reset = scene.FindButton(L"恢复默认");
+    REQUIRE(reset != nullptr);
+    scene.sent.clear();
+    scene.Click(reset);
+    requests = scene.Sent("localAsrModelDirectoryRequest");
+    REQUIRE(requests.size() == 1);
+    REQUIRE(requests[0]["data"]["action"] == "reset");
+    scene.Receive(Json{{"type", "localAsrModelDirectoryResponse"},
+                       {"requestId", requests[0]["data"]["requestId"]},
+                       {"action", "reset"},
+                       {"ok", true},
+                       {"message", "已恢复默认目录。"},
+                       {"cancelled", false}});
+    REQUIRE(scene.LabelVisible(L"已恢复默认目录。"));
+
+    scene.sent.clear();
+    scene.Click(scene.FindButton(L"打开文件夹"));
+    requests = scene.Sent("localAsrModelDirectoryRequest");
+    REQUIRE(requests.size() == 1);
+    REQUIRE(requests[0]["data"]["action"] == "open");
+    // 取消对话框、成功打开文件夹都不留下提示。
+    scene.Receive(Json{{"type", "localAsrModelDirectoryResponse"},
+                       {"requestId", requests[0]["data"]["requestId"]},
+                       {"action", "open"},
+                       {"ok", true},
+                       {"message", ""},
+                       {"cancelled", false}});
+    REQUIRE(!scene.LabelVisible(L"已恢复默认目录。"));
+
+    // 当前目录写不进去（比如换了权限）：给出提醒。
+    voice["local_asr_dir"]["writable"] = false;
+    scene.Snapshot(voice);
+    REQUIRE(scene.LabelContaining(L"这个文件夹无法写入，模型下载不进去"));
+
+    // 有任务在跑时不能换目录。
+    voice["local_asr_dir"]["writable"] = true;
+    voice["local_asr_busy"] = true;
+    voice["local_asr_status"]["sense-voice-small"] = Status("downloading", false, 3);
+    scene.Snapshot(voice);
+    REQUIRE(scene.FindButton(L"更改…")->IsDisabled());
+    REQUIRE(!scene.LabelContaining(L"这个文件夹无法写入，模型下载不进去"));
+    scene.onScreen = false;
+}
+
+// 状态以磁盘为准：页面在屏幕上时，即使没有任何任务也每隔一会儿向宿主要一次状态；宿主对内容不变的
+// 快照不再推送，所以轮询靠页面自己续，不靠回包。离开屏幕且没有任务时停下；有下载在跑时照常问。
+TEST_CASE(voice_page_polls_disk_state_while_on_screen)
+{
+    auto &scene = VoicePageScene::Create(96.0f, 300);
+    scene.Snapshot(DefaultVoice());
+    scene.sent.clear();
+    // 不喂任何快照，只泵消息。
+    Pump(2000);
+    REQUIRE(scene.Sent("localAsrModelStatusRequest").size() >= 4);
+
+    // 页面不在屏幕上了（换页、窗口隐藏）：已排上的那一轮落空，之后安静。
+    scene.onScreen = false;
+    Pump(700);
+    scene.sent.clear();
+    Pump(1200);
+    REQUIRE(scene.Sent("localAsrModelStatusRequest").empty());
+
+    // 下载进行中：不在屏幕上也继续问，进度停在同一个百分比（收不到新快照）也不断。
+    Json voice = DefaultVoice();
+    voice["local_asr_busy"] = true;
+    voice["local_asr_status"]["sense-voice-small"] = Status("downloading", false, 0);
+    scene.Snapshot(voice);
+    scene.sent.clear();
+    Pump(1500);
+    REQUIRE(scene.Sent("localAsrModelStatusRequest").size() >= 3);
+
+    // 回到空闲后停下。
+    scene.Snapshot(DefaultVoice());
+    Pump(700);
+    scene.sent.clear();
+    Pump(1200);
+    REQUIRE(scene.Sent("localAsrModelStatusRequest").empty());
+
+    // 页面又被显示（窗口重新对它 Attach）：立刻要一次，并恢复轮询。
+    scene.onScreen = true;
+    scene.harness.Window().GetScene()->Attach(&scene.harness.Window());
+    REQUIRE(scene.Sent("localAsrModelStatusRequest").size() == 1);
+    Pump(1500);
+    REQUIRE(scene.Sent("localAsrModelStatusRequest").size() >= 3);
+    scene.onScreen = false;
 }

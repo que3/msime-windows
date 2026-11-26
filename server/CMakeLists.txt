@@ -668,6 +668,7 @@ add_executable(${SETTINGS_EXECUTABLE_NAME} WIN32
     "./src/settings/native/native_page_skin_common.h"
     "./src/settings/native/native_page_skin_widgets.cpp"
     "./src/settings/native/native_page_voice.cpp"
+    "./src/settings/native/native_page_voice.h"
     "./src/settings/native/native_page_voice_fields.cpp"
     "./src/settings/native/native_page_voice_fields.h"
     "./src/settings/native/native_page_screenkb.cpp"
