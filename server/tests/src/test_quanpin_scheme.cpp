@@ -160,23 +160,28 @@ TEST_CASE(QuanpinSchemeResegmentsEachManualApostrophePart)
 
 TEST_CASE(QuanpinCandidateCacheKeepsManualSegmentationBoundariesDistinct)
 {
+    const auto words = [](const std::vector<WordItem> &items) {
+        std::vector<std::string> result;
+        for (const auto &item : items)
+            result.push_back(item.word);
+        return result;
+    };
+    // 自动切分的 fangan 连备选切分 fang'an 的「方案」一起查出来；先查它，把整句缓存填上。
     QuanpinDictionary dictionary;
-    const std::string automatic_only_candidate = "__automatic_fan_gan__";
-    REQUIRE_EQ(
-        dictionary.insert_word_to_series_cache("fangan", automatic_only_candidate, CandidateSource::AiSuggestion),
-        QuanpinDictionary::OK);
+    const auto automatic_candidates = words(dictionary.query("fangan", "fan'gan"));
+    REQUIRE(std::find(automatic_candidates.begin(), automatic_candidates.end(), std::string("方案")) !=
+            automatic_candidates.end());
 
-    const auto automatic_candidates = dictionary.query("fangan", "fan'gan");
-    REQUIRE(std::any_of(automatic_candidates.begin(), automatic_candidates.end(),
-                        [&](const WordItem &item) { return item.word == automatic_only_candidate; }));
-
-    const auto manual_candidates = dictionary.query("fang'an", "fang'an");
-    REQUIRE(std::none_of(manual_candidates.begin(), manual_candidates.end(),
-                         [&](const WordItem &item) { return item.word == automatic_only_candidate; }));
-
-    const auto same_segmentation_manual_candidates = dictionary.query("fan'gan", "fan'gan");
-    REQUIRE(std::none_of(same_segmentation_manual_candidates.begin(), same_segmentation_manual_candidates.end(),
-                         [&](const WordItem &item) { return item.word == automatic_only_candidate; }));
+    // 手动撇号是用户定下的边界：fang'an 与 fan'gan（字母、切分都和自动那次一样）各有各的缓存项，
+    // 查出来的要和一本没查过自动切分的词典给的一样，而不是自动切分留下的那一份。
+    for (const char *manual : {"fang'an", "fan'gan"})
+    {
+        QuanpinDictionary fresh;
+        const auto expected = words(fresh.query(manual, manual));
+        REQUIRE(!expected.empty());
+        REQUIRE(expected != automatic_candidates);
+        REQUIRE(words(dictionary.query(manual, manual)) == expected);
+    }
 }
 
 TEST_CASE(QuanpinSyllableGraphKeepsEveryCompleteSegmentation)
@@ -1665,29 +1670,30 @@ HelpcodeSample FindSplitBucketHelpcode()
 }
 } // namespace
 
-// Mirrors typing a helpcode that filters out the candidates above the AI
-// suggestion: the suggestion has to move up with them instead of staying pinned
-// to its old slot.
-TEST_CASE(SingleHelpcodeReorderKeepsAiSuggestionAheadOfLaterCandidates)
+// Mirrors typing a helpcode that filters out the candidate above a sentence
+// candidate: the reorder goes by the helpcode alone, so the sentence moves up
+// with the other matches and keeps its place ahead of the later one, whatever
+// its source.
+TEST_CASE(SingleHelpcodeReorderKeepsEarlierMatchAheadOfLaterCandidates)
 {
     const HelpcodeSample sample = FindSplitBucketHelpcode();
     REQUIRE(sample.help_code != 0);
 
     const std::vector<WordItem> base{
         WordItem("py", sample.unmatched, 10, CandidateSource::Database),
-        WordItem("py", sample.first_matched_a, 1, CandidateSource::AiSuggestion),
+        WordItem("py", sample.first_matched_a, 1, CandidateSource::Generated),
         WordItem("py", sample.first_matched_b, 8, CandidateSource::Database),
     };
 
     const auto result = HelpcodeUtils::reorder_candidates_with_single_helpcode(base, std::string(1, sample.help_code));
 
     REQUIRE_EQ(result.size(), base.size());
-    REQUIRE(result[0].source == CandidateSource::AiSuggestion);
+    REQUIRE(result[0].source == CandidateSource::Generated);
     REQUIRE_EQ(result[1].word, sample.first_matched_b);
     REQUIRE_EQ(result[2].word, sample.unmatched);
 }
 
-TEST_CASE(DoubleHelpcodeFilterPreservesUserAndAiRelativeOrder)
+TEST_CASE(DoubleHelpcodeFilterPreservesRelativeOrderAcrossSources)
 {
     const auto &keymap = HelpcodeUtils::helpcode_keymap();
     std::unordered_map<std::string, std::vector<std::string>> words_by_helpcode;
@@ -1717,7 +1723,7 @@ TEST_CASE(DoubleHelpcodeFilterPreservesUserAndAiRelativeOrder)
     const std::vector<WordItem> base{
         WordItem("py", words[0], 10, CandidateSource::Database),
         WordItem("py", words[1], 1, CandidateSource::UserDatabase),
-        WordItem("py", words[2], 1, CandidateSource::AiSuggestion),
+        WordItem("py", words[2], 1, CandidateSource::Generated),
     };
 
     const auto result = HelpcodeUtils::filter_candidates_with_double_helpcodes(base, help_codes);
@@ -1725,5 +1731,5 @@ TEST_CASE(DoubleHelpcodeFilterPreservesUserAndAiRelativeOrder)
     REQUIRE_EQ(result.size(), base.size());
     REQUIRE_EQ(result[0].word, words[0]);
     REQUIRE(result[1].source == CandidateSource::UserDatabase);
-    REQUIRE(result[2].source == CandidateSource::AiSuggestion);
+    REQUIRE(result[2].source == CandidateSource::Generated);
 }

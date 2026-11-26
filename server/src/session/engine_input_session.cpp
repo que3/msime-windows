@@ -379,12 +379,6 @@ int EngineInputSession::remove_candidate(std::string pinyin, std::string word, S
     return session_.remove_candidate(pinyin, word, scheme);
 }
 
-int EngineInputSession::cache_dynamic_candidate(const std::string &pinyin, const std::string &word,
-                                                CandidateSource source)
-{
-    return session_.cache_dynamic_candidate(pinyin, word, source);
-}
-
 IInputSession::SelectionTransition EngineInputSession::advance_composition_after_selection(
     const std::string &selected_pinyin, const std::string &selected_word, const std::string &selected_canonical_pinyin,
     SchemeType selected_scheme)
@@ -406,12 +400,6 @@ std::optional<metasequoia::OnlineQuery> EngineInputSession::online_query() const
 bool EngineInputSession::online_query_is_current(const metasequoia::OnlineQuery &query) const
 {
     return session_.online_query_is_current(query);
-}
-
-bool EngineInputSession::apply_online_candidate(const metasequoia::OnlineQuery &query, std::string candidate,
-                                                CandidateSource source)
-{
-    return session_.apply_online_candidate(query, std::move(candidate), source);
 }
 
 IInputSession::CreatingWordProgress EngineInputSession::update_creating_word_progress(

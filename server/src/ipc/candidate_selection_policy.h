@@ -130,7 +130,7 @@ inline size_t IndexAfterLocalCandidates(const std::vector<WordItem> &items, size
 //   page_size      每页候选数，给补全词的默认位置、槽位上限、首个 emoji 与字母词、首个符号的位置用；
 //                  0 表示不限。
 //   first_page_count 首页最多显示几个英文词，落在首页的固定英文也算在内，但占槽位的英文总留一个；
-//                  默认仍为一个，不挤掉英文前面的中文首选、日期，紧跟英文的 AI 候选或首页 emoji。
+//                  默认仍为一个，不挤掉英文前面的中文首选、日期或首页 emoji。
 struct EnglishPlacement
 {
     std::optional<size_t> slot;
@@ -180,11 +180,10 @@ inline std::optional<size_t> SlottedEnglishIndex(const std::vector<WordItem> &it
 }
 
 // Keep asynchronous mixed-input candidates in stable priority slots regardless
-// of the order in which their workers finish. English keeps its legacy slotting
-// (promoted ahead of AI), and emoji/kaomoji are placed at the end of the
-// candidate list so they do not displace normal Chinese candidates:
-//   with AI:          Chinese..., English, AI, ..., emoji, kaomoji, symbols
-//   base:             Chinese..., English, ..., emoji, kaomoji, symbols
+// of the order in which their workers finish. English keeps its legacy slotting,
+// and emoji/kaomoji are placed at the end of the candidate list so they do not
+// displace normal Chinese candidates:
+//   Chinese..., English, ..., emoji, kaomoji, symbols
 // 知道每页候选数（page_size）时，最匹配的那个 emoji 单独放在首页末位，其余 emoji 仍在末尾；
 // 补全词的默认位置和学到的英文槽位相应让到首页倒数第二位，两者都留在首页。
 // 日期时间只在 rq / sj / xq 这类唤醒词上出现，用户打它就是要日期，所以它排在所有异步候选前面，
@@ -225,7 +224,6 @@ inline void NormalizeMixedCandidateOrder(std::vector<WordItem> &items, size_t lo
     std::vector<WordItem> symbol_candidates;
     std::vector<WordItem> date_time_candidates;
     std::optional<WordItem> date_time_menu;
-    std::optional<WordItem> ai_candidate;
     // 最后放回取出的字母词与首个符号时不必再扩容。
     local_candidates.reserve(items.size() + last_placed_group.size());
 
@@ -233,10 +231,6 @@ inline void NormalizeMixedCandidateOrder(std::vector<WordItem> &items, size_t lo
     {
         switch (item.source)
         {
-        case CandidateSource::AiSuggestion:
-            if (!ai_candidate)
-                ai_candidate = std::move(item);
-            break;
         case CandidateSource::EnglishDictionary:
             // 固定了位置的英文不进可移动英文组，不占槽位，最后按固定位置插回；落在首页的固定词
             // 另外计入首页英文数。它若留在组里，第二次归一化时会挤掉上次显示的另一条补全词，
@@ -296,8 +290,6 @@ inline void NormalizeMixedCandidateOrder(std::vector<WordItem> &items, size_t lo
             std::rotate(english_candidates.begin(), exact, exact + 1);
     }
 
-    // AI 紧跟在英文后面，它和英文前面的候选一样不该被额外的英文挤出首页。
-    const bool ai_follows_english = ai_candidate.has_value();
     size_t slot = IndexAfterLocalCandidates(items, local_prefix_slots);
     if (!date_time_candidates.empty())
     {
@@ -313,8 +305,6 @@ inline void NormalizeMixedCandidateOrder(std::vector<WordItem> &items, size_t lo
         insert_at(slot++, std::move(english_candidates.front()));
         english_candidates.erase(english_candidates.begin());
     }
-    if (ai_candidate)
-        insert_at(slot++, std::move(*ai_candidate));
 
     // 首个 emoji 是查询里最匹配的，占首页末位；每页不足两个时没有可让的位置，和其余 emoji 一起排末尾。
     std::optional<WordItem> first_page_emoji;
@@ -335,10 +325,10 @@ inline void NormalizeMixedCandidateOrder(std::vector<WordItem> &items, size_t lo
     const size_t reserved = (first_page_emoji ? 1 : 0) + fixed_on_first_page;
 
     // 额外英文也从已经排好序的真实词库结果取，不生成词形。默认位置在英文前面的候选（中文首选、日期）、
-    // 紧跟英文的 AI、首页 emoji 和首页上的固定英文都留在首页；每页太小时回到单个英文的原有行为。
+    // 首页 emoji 和首页上的固定英文都留在首页；每页太小时回到单个英文的原有行为。
     // 占槽位的英文总保留一个，与固定英文无关，未知页大小也沿用原行为。
     const size_t page_end = page_size > reserved ? page_size - reserved : 0;
-    const size_t protected_prefix = english_index ? *english_index + (ai_follows_english ? 1 : 0) : 1;
+    const size_t protected_prefix = english_index ? *english_index : 1;
     const size_t english_capacity = page_end > protected_prefix ? page_end - protected_prefix : 1;
     const size_t english_budget = (std::max)(english_placement.first_page_count, size_t{1});
     const size_t movable_budget = english_budget > fixed_on_first_page ? english_budget - fixed_on_first_page : 1;
@@ -375,8 +365,8 @@ inline void NormalizeMixedCandidateOrder(std::vector<WordItem> &items, size_t lo
         items.push_back(std::move(candidate));
 
     // 把英文从默认位置挪到学到的槽位；没学过的补全词挪到首页末位（首页末位给了 emoji 时是倒数第二位）。
-    // 槽位 0 排在最前，但仍在首位的快捷短语组后面。后面插入的 AI 候选与末尾追加的 emoji/颜文字都在
-    // english_index 之后，下标仍然有效。
+    // 槽位 0 排在最前，但仍在首位的快捷短语组后面。末尾追加的 emoji/颜文字都在 english_index 之后，
+    // 下标仍然有效。
     std::optional<size_t> target = english_placement.slot;
     if (!target && completion_takes_slot)
         target = english_placement.page_size > 0 ? english_slot_maximum : items.size();

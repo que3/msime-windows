@@ -282,12 +282,12 @@ TEST_CASE(index_after_local_candidates_steps_over_the_group_and_then_the_quick_p
 TEST_CASE(mixed_candidate_order_keeps_async_candidates_out_of_a_spelling_group)
 {
     auto items = Expand({WordItem("tai", "台", 9), WordItem("ta", "他", 8)});
-    items.emplace_back("tai", "ai", 0, CandidateSource::AiSuggestion);
+    items.emplace_back("tai", "tai", 0, CandidateSource::EnglishDictionary);
     items.push_back(metasequoia::local_modes::date_time_menu_item("rq"));
     items.emplace_back("date:ymd_dash", "2026-10-23", 0, CandidateSource::DateTime);
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
     REQUIRE_EQ(items.size(), size_t{8});
-    REQUIRE_EQ(Words(items), (Spellings{"台", "台", "台", "台", "2026-10-23", items[5].word, "ai", "他"}));
+    REQUIRE_EQ(Words(items), (Spellings{"台", "台", "台", "台", "2026-10-23", items[5].word, "tai", "他"}));
     REQUIRE(metasequoia::local_modes::is_date_time_menu_item(items[5]));
 }
 
