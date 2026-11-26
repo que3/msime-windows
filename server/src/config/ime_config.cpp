@@ -25,7 +25,6 @@
 #include "voice-input/voice_providers.h"
 #include "ai/ai_assistant_settings.h"
 #include "ai/chat_protocol.h"
-#include "cloud/bilibili_translation.h"
 
 using namespace ime_config_detail;
 
@@ -46,11 +45,6 @@ std::string g_session_backend = "legacy";
 namespace ime_config_detail
 {
 SchemeType g_input_scheme = SchemeType::Shuangpin;
-std::string g_input_mode = "chinese";
-std::atomic<bool> g_configured_input_mode_japanese{false};
-std::atomic<ActiveInputMode> g_active_input_mode{ActiveInputMode::Configured};
-std::atomic<bool> g_trilingual_cycle_enabled{false};
-std::string g_japanese_schema = "romaji";
 std::string g_character_set = "simplified";
 std::string g_default_ime_mode = "chinese";
 std::string g_ime_mode_scope = "app";
@@ -149,12 +143,8 @@ bool g_floating_toolbar_auto_hide = false;
 int g_floating_toolbar_auto_hide_delay = kFloatingToolbarAutoHideDelayDefault;
 bool g_floating_toolbar_shadow = true;
 bool g_english_candidates_enabled = false;
-bool g_candidate_translations_enabled = false;
-std::atomic_bool g_candidate_translation_show_pos{true};
-std::atomic_bool g_candidate_translation_single_sense{false};
 int g_english_mixed_input_min_chars = kEnglishMixedInputMinCharsDefault;
 int g_english_mixed_input_first_page_count = kEnglishMixedInputFirstPageCountDefault;
-bool g_cloud_candidates_enabled = true;
 // 整句候选来源与去重补位开关：词格、Google 和神经速度档默认开，神经效果档与去重补位默认关。
 bool g_assoc_sentence_wordlattice = false;
 bool g_assoc_sentence_google = true;
@@ -193,7 +183,6 @@ bool g_kaomoji_mode_enabled = false;
 bool g_symbol_mode_enabled = true;
 bool g_jianpin_mode_enabled = true;
 bool g_y_mode_enabled = true;
-bool g_r_mode_enabled = true;
 bool g_v_mode_enabled = true;
 bool g_clipboard_history_enabled = false;
 bool g_language_bar_enabled = true;
@@ -278,12 +267,6 @@ AiAssistantMigration g_ai_assistant_migration;
 namespace ime_config_detail
 {
 AiAssistantConfig g_ai_assistant;
-TencentTmtConfig g_tencent_tmt;
-AliyunMtConfig g_aliyun_mt;
-CustomTranslationConfig g_custom_translation;
-NiuTransConfig g_niutrans;
-BilibiliTranslateConfig g_bilibili_translate;
-std::string g_translation_provider = "tencent";
 std::mutex g_network_proxy_mutex;
 NetworkProxyConfig g_network_proxy;
 FrequencyAdjustmentConfig g_frequency_adjustment;
@@ -351,11 +334,6 @@ bool IsValidSettingsWindowLinger(const std::string &linger)
            linger == "60m" || linger == "forever";
 }
 
-bool IsValidTranslationTargetLanguage(const std::string &language)
-{
-    static constexpr std::string_view kLanguages[] = {"en", "fr", "ja", "es", "ru", "de", "ko", "th", "vi", "it"};
-    return std::find(std::begin(kLanguages), std::end(kLanguages), language) != std::end(kLanguages);
-}
 } // namespace ime_config_detail
 
 namespace ime_config_detail
@@ -447,10 +425,20 @@ bool LoadImeConfig()
         // Read via the wide path and parse the text. toml::parse_file(g_config_path.string()) would run the
         // path through the ANSI code page; on a non-ASCII (e.g. Chinese) config path that corrupts it, and on
         // a code page that cannot represent the characters path::string() throws, crashing the process.
-        std::ifstream input(g_config_path, std::ios::binary);
-        if (!input)
-            return false;
-        const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        std::string text;
+        {
+            std::ifstream input(g_config_path, std::ios::binary);
+            if (!input)
+                return false;
+            text.assign((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        }
+        // 已移除功能的残留值要落盘（DLL 读的是文件），再按改写后的内容加载；见 NeutralizeRemovedFeatureConfig。
+        // 输入流要先关掉，原子替换才换得掉这个文件。写不进去时（只读文件）下次加载再试。
+        if (std::string neutralized = NeutralizeRemovedFeatureConfig(text);
+            neutralized != text && WriteFileTextAtomically(g_config_path, neutralized))
+        {
+            text = std::move(neutralized);
+        }
         auto tbl = toml::parse(text);
         RevealStoredCredentials(tbl);
 
@@ -502,23 +490,6 @@ bool LoadImeConfig()
         }
         g_session_backend = tbl["input"]["session_backend"].value_or(std::string("legacy"));
         g_input_scheme = ParseScheme(tbl["input"]["schema"].value_or(std::string("shuangpin")));
-        {
-            const std::string mode = tbl["input"]["mode"].value_or(std::string("chinese"));
-            const std::string configured_mode = mode == "japanese" ? "japanese" : "chinese";
-            const bool trilingual_cycle = tbl["keybindings"]["trilingual_cycle"].value_or(false);
-            // An unrelated settings reload must not undo a runtime language cycle.
-            // Explicit language/cycle preference changes start from the saved mode.
-            if (!trilingual_cycle || trilingual_cycle != g_trilingual_cycle_enabled.load(std::memory_order_relaxed) ||
-                configured_mode != g_input_mode)
-                g_active_input_mode.store(ActiveInputMode::Configured, std::memory_order_relaxed);
-            g_input_mode = configured_mode;
-            g_configured_input_mode_japanese.store(configured_mode == "japanese", std::memory_order_relaxed);
-            g_trilingual_cycle_enabled.store(trilingual_cycle, std::memory_order_relaxed);
-        }
-        {
-            const std::string schema = tbl["input"]["japanese_schema"].value_or(std::string("romaji"));
-            g_japanese_schema = schema == "romaji" ? schema : "romaji";
-        }
         const std::string character_set = tbl["input"]["character_set"].value_or(std::string("simplified"));
         g_character_set = character_set == "traditional" ? "traditional" : "simplified";
         {
@@ -646,11 +617,6 @@ bool LoadImeConfig()
             g_floating_toolbar_shadow = tbl["general"]["floating_toolbar_shadow"].value_or(true);
         }
         g_english_candidates_enabled = tbl["general"]["cn_en_mixed_input"].value_or(false);
-        g_candidate_translations_enabled = tbl["general"]["candidate_translations"].value_or(false);
-        g_candidate_translation_show_pos.store(tbl["general"]["candidate_translation_show_pos"].value_or(true),
-                                               std::memory_order_relaxed);
-        g_candidate_translation_single_sense.store(tbl["general"]["candidate_translation_single_sense"].value_or(false),
-                                                   std::memory_order_relaxed);
         {
             const int min_chars =
                 tbl["general"]["cn_en_mixed_input_min_chars"].value_or(kEnglishMixedInputMinCharsDefault);
@@ -667,7 +633,6 @@ bool LoadImeConfig()
                     ? count
                     : kEnglishMixedInputFirstPageCountDefault;
         }
-        g_cloud_candidates_enabled = tbl["general"]["cloud_candidates"].value_or(true);
         g_assoc_sentence_wordlattice = tbl["association"]["sentence_wordlattice"].value_or(false);
         g_assoc_sentence_google = tbl["association"]["sentence_google"].value_or(true);
         g_assoc_sentence_neural_desktop = tbl["association"]["sentence_neural_desktop"].value_or(false);
@@ -714,7 +679,6 @@ bool LoadImeConfig()
         g_symbol_mode_enabled = tbl["utility"]["symbol_mode"].value_or(true);
         g_jianpin_mode_enabled = tbl["utility"]["jianpin_mode"].value_or(true);
         g_y_mode_enabled = tbl["utility"]["y_mode"].value_or(true);
-        g_r_mode_enabled = tbl["utility"]["r_mode"].value_or(true);
         g_v_mode_enabled = tbl["utility"]["v_mode"].value_or(true);
         {
             const bool previous_clipboard_history = g_clipboard_history_enabled;
@@ -1047,51 +1011,6 @@ bool LoadImeConfig()
         g_ai_assistant.prompt_custom_2 = tbl["ai_assistant"]["prompt_custom_2"].value_or(std::string());
         g_ai_assistant.prompt_custom_3 = tbl["ai_assistant"]["prompt_custom_3"].value_or(std::string());
         ResolveAiAssistantPrompt();
-        g_tencent_tmt.enabled = tbl["tencent_tmt"]["enabled"].value_or(false);
-        g_tencent_tmt.secret_id = tbl["tencent_tmt"]["secret_id"].value_or(std::string());
-        g_tencent_tmt.secret_key = tbl["tencent_tmt"]["secret_key"].value_or(std::string());
-        g_tencent_tmt.region = tbl["tencent_tmt"]["region"].value_or(std::string("ap-guangzhou"));
-        if (g_tencent_tmt.region.empty())
-            g_tencent_tmt.region = "ap-guangzhou";
-        g_tencent_tmt.target_language = tbl["tencent_tmt"]["target_language"].value_or(std::string("en"));
-        if (!IsValidTranslationTargetLanguage(g_tencent_tmt.target_language))
-            g_tencent_tmt.target_language = "en";
-        g_aliyun_mt.enabled = tbl["aliyun_mt"]["enabled"].value_or(false);
-        g_aliyun_mt.secret_id = tbl["aliyun_mt"]["secret_id"].value_or(std::string());
-        g_aliyun_mt.secret_key = tbl["aliyun_mt"]["secret_key"].value_or(std::string());
-        g_custom_translation.enabled = tbl["custom_translation"]["enabled"].value_or(false);
-        g_custom_translation.endpoint = tbl["custom_translation"]["endpoint"].value_or(std::string());
-        g_custom_translation.api_key = tbl["custom_translation"]["api_key"].value_or(std::string());
-        g_niutrans.enabled = tbl["niutrans"]["enabled"].value_or(false);
-        g_niutrans.app_id = tbl["niutrans"]["app_id"].value_or(std::string());
-        g_niutrans.apikey = tbl["niutrans"]["apikey"].value_or(std::string());
-        g_bilibili_translate.model = BilibiliTranslation::NormalizeModel(
-            tbl["bilibili_translate"]["model"].value_or(std::string(BilibiliTranslation::kDefaultModel)));
-        // [translation].provider 是唯一来源；旧配置缺这个键时从各提供方的 enabled 布尔推导，
-        // 再把布尔按 provider 归一，保证旧版读回时选择不丢。
-        g_translation_provider = tbl["translation"]["provider"].value_or(std::string());
-        if (IsValidTranslationProvider(g_translation_provider))
-        {
-            // 用户在设置页明确选过，腾讯云的旧门禁跟着选择走。
-            g_tencent_tmt.enabled = g_translation_provider == "tencent";
-        }
-        else
-        {
-            // 推导出腾讯云时保留 tencent_tmt.enabled 原值：旧版要它为 true 才会发请求，
-            // 升级不能替用户把候选词发给腾讯云。
-            if (g_niutrans.enabled)
-                g_translation_provider = "niutrans";
-            else if (g_aliyun_mt.enabled)
-                g_translation_provider = "aliyun";
-            else if (g_custom_translation.enabled)
-                g_translation_provider = "custom";
-            else
-                g_translation_provider = "tencent";
-        }
-        g_niutrans.enabled = g_translation_provider == "niutrans";
-        g_aliyun_mt.enabled = g_translation_provider == "aliyun";
-        g_custom_translation.enabled = g_translation_provider == "custom";
-        PublishTranslationConfig();
         {
             NetworkProxyConfig proxy;
             proxy.mode = tbl["network"]["proxy_mode"].value_or(std::string("system"));
@@ -1268,7 +1187,6 @@ void InvalidateImeConfigWriteTime()
 
 void InitImeConfig()
 {
-    g_active_input_mode.store(ActiveInputMode::Configured, std::memory_order_relaxed);
     // Build the path from the wide accessor: std::filesystem::path(std::string) decodes with the
     // system ANSI code page, which corrupts a non-ASCII (e.g. Chinese) user profile path on a
     // non-UTF-8 ACP machine and makes every config read/write fail ("设置保存失败").

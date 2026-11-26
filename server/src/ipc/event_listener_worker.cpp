@@ -39,11 +39,6 @@ using namespace event_listener_detail;
 
 namespace
 {
-std::shared_ptr<IInputSession> PersistentInputSession()
-{
-    return g_r_mode_original_session ? g_r_mode_original_session : g_inputSession;
-}
-
 // A task that waited at least this long was delivered behind a stalled worker,
 // so the state it describes may already be superseded. Normal typing never gets
 // near it: queue waits stay under a few milliseconds unless something blocks the
@@ -144,9 +139,6 @@ struct Task
     uint64_t activation_epoch = 0;
     std::chrono::steady_clock::time_point enqueued_at{};
     uint64_t enqueue_sequence = 0;
-    std::string cloud_candidate;
-    std::string cloud_pinyin;
-    uint64_t cloud_generation = 0;
     std::string ai_candidate;
     std::string ai_identity;
     uint64_t ai_generation = 0;
@@ -154,9 +146,6 @@ struct Task
     std::vector<WordItem> english_candidates;
     std::string english_input;
     uint64_t english_generation = 0;
-    std::vector<EnglishIme::TranslationResult> translation_results;
-    uint64_t translation_generation = 0;
-    bool translation_merge = false;
     MixedCandidates::Result mixed_result;
     std::string mixed_input;
     uint64_t mixed_generation = 0;
@@ -516,19 +505,17 @@ void WorkerThread()
                 SyncServerCapsLockState(*capsLockSnapshot);
             const bool capsLockEnabled =
                 capsLockSnapshot.has_value() ? *capsLockSnapshot : GetServerCapsLockState() != 0;
-            const bool japaneseMode = GetActiveInputMode() == "japanese";
             if (FanyImeUi::ShouldShowInputModeEvent(trigger, GetConfiguredCaretStateIndicatorOnFocus(), capsLockEnabled,
-                                                    imeEnabled, japaneseMode))
+                                                    imeEnabled))
             {
-                PostCaretStateBadge(FanyImeUi::InputModeBadge(imeEnabled, japaneseMode, capsLockEnabled),
-                                    task.pipe_data.point[0], task.pipe_data.point[1]);
+                PostCaretStateBadge(FanyImeUi::InputModeBadge(imeEnabled, capsLockEnabled), task.pipe_data.point[0],
+                                    task.pipe_data.point[1]);
             }
             break;
         }
 
         case TaskType::PuncSwitch: {
-            PostCaretStateBadge(FanyImeUi::PunctuationBadge(task.pipe_data.keycode != 0, task.pipe_data.wch != 0,
-                                                            GetActiveInputMode() == "japanese"),
+            PostCaretStateBadge(FanyImeUi::PunctuationBadge(task.pipe_data.keycode != 0, task.pipe_data.wch != 0),
                                 task.pipe_data.point[0], task.pipe_data.point[1]);
             break;
         }
@@ -540,11 +527,6 @@ void WorkerThread()
             break;
         }
 
-        case TaskType::ApplyCloudCandidate: {
-            ApplyCloudCandidate(task.cloud_candidate, task.cloud_pinyin, task.cloud_generation, task.online_query);
-            break;
-        }
-
         case TaskType::ApplyAiCandidate: {
             ApplyAiCandidate(task.ai_candidate, task.ai_identity, task.ai_generation, task.online_query);
             break;
@@ -552,12 +534,6 @@ void WorkerThread()
 
         case TaskType::ApplyEnglishCandidates: {
             ApplyEnglishCandidates(std::move(task.english_candidates), task.english_input, task.english_generation);
-            break;
-        }
-
-        case TaskType::ApplyCandidateTranslations: {
-            ApplyCandidateTranslations(std::move(task.translation_results), task.translation_generation,
-                                       task.translation_merge);
             break;
         }
 
@@ -818,11 +794,6 @@ void WorkerThread()
             {
                 break;
             }
-            // 日文候选没有拼音词库的行：置顶会按罗马音键写进拼音日志，升级回放时变成中文候选（#869）。
-            if (task.type == TaskType::UiPinCandidate && item.scheme == SchemeType::JapaneseRomaji)
-            {
-                break;
-            }
             // 长词前缀补全（#1343）的键比首选长：置顶会拿同页别的键的权重当阶梯，固定位置会把它钉在首选的
             // 输入下面，下次首选换了它还占着那一格。删除照常，按它自己的完整读音删。
             if (item.prefix_completion &&
@@ -833,7 +804,7 @@ void WorkerThread()
 
             const bool english_candidate = item.source == CandidateSource::EnglishDictionary;
             const auto ranking_keys = RankingKeysForCandidate(item);
-            const FanyImeIpc::VariantChoiceScope variant_choice_scope = CurrentVariantChoiceScope(item);
+            const FanyImeIpc::VariantChoiceScope variant_choice_scope = CurrentVariantChoiceScope();
             const std::string context_key = english_candidate ? EnglishRankingContextKey() : ranking_keys.first;
             const std::string entry_key = english_candidate ? item.pinyin : ranking_keys.second;
 
@@ -877,7 +848,7 @@ void WorkerThread()
                         item.canonical_pinyin.empty() ? item.pinyin : item.canonical_pinyin;
                     if (g_inputSession->remove_candidate(delete_pinyin, item.word, item.scheme) ==
                         IInputSession::kRemoveCandidateSucceeded)
-                        ForgetTraditionalVariantsOfDeletedCandidate(variant_choice_scope, item);
+                        ForgetTraditionalVariantsOfDeletedCandidate(item);
                 }
             }
             else if (task.type == TaskType::UiFixCandidatePosition)
@@ -948,7 +919,6 @@ void WorkerThread()
         case TaskType::ReloadInputSession: {
             ClearState();
             Global::candidate_ui.page_size = GetConfiguredCandidatePageSize();
-            g_language_cycle_parked_session.reset();
             g_inputSession = CreateInputSessionFromConfig();
             Global::candidate_ui.set_items({});
             HideCandidatePages();
@@ -956,19 +926,12 @@ void WorkerThread()
         }
 
         case TaskType::EnsureInputSessionMatchesConfig: {
-            const SchemeType wanted = GetConfiguredActiveInputScheme();
-            const bool has_session = g_inputSession != nullptr;
-            const bool configured_scheme_matches = has_session && g_inputSession->current_scheme_type() == wanted;
-            const bool session_is_japanese =
-                has_session && g_inputSession->current_scheme_type() == SchemeType::JapaneseRomaji;
-            if (FanyImeIpc::InputSessionMatchesConfig(configured_scheme_matches, g_r_mode_triggered,
-                                                      session_is_japanese))
+            if (g_inputSession && g_inputSession->current_scheme_type() == GetConfiguredInputScheme())
             {
                 break;
             }
             ClearState();
             Global::candidate_ui.page_size = GetConfiguredCandidatePageSize();
-            g_language_cycle_parked_session.reset();
             g_inputSession = CreateInputSessionFromConfig();
             Global::candidate_ui.set_items({});
             HideCandidatePages();
@@ -1012,10 +975,9 @@ void WorkerThread()
         }
 
         case TaskType::ResetInputSessionCache: {
-            const auto session = PersistentInputSession();
-            if (session)
+            if (g_inputSession)
             {
-                session->reset_cache();
+                g_inputSession->reset_cache();
             }
             break;
         }
@@ -1040,8 +1002,8 @@ void WorkerThread()
             };
             if (!g_inputSession)
                 break;
-            // 守卫和 ApplyRescoredOrder 一致：造词/译文页占着、用户已开始选词、候选页已经
-            // 不在了，都不该拿引擎结果去覆盖界面。英文输入与日语等非拼音方案没有可重排的
+            // 守卫和 ApplyRescoredOrder 一致：造词/日期页占着、用户已开始选词、候选页已经
+            // 不在了，都不该拿引擎结果去覆盖界面。英文输入没有可重排的
             // 拼音整句，而且 PrepareCandidateList 在英文模式下会故意发出空页，直接跳过。
             // 五笔本身没有拼音整句，但开了拼音混输时同一个混合查询会把全拼词典的整句一并
             // 算出来（见 ImeSession::refresh_candidates 的混输分支），停手后同样要补这一次。
@@ -1086,28 +1048,6 @@ void EnqueueTask(TaskType type, const FanyImeNamedpipeData &pipeData, uint64_t a
         task.client_id = pipeData.client_id;
         task.activation_epoch = activation_epoch;
         task.enqueued_at = std::chrono::steady_clock::now();
-        PushTaskLocked(std::move(task));
-    }
-    pipe_queueCv.notify_one();
-}
-
-void EnqueueCloudCandidate(const std::string &candidate, const std::string &pinyin, uint64_t generation)
-{
-    const AsyncRequestOrigin origin = FindCloudRequestOrigin(pinyin, generation);
-    if (origin.client_id == 0 || origin.activation_epoch == 0)
-    {
-        return;
-    }
-    {
-        std::lock_guard lock(queueMutex);
-        Task task;
-        task.type = TaskType::ApplyCloudCandidate;
-        task.cloud_candidate = candidate;
-        task.cloud_pinyin = pinyin;
-        task.cloud_generation = generation;
-        task.online_query = origin.engine_query;
-        task.client_id = origin.client_id;
-        task.activation_epoch = origin.activation_epoch;
         PushTaskLocked(std::move(task));
     }
     pipe_queueCv.notify_one();
@@ -1170,20 +1110,6 @@ void EnqueueEnglishCandidates(std::vector<WordItem> candidates, const std::strin
     pipe_queueCv.notify_one();
 }
 
-void EnqueueCandidateTranslations(std::vector<EnglishIme::TranslationResult> results, uint64_t generation, bool merge)
-{
-    {
-        std::lock_guard lock(queueMutex);
-        Task task;
-        task.type = TaskType::ApplyCandidateTranslations;
-        task.translation_results = std::move(results);
-        task.translation_generation = generation;
-        task.translation_merge = merge;
-        PushTaskLocked(std::move(task));
-    }
-    pipe_queueCv.notify_one();
-}
-
 void EnqueueMixedCandidates(MixedCandidates::Result result, const std::string &input, uint64_t generation)
 {
     const AsyncRequestOrigin origin = FindMixedRequestOrigin(input, generation);
@@ -1214,9 +1140,9 @@ void EnqueueStoreUserPhraseTask(const std::string &pinyin, const std::string &wo
         task.session_pinyin = pinyin;
         task.session_word = word;
         task.session_pinyin_is_canonical = pinyin_is_canonical;
-        // A language cycle can replace the active language session before this
-        // queued learning task runs. Store into the session that chose the word.
-        task.phrase_session = PersistentInputSession();
+        // A session reload can replace the active session before this queued
+        // learning task runs. Store into the session that chose the word.
+        task.phrase_session = g_inputSession;
         PushTaskLocked(std::move(task));
     }
     pipe_queueCv.notify_one();
@@ -1443,9 +1369,9 @@ void RememberOrForgetSelectedTraditionalVariant(const FanyImeIpc::VariantChoiceS
         CAND_DIAG_LOGF(L"traditional variant choice write failed (pin/fix)");
 }
 
-void ForgetTraditionalVariantsOfDeletedCandidate(const FanyImeIpc::VariantChoiceScope &scope, const WordItem &item)
+void ForgetTraditionalVariantsOfDeletedCandidate(const WordItem &item)
 {
-    const auto word = FanyImeIpc::VariantChoiceWordToForgetOnDelete(scope, item);
+    const auto word = FanyImeIpc::VariantChoiceWordToForgetOnDelete(item);
     if (!word)
         return;
     if (!user_dictionary::forget_traditional_variants_of_word(user_dictionary::default_user_db_path(), *word))

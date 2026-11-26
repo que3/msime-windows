@@ -49,16 +49,14 @@ inline RememberedSpellingLookup WithLookupBudget(RememberedSpellingLookup lookup
 struct VariantChoiceScope
 {
     bool traditional_character_set = false;
-    bool japanese_scheme = false;
     // 当前候选列表是 U 模式拆字结果（见 IsRadicalCandidateList）。
     bool radical_candidate_list = false;
 };
 
-/** 只有候选显示的是繁体写法时（繁体字形、非日语方案、非 U 模式）才读写写法记录。 */
+/** 只有候选显示的是繁体写法时（繁体字形、非 U 模式）才读写写法记录。 */
 inline bool RemembersVariantChoices(const VariantChoiceScope &scope)
 {
-    return ShouldConvertCandidateTextToTraditional(scope.traditional_character_set, scope.japanese_scheme,
-                                                   scope.radical_candidate_list);
+    return ShouldConvertCandidateTextToTraditional(scope.traditional_character_set, scope.radical_candidate_list);
 }
 
 enum class VariantChoiceAction
@@ -97,13 +95,12 @@ inline std::string VariantChoiceKeyOf(const WordItem &item)
 
 /**
  * 选中、置顶或固定 item 有没有可能改写法记录，只看 item 自己的字段，不查转换器：
- * 不是日语候选、有底词、有显示的写法，且不是这组当前排第一的写法（variant_rank > 0）。
+ * 有底词、有显示的写法，且不是这组当前排第一的写法（variant_rank > 0）。
  * 为假时 VariantChoiceForSelection 一定返回空，调用方据此先跳过地区默认写法的计算（要过三遍 OpenCC）。
  */
 inline bool SelectionCanChangeVariantChoice(const WordItem &item)
 {
-    return item.scheme != SchemeType::JapaneseRomaji && item.variant_rank > 0 && !item.output_text.empty() &&
-           !item.word.empty();
+    return item.variant_rank > 0 && !item.output_text.empty() && !item.word.empty();
 }
 
 /**
@@ -169,14 +166,13 @@ inline std::optional<VariantChoiceChange> VariantChoiceForComposedWord(const Var
 
 /**
  * 删除候选 item 时要连带删掉写法记录的底词：不论简体、繁体还是 U 模式都删。只有拼音（全拼、双拼）候选
- * 删的是拼音词库里的底词；五笔、日语候选删的是各自码表或词库里的词，同形的拼音底词还在，返回空。
- * 日语方案下、item 没有底词时也返回空。
+ * 删的是拼音词库里的底词；五笔候选删的是码表里的词，同形的拼音底词还在，返回空。
+ * item 没有底词时也返回空。
  */
-inline std::optional<std::string> VariantChoiceWordToForgetOnDelete(const VariantChoiceScope &scope,
-                                                                    const WordItem &item)
+inline std::optional<std::string> VariantChoiceWordToForgetOnDelete(const WordItem &item)
 {
     const bool pinyin_candidate = item.scheme == SchemeType::Quanpin || item.scheme == SchemeType::Shuangpin;
-    if (scope.japanese_scheme || !pinyin_candidate || item.word.empty())
+    if (!pinyin_candidate || item.word.empty())
         return std::nullopt;
     return item.word;
 }

@@ -213,12 +213,12 @@ FanyImeIpc::CandidateSpellingSettings RealSettings(FanyImeIpc::TraditionalRegion
 }
 } // namespace
 
-// 异步候选插入前的判定，真数据：「复」组没有「覆」，云 / AI 候选「覆」照常插入；列表已有底词「覆」时跳过；
+// 异步候选插入前的判定，真数据：「复」组没有「覆」，AI 候选「覆」照常插入；列表已有底词「覆」时跳过；
 // 「台」组已显示「臺」时，底词「臺」的候选跳过。
 TEST_CASE(traditional_conversion_async_candidates_follow_one_item_per_spelling)
 {
     const auto region = FanyImeIpc::TraditionalRegion::Taiwan;
-    for (const auto source : {CandidateSource::CloudSuggestion, CandidateSource::AiSuggestion})
+    for (const auto source : {CandidateSource::AiSuggestion})
     {
         const auto fu = ExpandWithRealSpellings({WordItem("fu", "复", 9), WordItem("fu", "服", 8)}, region);
         REQUIRE(FanyImeIpc::ShouldInsertAsyncCandidate(fu, "fu", "覆", source, RealSettings(region)));
@@ -249,8 +249,7 @@ TEST_CASE(traditional_conversion_orders_spellings_and_picks_the_first_one_by_reg
                (Spellings{"臺", "台", "檯", "颱"}));
     REQUIRE_EQ(OutputTexts(ExpandWithRealSpellings({WordItem("tai", "台", 9)}, TraditionalRegion::HongKong)),
                (Spellings{"台", "臺", "檯", "颱"}));
-    for (const auto source :
-         {CandidateSource::Generated, CandidateSource::CloudSuggestion, CandidateSource::AiSuggestion})
+    for (const auto source : {CandidateSource::Generated, CandidateSource::AiSuggestion})
     {
         const WordItem li("li", "里", 0, source);
         REQUIRE_EQ(FanyImeIpc::WithFirstTraditionalSpellingOf(li, RealSettings(TraditionalRegion::Taiwan)).output_text,
@@ -349,14 +348,14 @@ TEST_CASE(traditional_conversion_gives_a_spelling_to_the_simplified_word_it_equa
     }
 }
 
-// 异步判定，真数据：香港地区「台」组是 台 臺 檯 颱，云 / AI 候选「颱」的第一写法是它自己（t2hk(颱)=颱），
+// 异步判定，真数据：香港地区「台」组是 台 臺 檯 颱，AI 候选「颱」的第一写法是它自己（t2hk(颱)=颱），
 // 已显示在组里第 4 位，跳过。
 TEST_CASE(traditional_conversion_async_candidate_skips_a_spelling_shown_inside_a_group)
 {
     const auto region = FanyImeIpc::TraditionalRegion::HongKong;
     const auto tai = ExpandWithRealSpellings({WordItem("tai", "台", 9), WordItem("tai", "太", 8)}, region);
     REQUIRE_EQ(OutputTexts(tai), (Spellings{"台", "臺", "檯", "颱", "太"}));
-    for (const auto source : {CandidateSource::CloudSuggestion, CandidateSource::AiSuggestion})
+    for (const auto source : {CandidateSource::AiSuggestion})
     {
         REQUIRE_EQ(FanyImeIpc::WithFirstTraditionalSpellingOf(WordItem("tai", "颱", 0, source), RealSettings(region))
                        .output_text,

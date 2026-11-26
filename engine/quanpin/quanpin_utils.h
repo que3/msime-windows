@@ -47,8 +47,8 @@ bool is_jqxy_v_alias(const std::string &syllable);
 // （→nve/lve），其余原样返回。nu/lu 是真实音节，n/l 系只改整段等于 nue/lue 的。词库查询、
 // 词格和用户词入库共用这一条规则，别再各自维护别名表。
 std::string canonical_umlaut_spelling(std::string syllable);
-// 把切好的全拼串换成 Google 两个解码器（本地 googlepinyinime-rev 与 inputtools
-// 云输入）认的 ü 写法：nve→nue、lve→lue、jv→ju……只在送进这两个解码器前用，
+// 把切好的全拼串换成本地 Google 解码器（googlepinyinime-rev）认的 ü 写法：
+// nve→nue、lve→lue、jv→ju……只在送进该解码器、组在线查询串前用，
 // 词库与词格查询要的是 canonical_umlaut_spelling 那一侧的写法。
 std::string to_google_spelling(const std::string &segmentation);
 size_t detect_active_helpcode_length(const std::string &raw_input, const std::string &raw_input_with_cases);

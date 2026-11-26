@@ -505,7 +505,7 @@ int run_test()
     {
         std::vector<WordItem> original = {
             {"xue", "学", 10000, CandidateSource::Database, "xue"},
-            {"xue", "额外候选", 1, CandidateSource::CloudSuggestion, "xue"},
+            {"xue", "额外候选", 1, CandidateSource::AiSuggestion, "xue"},
             {"xue", "雪", 8000, CandidateSource::Database, "xue"},
             {"xue", "血", 1000, CandidateSource::Database, "xue"},
             {"x", "下", 10000, CandidateSource::Database, "xia"},

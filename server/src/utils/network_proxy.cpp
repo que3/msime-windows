@@ -11,7 +11,7 @@ namespace NetworkProxy
 namespace
 {
 
-// 本机地址永远直连：自建的翻译/大模型服务常跑在 localhost，让它们绕回代理只会失败。
+// 本机地址永远直连：自建的大模型服务常跑在 localhost，让它们绕回代理只会失败。
 constexpr char kCurlNoProxy[] = "localhost,127.0.0.1,::1";
 
 std::string Narrow(const std::wstring &wide)

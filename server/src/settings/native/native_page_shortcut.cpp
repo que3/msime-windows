@@ -1038,11 +1038,6 @@ VisualPtr BuildShortcutPage(PageContext &context)
         column->Add(Options({BindCheck(context, L"Shift", "keybindings.switch_language_shift"),
                              BindCheck(context, L"Ctrl", "keybindings.switch_language_ctrl"),
                              BindCheck(context, L"Ctrl + Alt + Space", "keybindings.switch_language_ctrl_alt_space")}));
-        auto cycle = Heading(L"", L"开启后，上面勾选的快捷键按 中文 → 日文 → 英文 → 中文 "
-                                  L"依次切换；有输入时先上屏原始字母，中文和日文分别保留各自的输入方案");
-        cycle->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
-        column->Add(cycle);
-        column->Add(Options({BindCheck(context, L"允许中日英循环切换", "keybindings.trilingual_cycle")}));
         auto guide = std::make_shared<TopRule>(std::make_shared<SystemGuide>());
         guide->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
         column->Add(guide);
@@ -1157,8 +1152,6 @@ VisualPtr BuildShortcutPage(PageContext &context)
             {L"删除光标后的字母", Keys({L"Delete"})},
             {L"手动分隔拼音（如 xi'an）", Keys({L"'"})},
             {L"以词定字：上屏高亮候选的首字 / 末字（可在“输入”中改为 - / =）", Keys({L"[", L"|/", L"]"})},
-            {L"上屏高亮候选的译文（需开启候选中英互译；有多条释义时再选一条）", Keys({L"Ctrl", L"|+", L"Enter"})},
-            {L"上屏指定序号候选的译文（需开启候选中英互译）", Keys({L"Ctrl", L"|+", L"1", L"|–", L"9"})},
             {L"提交原始输入 / 取消输入", Keys({L"Enter", L"|/", L"Esc"})},
             {L"提交拼音（双拼方案下提交转换后的全拼，可在上方关闭）", Keys({L"Shift", L"|+", L"Enter"})},
         };

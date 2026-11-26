@@ -3,18 +3,15 @@
 #include <string>
 #include <vector>
 
-#include "ipc/candidate_translation_policy.h"
-
 // Built once on the candidate worker. Renderers only adapt this presentation data;
 // they do not query dictionaries, derive helpcodes or decide which source gets a badge.
 struct CandidateViewItem
 {
     std::string text;
     std::string annotation;
-    // 来源/状态徽标（☁️/🤖、固定排位 📎）。纯展示字段：D2D 候选窗把 text+badge 拼起来画。
+    // 来源/状态徽标（🤖、固定排位 📎）。纯展示字段：D2D 候选窗把 text+badge 拼起来画。
     // page_words 与上屏内容不含徽标。
     std::string badge;
-    std::string translation;
     bool fixed_position = false;
 };
 
@@ -84,36 +81,11 @@ inline std::string AiSuggestionBadge(const std::string &style)
     return std::string(" ") + (glyph ? glyph : AiSuggestionBadgeGlyph("robot"));
 }
 
-// 词性与分隔符各包一层 span，皮肤用 .cand-pos / .cand-sep 单独配色；没配时继承 .cand-translation。
-inline std::string CandidateTranslationHtml(const std::string &translation)
-{
-    std::string html = "<span class=\"cand-translation\">";
-    for (const auto &segment : FanyImeIpc::SegmentTranslationGloss(translation))
-    {
-        const std::string text = EscapeCandidateViewHtml(segment.text);
-        switch (segment.kind)
-        {
-        case FanyImeIpc::TranslationSegmentKind::PartOfSpeech:
-            html += "<span class=\"cand-pos\">" + text + "</span>";
-            break;
-        case FanyImeIpc::TranslationSegmentKind::Separator:
-            html += "<span class=\"cand-sep\">" + text + "</span>";
-            break;
-        default:
-            html += text;
-            break;
-        }
-    }
-    return html + "</span>";
-}
-
 inline std::string CandidateViewHtml(const CandidateViewItem &item)
 {
     std::string html = EscapeCandidateViewHtml(item.text + item.annotation + item.badge);
     if (item.fixed_position)
         html = "<span style=\"color:#379AD3\">" + html + "</span>";
-    if (!item.translation.empty())
-        html += CandidateTranslationHtml(item.translation);
     return html;
 }
 

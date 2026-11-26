@@ -158,17 +158,6 @@ void SendFocusSessionReady(const PipeClientActivation &activation)
                                             std::to_wstring(activation.focus_token));
 }
 
-void SendTemporaryJapanesePolicy(const PipeClientActivation &activation)
-{
-    if (activation.client_id == 0 || activation.epoch == 0)
-    {
-        return;
-    }
-    SendToTsfWorkerThreadClientViaNamedpipe(activation.client_id, activation.epoch,
-                                            FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged,
-                                            FanyNamedPipe::TemporaryJapanesePolicyPayload());
-}
-
 void SendInputModeState(const PipeClientActivation &activation)
 {
     if (activation.client_id == 0 || activation.epoch == 0)
@@ -176,16 +165,12 @@ void SendInputModeState(const PipeClientActivation &activation)
         return;
     }
 
-    // Input candidates use the Server's current session/config, whereas the
-    // TSF language-bar icon is cached inside every host process.  Re-send the
-    // authoritative mode at focus/activation boundaries so a background host
-    // that missed the original broadcast cannot retain a stale Japanese or
-    // Chinese icon indefinitely.
+    // The TSF language-bar icon is cached inside every host process and the client
+    // refreshes it when this packet arrives. Re-send it at focus/activation
+    // boundaries so a background host that missed a broadcast still refreshes.
     SendToTsfWorkerThreadClientViaNamedpipe(activation.client_id, activation.epoch,
                                             Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged,
-                                            GetActiveInputMode() == "japanese" ? L"1" : L"0");
-    SendTemporaryJapanesePolicy(activation);
-    SendTrilingualCycleState(activation.client_id, activation.epoch);
+                                            kInputModeChangedChinesePayload);
 }
 
 bool IsKnownMainPipeEvent(UINT event_type)
@@ -547,15 +532,10 @@ void MainPipeClientThread(HANDLE clientPipe, uint64_t handlerId)
             // and therefore never re-activates. Fence the worker stream before
             // enqueueing the corresponding task. Repeated markers for one
             // epoch are intentional and harmless.
-            // Publish key-classification policy before opening the client's key gate.
-            // Only FocusRestored re-sends the whole mode state (and its language-bar refresh).
+            // Only FocusRestored re-sends the mode state (and its language-bar refresh).
             if (pipeData.event_type == FanyImePipeEventType::FocusRestored)
             {
                 SendInputModeState(activation);
-            }
-            else if (activation.changed)
-            {
-                SendTemporaryJapanesePolicy(activation);
             }
             SendFocusSessionReady(activation);
             if (activation.changed)
@@ -891,11 +871,7 @@ void RegisteredPipeMonitorThread(HANDLE clientPipe, UINT pipeRole, uint64_t hand
                 FormatEndHelpcodeTriggersWorkerPayload());
             SendToTsfWorkerThreadClientViaNamedpipe(hello.client_id,
                                                     Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged,
-                                                    GetActiveInputMode() == "japanese" ? L"1" : L"0");
-            SendToTsfWorkerThreadClientViaNamedpipe(hello.client_id,
-                                                    FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged,
-                                                    FanyNamedPipe::TemporaryJapanesePolicyPayload());
-            SendTrilingualCycleState(hello.client_id);
+                                                    kInputModeChangedChinesePayload);
             SendToTsfWorkerThreadClientViaNamedpipe(hello.client_id,
                                                     Global::DataFromServerMsgTypeToTsfWorkerThread::CapsLockChanged,
                                                     GetServerCapsLockState() != 0 ? L"1" : L"0");

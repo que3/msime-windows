@@ -64,7 +64,7 @@ constexpr int kCandidateCaretFallbackMaxAttempts = 3;
 constexpr LONG kCandidateCornerFallbackInsetPx = 2;
 // A show repeating the previous frame's preedit, page and caret within this
 // window is a duplicate post rather than new state — the candidate rebuild and
-// the English/cloud merge each request a show per keystroke. Rendering both
+// the English/AI merge each request a show per keystroke. Rendering both
 // paints the same picture twice. Keep the window short so anything the
 // signature does not capture (skin reload, DPI change) self-heals on the next
 // keystroke instead of sticking.

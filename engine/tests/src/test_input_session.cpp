@@ -2663,8 +2663,8 @@ int run_test()
             const auto progress = session.update_creating_word_progress("", "", "西", first);
             require(!progress.completed && progress.pinyin == "xi" && progress.preedit == "西te'le",
                     "Partial selection produced the wrong phrase progress.");
-            require(query_before_selection && !session.apply_online_candidate(*query_before_selection, "旧",
-                                                                              CandidateSource::CloudSuggestion),
+            require(query_before_selection &&
+                        !session.apply_online_candidate(*query_before_selection, "旧", CandidateSource::AiSuggestion),
                     "Partial selection accepted a result for the previous composition.");
             const auto modern_query = session.online_query();
             const auto host_query = session.get_cloud_query_state();
@@ -2833,9 +2833,6 @@ int run_test()
                 "The requested double-pinyin scheme was not retained.");
         require(shuangpin_session.handle_character('n').handled && shuangpin_session.preedit() == "n",
                 "A valid Shuangpin letter was rejected.");
-        metasequoia::InputSession japanese_session(SchemeType::JapaneseRomaji);
-        require(japanese_session.handle_character('k').handled && japanese_session.preedit() == "k",
-                "A valid Japanese romaji letter was rejected.");
         metasequoia::InputSession wubi_session(SchemeType::Wubi);
         require(!wubi_session.handle_character('z').handled && wubi_session.preedit().empty(),
                 "An unsupported Wubi letter was swallowed.");
@@ -3009,8 +3006,8 @@ int run_test()
         require(!session.has_composition() && session.candidates().empty(),
                 "Switching schemes did not discard the old composition.");
 
-        session.switch_scheme(SchemeType::JapaneseRomaji);
-        require(session.scheme() == SchemeType::JapaneseRomaji,
+        session.switch_scheme(SchemeType::Shuangpin);
+        require(session.scheme() == SchemeType::Shuangpin,
                 "Switching without a composition did not update the active scheme.");
         session.switch_scheme(SchemeType::Quanpin);
 

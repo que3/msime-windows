@@ -66,7 +66,6 @@ enum class LocalInputMode
     Kaomoji,
     SuperJianpin,
     TemporaryEnglish,
-    TemporaryJapanese,
 };
 
 struct LocalModeOptions
@@ -84,7 +83,6 @@ struct LocalModeOptions
     bool kaomoji = true;
     bool super_jianpin = true;
     bool temporary_english = true;
-    bool temporary_japanese = true;
 };
 
 struct EnglishInputOptions
@@ -120,7 +118,6 @@ struct OnlineQuery
     std::string query_text;
     std::string cache_key;
     std::vector<std::string> pinyin_segments;
-    bool cloud_eligible = false;
     bool ai_eligible = false;
     // Appended to retain source compatibility with older aggregate initializers.
     std::uint64_t session_id = 0;

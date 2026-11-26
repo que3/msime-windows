@@ -542,11 +542,11 @@ std::string canonical_umlaut_spelling(std::string syllable)
 std::string to_google_spelling(const std::string &segmentation)
 {
     // canonical_umlaut_spelling 把 ü 的两种写法归到词库存的那一种
-    // （l/n 后面写 v：lve、nve）。Google 的两个解码器要的正好是另一种：本地
+    // （l/n 后面写 v：lve、nve）。本地 Google 解码器要的正好是另一种：
     // googlepinyinime-rev 的音节表来自 rawdict_utf16_65105_freq.txt，里面只有
-    // nue/lue 和 nv/lv，没有 nve/lve，splparser 也不做 v→ü 转写；inputtools 云输入
-    // 表现一致。把 nve'dai'dong'wu 原样送过去，nve 会被拆成 nv + e，「虐待动物」
-    // 于是变成「女蛾黛动物」。j/q/x/y 后面它们同样只认 u 写法（ju、jue）。
+    // nue/lue 和 nv/lv，没有 nve/lve，splparser 也不做 v→ü 转写。
+    // 把 nve'dai'dong'wu 原样送过去，nve 会被拆成 nv + e，「虐待动物」
+    // 于是变成「女蛾黛动物」。j/q/x/y 后面它同样只认 u 写法（ju、jue）。
     //
     // 按音节整体替换，认不出的原样透传：手打分隔符切出来的块可能不止一个音节，
     // 那种块交给解码器自己再切。

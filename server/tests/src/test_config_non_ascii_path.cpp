@@ -150,7 +150,7 @@ TEST_CASE(config_round_trips_under_non_ascii_profile_path)
         REQUIRE(SetConfiguredInputStateShortcut(2, "Ctrl+Period"));
         REQUIRE(SetConfiguredInputStateShortcut(1, "Ctrl+Shift+Space"));
 
-        REQUIRE(SetConfiguredInputMode("japanese"));
+        REQUIRE(SetConfiguredCharacterSet("traditional"));
         REQUIRE(SetConfiguredInputScheme("wubi"));
         for (const std::string &position : {"top-left", "top", "top-right", "bottom-left", "bottom", "bottom-right"})
         {
@@ -170,7 +170,7 @@ TEST_CASE(config_round_trips_under_non_ascii_profile_path)
         REQUIRE_EQ(GetConfiguredCaretStateIndicatorPosition(), std::string("bottom-right"));
 
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("japanese"));
+        REQUIRE_EQ(GetConfiguredCharacterSet(), std::string("traditional"));
         REQUIRE_EQ(GetConfiguredInputSchemeName(), std::string("wubi"));
 
         const std::vector<std::string> fonts = {"SimSun", "Font#1", "Font]2", "Font\\\"3", "微软雅黑"};
@@ -187,97 +187,6 @@ TEST_CASE(config_round_trips_under_non_ascii_profile_path)
         REQUIRE(SetConfiguredCandidateFallbackFonts({}));
         InitImeConfig();
         REQUIRE(GetConfiguredCandidateFallbackFonts().empty());
-    }
-
-    fs::remove_all(unique_root, ec);
-}
-
-TEST_CASE(candidate_translation_show_pos_defaults_and_round_trips)
-{
-    namespace fs = std::filesystem;
-    const fs::path unique_root = MakeProfileRoot() / L"translation-pos";
-    const fs::path data_dir = unique_root / L"metasequoiaime";
-    const fs::path config_path = data_dir / L"config.toml";
-    std::error_code ec;
-    fs::remove_all(unique_root, ec);
-    fs::create_directories(data_dir, ec);
-    REQUIRE(!ec);
-
-    {
-        ScopedConfigLocation location(unique_root);
-        // No template: exercise the reader's fallback independently of template merging.
-        WriteText(config_path, "[general]\ncandidate_translations = true\n");
-        InitImeConfig();
-        REQUIRE(GetConfiguredCandidateTranslationShowPos());
-
-        for (const bool show : {false, true, false})
-        {
-            REQUIRE(SetConfiguredCandidateTranslationShowPos(show));
-            REQUIRE_EQ(GetConfiguredCandidateTranslationShowPos(), show);
-            const auto stored = toml::parse(ReadText(config_path));
-            REQUIRE_EQ(stored["general"]["candidate_translation_show_pos"].value_or(!show), show);
-            InitImeConfig();
-            REQUIRE_EQ(GetConfiguredCandidateTranslationShowPos(), show);
-        }
-        for (const bool enabled : {false, true})
-        {
-            REQUIRE(SetConfiguredCandidateTranslationsEnabled(enabled));
-            InitImeConfig();
-            REQUIRE_EQ(GetConfiguredCandidateTranslationsEnabled(), enabled);
-            REQUIRE(!GetConfiguredCandidateTranslationShowPos());
-        }
-
-        for (const std::string value : {"\"false\"", "1", "[]"})
-        {
-            REQUIRE(SetConfiguredCandidateTranslationShowPos(false));
-            WriteText(config_path, "[general]\ncandidate_translation_show_pos = " + value + "\n");
-            InitImeConfig();
-            REQUIRE(GetConfiguredCandidateTranslationShowPos());
-        }
-        REQUIRE(SetConfiguredCandidateTranslationShowPos(false));
-        WriteText(config_path, "[general]\ncandidate_translations = false\n");
-        InitImeConfig();
-        REQUIRE(GetConfiguredCandidateTranslationShowPos());
-    }
-
-    fs::remove_all(unique_root, ec);
-}
-
-TEST_CASE(candidate_translation_single_sense_defaults_and_round_trips)
-{
-    namespace fs = std::filesystem;
-    const fs::path unique_root = MakeProfileRoot() / L"translation-single-sense";
-    const fs::path data_dir = unique_root / L"metasequoiaime";
-    const fs::path config_path = data_dir / L"config.toml";
-    std::error_code ec;
-    fs::remove_all(unique_root, ec);
-    fs::create_directories(data_dir, ec);
-    REQUIRE(!ec);
-
-    {
-        ScopedConfigLocation location(unique_root);
-        WriteText(config_path, "[general]\ncandidate_translations = true\n");
-        InitImeConfig();
-        REQUIRE(!GetConfiguredCandidateTranslationSingleSense());
-
-        for (const bool single : {true, false, true})
-        {
-            REQUIRE(SetConfiguredCandidateTranslationSingleSense(single));
-            REQUIRE_EQ(GetConfiguredCandidateTranslationSingleSense(), single);
-            const auto stored = toml::parse(ReadText(config_path));
-            REQUIRE_EQ(stored["general"]["candidate_translation_single_sense"].value_or(!single), single);
-            InitImeConfig();
-            REQUIRE_EQ(GetConfiguredCandidateTranslationSingleSense(), single);
-        }
-
-        // toml++ reads a non-zero integer as true, so only non-numeric junk falls back to the default.
-        for (const std::string value : {"\"true\"", "[]", "{}"})
-        {
-            REQUIRE(SetConfiguredCandidateTranslationSingleSense(true));
-            WriteText(config_path, "[general]\ncandidate_translation_single_sense = " + value + "\n");
-            InitImeConfig();
-            REQUIRE(!GetConfiguredCandidateTranslationSingleSense());
-        }
     }
 
     fs::remove_all(unique_root, ec);
@@ -348,7 +257,7 @@ TEST_CASE(config_reload_detects_a_change_that_keeps_the_same_timestamp)
         ScopedConfigLocation location(unique_root);
         WriteText(config_path, "[input]\nschema = \"quanpin\"\n");
         InitImeConfig();
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Quanpin);
+        REQUIRE(GetConfiguredInputScheme() == SchemeType::Quanpin);
         const auto stamp = fs::last_write_time(config_path);
 
         // 模拟「两次写入落在同一个时间刻度」：内容换成双拼，但修改时间保持原样。
@@ -359,7 +268,7 @@ TEST_CASE(config_reload_detects_a_change_that_keeps_the_same_timestamp)
         REQUIRE(fs::last_write_time(config_path) == stamp);
 
         REQUIRE(ReloadImeConfigIfChanged());
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Shuangpin);
+        REQUIRE(GetConfiguredInputScheme() == SchemeType::Shuangpin);
 
         // 内容确实没再变时不能每次都当成变了，否则轮询会退化成每次全量重载。
         REQUIRE(!ReloadImeConfigIfChanged());
@@ -369,127 +278,58 @@ TEST_CASE(config_reload_detects_a_change_that_keeps_the_same_timestamp)
     fs::remove_all(unique_root, ec);
 }
 
-TEST_CASE(trilingual_runtime_language_preserves_preferences_without_writing_config)
+// 官方 TSF DLL 自己读 config.toml 的 [input] mode 和 [general] candidate_translations。日语输入和候选词翻译
+// 移除后，用户配置里残留的 "japanese"、中日英循环开关和翻译开关要在加载时改写到文件里，其余内容（注释、
+// 别的键、已不认识的旧键）一个字节都不动。
+TEST_CASE(config_load_neutralizes_removed_feature_keys_on_disk)
 {
     namespace fs = std::filesystem;
-    const fs::path unique_root = MakeProfileRoot() / L"trilingual";
+    const fs::path unique_root = MakeProfileRoot() / L"neutralize";
     const fs::path data_dir = unique_root / L"metasequoiaime";
+    const fs::path config_path = data_dir / L"config.toml";
     std::error_code ec;
     fs::remove_all(unique_root, ec);
-    SeedTemplate(data_dir);
+    fs::create_directories(data_dir, ec);
+    REQUIRE(!ec);
+
+    const std::string residual = "# 用户注释\n[general]\ncandidate_translations = true # 开过翻译\n"
+                                 "candidate_translation_show_pos = true\n"
+                                 "[input]\nmode = \"Japanese\" # 旧版写的\nschema = \"quanpin\"\n"
+                                 "japanese_schema = \"romaji\"\n[keybindings]\ntrilingual_cycle = true\n"
+                                 "[utility]\nr_mode = true\n";
+    const std::string neutral = "# 用户注释\n[general]\ncandidate_translations = false # 开过翻译\n"
+                                "candidate_translation_show_pos = true\n"
+                                "[input]\nmode = \"chinese\" # 旧版写的\nschema = \"quanpin\"\n"
+                                "japanese_schema = \"romaji\"\n[keybindings]\ntrilingual_cycle = false\n"
+                                "[utility]\nr_mode = true\n";
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig(residual), neutral);
+    // 已经中和过、从来没有这些键、解析不过的文本都原样返回。
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig(neutral), neutral);
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig("[input]\nschema = \"wubi\"\n"),
+               std::string("[input]\nschema = \"wubi\"\n"));
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig("mode = \"japanese\" {{{"), std::string("mode = \"japanese\" {{{"));
+    // 别的分节里同名的键不是输入模式，也不是 DLL 读的那个开关。
+    const std::string other_section = "[frequency_adjustment]\nmode = \"japanese\"\n[appearance]\n"
+                                      "candidate_translations = true\n";
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig(other_section), other_section);
+    // 没有这个键时 DLL 当作 false，不往配置里插。
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig("[general]\nfloating_toolbar = true\n"),
+               std::string("[general]\nfloating_toolbar = true\n"));
 
     {
         ScopedConfigLocation location(unique_root);
+        WriteText(config_path, residual);
         InitImeConfig();
-        REQUIRE(!GetConfiguredTrilingualCycleEnabled());
-        REQUIRE(SetConfiguredInputScheme("wubi"));
-        REQUIRE(SetConfiguredTrilingualCycleEnabled(true));
-        const fs::path config_path = GetImeConfigPath();
-        const std::string before_cycle = ReadText(config_path);
-        const auto before_cycle_write_time = fs::last_write_time(config_path);
-        // Prevent replacement of the config file: language switching must not
-        // need write access, even while another process holds the file open.
-        const HANDLE config_guard =
-            CreateFileW(config_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-        REQUIRE(config_guard != INVALID_HANDLE_VALUE);
-        const bool switched = SetActiveInputMode("japanese");
-        CloseHandle(config_guard);
-        REQUIRE(switched);
-        REQUIRE(GetConfiguredTrilingualCycleEnabled());
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("chinese"));
-        REQUIRE_EQ(GetActiveInputMode(), std::string("japanese"));
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::JapaneseRomaji);
-        REQUIRE_EQ(GetConfiguredInputSchemeName(), std::string("wubi"));
-        REQUIRE_EQ(ReadText(config_path), before_cycle);
-        REQUIRE(fs::last_write_time(config_path) == before_cycle_write_time);
+        REQUIRE_EQ(ReadText(config_path), neutral);
+        REQUIRE(GetConfiguredInputScheme() == SchemeType::Quanpin);
+        // 改写是加载的一部分，不能被自己当成外部变更再重载一遍。
+        REQUIRE(!ReloadImeConfigIfChanged());
 
-        // Generic settings/file-watcher reloads must preserve the runtime language.
-        REQUIRE(SetConfiguredCandidateFontSize(18));
-        InvalidateImeConfigWriteTime();
+        // 运行中被外部（旧版设置程序、手改）写回去，下一次轮询重载时照样改掉。
+        WriteText(config_path, residual + "# 再次写回\n");
         REQUIRE(ReloadImeConfigIfChanged());
-        REQUIRE_EQ(GetActiveInputMode(), std::string("japanese"));
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("chinese"));
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::JapaneseRomaji);
-
-        REQUIRE(SetActiveInputMode("chinese"));
-        REQUIRE(GetConfiguredTrilingualCycleEnabled());
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Wubi);
-        REQUIRE(!SetActiveInputMode("english"));
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("chinese"));
-        REQUIRE_EQ(GetActiveInputMode(), std::string("chinese"));
-
-        // Choosing a language in settings restarts the cycle from it, but the
-        // cycle switch is a separate shortcut setting and stays on.
-        REQUIRE(SetActiveInputMode("japanese"));
-        REQUIRE(SetConfiguredInputMode("chinese"));
-        REQUIRE(GetConfiguredTrilingualCycleEnabled());
-        REQUIRE_EQ(GetActiveInputMode(), std::string("chinese"));
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Wubi);
-        REQUIRE(SetConfiguredInputMode("japanese"));
-        InitImeConfig();
-        REQUIRE(GetConfiguredTrilingualCycleEnabled());
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("japanese"));
-        REQUIRE_EQ(GetActiveInputMode(), std::string("japanese"));
-        REQUIRE(SetActiveInputMode("chinese"));
-        REQUIRE(SetConfiguredInputMode("chinese"));
-        InitImeConfig();
-        REQUIRE(GetConfiguredTrilingualCycleEnabled());
-        REQUIRE_EQ(GetActiveInputMode(), std::string("chinese"));
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Wubi);
-        // The switch is stored with the other language hotkeys, and only there.
-        const std::string stored = ReadText(config_path);
-        const auto keybindings_position = stored.find("\n[keybindings]");
-        REQUIRE(keybindings_position != std::string::npos);
-        REQUIRE(stored.find("trilingual_cycle") > keybindings_position);
-        REQUIRE(stored.find("trilingual_cycle = true", keybindings_position) != std::string::npos);
-
-        REQUIRE(SetConfiguredTrilingualCycleEnabled(true));
-        REQUIRE(SetActiveInputMode("japanese"));
-        // Disabling the cycle preference also drops its runtime override.
-        REQUIRE(SetConfiguredTrilingualCycleEnabled(false));
-        REQUIRE_EQ(GetActiveInputMode(), std::string("chinese"));
-        REQUIRE(!SetActiveInputMode("japanese"));
-
-        REQUIRE(SetConfiguredTrilingualCycleEnabled(true));
-        REQUIRE(SetActiveInputMode("japanese"));
-        // A process initialization starts from the stored preference.
-        InitImeConfig();
-        REQUIRE(GetConfiguredTrilingualCycleEnabled());
-        REQUIRE_EQ(GetActiveInputMode(), std::string("chinese"));
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Wubi);
-
-        // A preference edit made by another process resets the runtime language.
-        REQUIRE(SetActiveInputMode("chinese"));
-        std::string external_config = ReadText(config_path);
-        const auto mode_position = external_config.find("\nmode = \"chinese\"");
-        REQUIRE(mode_position != std::string::npos);
-        external_config.replace(mode_position, std::string("\nmode = \"chinese\"").size(), "\nmode = \"japanese\"");
-        WriteText(config_path, external_config);
-        InvalidateImeConfigWriteTime();
-        REQUIRE(ReloadImeConfigIfChanged());
-        REQUIRE_EQ(GetActiveInputMode(), std::string("japanese"));
-        REQUIRE(SetActiveInputMode("chinese"));
-        external_config = ReadText(config_path);
-        const auto cycle_position = external_config.find("trilingual_cycle = true");
-        REQUIRE(cycle_position != std::string::npos);
-        external_config.replace(cycle_position, std::string("trilingual_cycle = true").size(),
-                                "trilingual_cycle = false");
-        WriteText(config_path, external_config);
-        InvalidateImeConfigWriteTime();
-        REQUIRE(ReloadImeConfigIfChanged());
-        REQUIRE_EQ(GetActiveInputMode(), std::string("japanese"));
-        REQUIRE(!GetConfiguredTrilingualCycleEnabled());
-
-        REQUIRE(SetConfiguredInputMode("chinese"));
-        REQUIRE(SetConfiguredInputScheme("shuangpin"));
-        REQUIRE(SetConfiguredTsfPreeditStyle("raw"));
-        REQUIRE(SetConfiguredTsfPreeditShuangpinQuanpin(true));
-        REQUIRE(SetConfiguredTrilingualCycleEnabled(true));
-        REQUIRE_EQ(GlobalSettings::getTsfPreeditStyle(), std::string("pinyin"));
-        REQUIRE(SetActiveInputMode("japanese"));
-        REQUIRE_EQ(GlobalSettings::getTsfPreeditStyle(), std::string("raw"));
-        REQUIRE(SetActiveInputMode("chinese"));
-        REQUIRE_EQ(GlobalSettings::getTsfPreeditStyle(), std::string("pinyin"));
+        REQUIRE_EQ(ReadText(config_path), neutral + "# 再次写回\n");
+        REQUIRE(!ReloadImeConfigIfChanged());
     }
 
     fs::remove_all(unique_root, ec);
@@ -851,92 +691,6 @@ TEST_CASE(ai_legacy_config_migrates_through_the_template_merge)
     }
 }
 
-// [translation].provider 是候选词翻译的唯一来源；旧配置只有三个 enabled 布尔，升级时按
-// niutrans > custom > tencent 推导，并把布尔按 provider 归一，降级回旧版时选择不丢。
-TEST_CASE(translation_provider_migrates_from_legacy_enabled_flags)
-{
-    namespace fs = std::filesystem;
-    const fs::path unique_root = MakeProfileRoot() / L"translation-provider";
-    const fs::path data_dir = unique_root / L"metasequoiaime";
-    std::error_code ec;
-    fs::remove_all(unique_root, ec);
-    SeedTemplate(data_dir);
-    // 旧版配置：没有 [translation]，只有 niutrans.enabled。
-    WriteText(data_dir / L"config.toml",
-              "[niutrans]\nenabled = true\napp_id = \"legacy-app\"\napikey = \"legacy-key\"\n");
-    {
-        ScopedConfigLocation location(unique_root);
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("niutrans"));
-        REQUIRE(GetConfiguredNiuTrans().enabled);
-        REQUIRE(!GetConfiguredCustomTranslation().enabled);
-        REQUIRE_EQ(GetConfiguredTranslation()->niutrans.app_id, std::string("legacy-app"));
-
-        // 非法值被拒绝，保持原值。
-        REQUIRE(!SetConfiguredTranslationString("provider", "not-a-provider"));
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("niutrans"));
-
-        // 候选词翻译不再复用 AI 联想的服务商。
-        REQUIRE(!SetConfiguredTranslationString("provider", "ai"));
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("niutrans"));
-
-        // 切到阿里云：provider 与快照里的凭据一起更新，旧布尔同步写回 false。
-        REQUIRE(SetConfiguredAliyunMtString("secret_id", "LTAIlegacy"));
-        REQUIRE(SetConfiguredTranslationString("provider", "aliyun"));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("aliyun"));
-        REQUIRE(GetConfiguredAliyunMt().enabled);
-        REQUIRE(!GetConfiguredNiuTrans().enabled);
-        REQUIRE_EQ(GetConfiguredTranslation()->aliyun.secret_id, std::string("LTAIlegacy"));
-
-        // 切到自定义 DeepLX：布尔随之更新。
-        REQUIRE(SetConfiguredTranslationString("provider", "custom"));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("custom"));
-        REQUIRE(GetConfiguredCustomTranslation().enabled);
-        REQUIRE(!GetConfiguredNiuTrans().enabled);
-        REQUIRE(!GetConfiguredAliyunMt().enabled);
-
-        // 旧的 enabled 开关改为切换 provider；关掉当前服务回落到腾讯云，并显式打开腾讯云门禁。
-        REQUIRE(SetConfiguredNiuTransBool("enabled", true));
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("niutrans"));
-        REQUIRE(SetConfiguredCustomTranslationBool("enabled", false));
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("niutrans"));
-        REQUIRE(SetConfiguredNiuTransBool("enabled", false));
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("tencent"));
-        REQUIRE(GetConfiguredTencentTmt().enabled);
-    }
-    fs::remove_all(unique_root, ec);
-}
-
-// 旧版只有 tencent_tmt.enabled = true 时才向腾讯云发请求。三个布尔都关的旧配置升级后推导为
-// 腾讯云，但门禁保持关闭，不能因为升级就把候选词发出去。
-TEST_CASE(translation_provider_migration_keeps_tencent_gate)
-{
-    namespace fs = std::filesystem;
-    const fs::path unique_root = MakeProfileRoot() / L"translation-tencent-gate";
-    const fs::path data_dir = unique_root / L"metasequoiaime";
-    std::error_code ec;
-    fs::remove_all(unique_root, ec);
-    SeedTemplate(data_dir);
-    WriteText(data_dir / L"config.toml", "[tencent_tmt]\nenabled = false\nsecret_id = \"AKIDreal\"\n"
-                                         "secret_key = \"real-key\"\n[niutrans]\nenabled = false\n"
-                                         "[custom_translation]\nenabled = false\n");
-    {
-        ScopedConfigLocation location(unique_root);
-        InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTranslation()->provider, std::string("tencent"));
-        REQUIRE(!GetConfiguredTranslation()->tencent.enabled);
-
-        // 用户在设置页明确选择腾讯云后才打开。
-        REQUIRE(SetConfiguredTranslationString("provider", "tencent"));
-        InitImeConfig();
-        REQUIRE(GetConfiguredTranslation()->tencent.enabled);
-    }
-    fs::remove_all(unique_root, ec);
-}
-
 TEST_CASE(config_recovers_unparseable_file_and_saves)
 {
     namespace fs = std::filesystem;
@@ -953,9 +707,9 @@ TEST_CASE(config_recovers_unparseable_file_and_saves)
     {
         ScopedConfigLocation local_app_data_env(local_app_data);
         InitImeConfig();
-        REQUIRE(SetConfiguredInputMode("japanese"));
+        REQUIRE(SetConfiguredCharacterSet("traditional"));
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("japanese"));
+        REQUIRE_EQ(GetConfiguredCharacterSet(), std::string("traditional"));
     }
 
     fs::remove_all(unique_root, ec);
@@ -977,9 +731,9 @@ TEST_CASE(config_overwrites_readonly_file)
         InitImeConfig();
         const fs::path config_path = data_dir / L"config.toml";
         REQUIRE(SetFileAttributesW(config_path.c_str(), FILE_ATTRIBUTE_READONLY));
-        REQUIRE(SetConfiguredInputMode("japanese"));
+        REQUIRE(SetConfiguredCharacterSet("traditional"));
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("japanese"));
+        REQUIRE_EQ(GetConfiguredCharacterSet(), std::string("traditional"));
     }
 
     fs::remove_all(unique_root, ec);
@@ -1014,22 +768,22 @@ TEST_CASE(config_migrates_legacy_acp_mangled_path)
     fs::create_directories(mangled_dir, ec);
     REQUIRE(!ec);
     const std::string stock = ReadText(data_dir / L"config.default.toml");
-    // 锚定行首：default_ime_mode = "chinese" 也包含这个子串，且在模板里排在 [input] mode 之前。
-    const std::string from = "\nmode = \"chinese\"";
+    // 锚定行首：floating_toolbar_character_set、toggle_character_set_ctrl_shift_f 也包含这个子串。
+    const std::string from = "\ncharacter_set = \"simplified\"";
     const auto pos = stock.find(from);
     REQUIRE(pos != std::string::npos);
     WriteText(data_dir / L"config.toml", stock + "\n# leftover-installer-marker\n");
     std::string leftover = stock;
-    leftover.replace(pos, from.size(), "\nmode = \"japanese\"");
+    leftover.replace(pos, from.size(), "\ncharacter_set = \"traditional\"");
     WriteText(mangled_dir / L"config.toml", leftover);
 
     {
         ScopedConfigLocation local_app_data_env(local_app_data);
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("japanese"));
+        REQUIRE_EQ(GetConfiguredCharacterSet(), std::string("traditional"));
         REQUIRE(SetConfiguredInputScheme("wubi"));
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredInputMode(), std::string("japanese"));
+        REQUIRE_EQ(GetConfiguredCharacterSet(), std::string("traditional"));
         REQUIRE_EQ(GetConfiguredInputSchemeName(), std::string("wubi"));
     }
 
@@ -1977,26 +1731,26 @@ TEST_CASE(credentials_are_stored_encrypted_and_plaintext_is_migrated)
 
         // 旧版本留下的明文凭证在启动时被换成密文，值不变。
         std::string text = ReadText(config_path);
-        const std::string placeholder = "secret_key = \"<YOUR_TENCENT_SECRET_KEY>\"";
+        const std::string placeholder = "s3_secret_key = \"\"";
         const size_t at = text.find(placeholder);
         REQUIRE(at != std::string::npos);
-        text.replace(at, placeholder.size(), "secret_key = \"legacy-plain-secret\"");
+        text.replace(at, placeholder.size(), "s3_secret_key = \"legacy-plain-secret\"");
         WriteText(config_path, text);
         InitImeConfig();
         REQUIRE(ReadText(config_path).find("legacy-plain-secret") == std::string::npos);
-        REQUIRE_EQ(GetConfiguredTencentTmt().secret_key, std::string("legacy-plain-secret"));
+        REQUIRE_EQ(GetConfiguredSync().s3_secret_key, std::string("legacy-plain-secret"));
         InitImeConfig();
-        REQUIRE_EQ(GetConfiguredTencentTmt().secret_key, std::string("legacy-plain-secret"));
+        REQUIRE_EQ(GetConfiguredSync().s3_secret_key, std::string("legacy-plain-secret"));
 
         // 解不开的密文（别的账户或机器写的）当作没填，不能把密文本身当 token 用。
         text = ReadText(config_path);
-        const size_t key_at = text.find("secret_key = \"dpapi:");
+        const size_t key_at = text.find("s3_secret_key = \"dpapi:");
         REQUIRE(key_at != std::string::npos);
         const size_t line_end = text.find('\n', key_at);
-        text.replace(key_at, line_end - key_at, "secret_key = \"dpapi:AAAA\"");
+        text.replace(key_at, line_end - key_at, "s3_secret_key = \"dpapi:AAAA\"");
         WriteText(config_path, text);
         InitImeConfig();
-        REQUIRE(GetConfiguredTencentTmt().secret_key.empty());
+        REQUIRE(GetConfiguredSync().s3_secret_key.empty());
     }
 
     fs::remove_all(unique_root, ec);

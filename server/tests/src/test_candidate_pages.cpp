@@ -120,7 +120,7 @@ TEST_CASE(candidate_pages_every_async_update_for_an_input_paints)
     FakeSurface surface;
     auto pages = MakePages(surface);
 
-    // 混输、重排、译文先后回来，每一份真实变化都要上屏；不再有「每个输入一帧」的额度把后到的挡掉，
+    // 混输、重排、AI 联想先后回来，每一份真实变化都要上屏；不再有「每个输入一帧」的额度把后到的挡掉，
     // 否则列表里有的候选屏上没有，要翻页才看得到。
     pages->Show(MakePage("photon", {"跑通"}));
     REQUIRE(pages->Update(MakePage("photon", {"炮同"})));

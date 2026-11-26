@@ -11,7 +11,7 @@ Current tests focus on high-value IME behaviors that are easy to accidentally br
 - case-preserving shuangpin segmentation
 - full-helpcode detection
 - `engine + shuangpin` continuation behavior
-- cloud suggestion trigger timing for shuangpin
+- online query trigger timing for shuangpin
 
 The goal is not to fully simulate the whole IME UI pipeline yet. The goal is to protect the core input rules and
 session behavior.
@@ -127,6 +127,6 @@ When you change input behavior, add a regression test if the change affects:
 - helpcode handling
 - continuation after candidate selection
 - create-word flow
-- cloud suggestion timing
+- online query timing
 
 The best tests in this project are the ones that capture a concrete input example that previously broke.

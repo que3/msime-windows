@@ -3,7 +3,7 @@
 
 TEST_CASE(strip_candidate_html_removes_tags_and_caret)
 {
-    const std::wstring html = L"<span class=\"cand-translation\">hello</span>你们(rR)\uE000";
+    const std::wstring html = L"<span style=\"color:#379AD3\">hello</span>你们(rR)\uE000";
     const std::wstring text = StripCandidateHtmlForMeasure(html);
     REQUIRE(text.find(L'<') == std::wstring::npos);
     REQUIRE(text.find(L'\uE000') == std::wstring::npos);

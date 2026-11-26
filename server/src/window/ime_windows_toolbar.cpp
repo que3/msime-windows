@@ -771,10 +771,6 @@ LRESULT CALLBACK WndProcFtbWindow(HWND hwnd, UINT message, WPARAM wParam, LPARAM
         UpdateFtbEnglishInputModeState(wParam != 0 ? 1 : 0);
         break;
 
-    case UPDATE_FTB_INPUT_MODE:
-        UpdateFtbInputModeState(wParam != 0 ? 1 : 0);
-        break;
-
     case UPDATE_FTB_CAPS_LOCK:
         UpdateFtbCapsLockState(wParam != 0 ? 1 : 0);
         BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::CapsLockChanged,

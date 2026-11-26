@@ -57,7 +57,7 @@ VisualPtr BuildHelpPage(PageContext &context)
              L"唤起单码和双码辅助。双拼在开启辅助码的状态下默认使用单码辅助，第二个码是大写字母的情况下，则会使用完"
              L"整双码进行筛选。",
              L"语音识别和 AI 联想需要自行填入 API 和 token。内测期间，将默认使用开发者个人的 api 和 "
-             L"token，仅供测试使用。云联想目前支持谷歌的云接口，请用户注意网络问题，需要时可在「高级」页设置网络代理。",
+             L"token，仅供测试使用。这些功能需要联网，请用户注意网络问题，需要时可在「高级」页设置网络代理。",
              L"更多功能欢迎自由探索~"});
         auto card = std::make_shared<PaddedSection>(doc, Thickness{28.0f, 24.0f, 28.0f, 26.0f});
         // .default-ime-section { margin-top: 24px } collapses with the 18px below.

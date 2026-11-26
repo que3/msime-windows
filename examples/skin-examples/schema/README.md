@@ -279,7 +279,7 @@ gap_dip = 2
 - `x_dip` / `y_dip`：`0`–`2000`；`gap_dip`：按钮之间的空隙，`0`–`500`
 | 按钮 | 作用 | 状态名 |
 |---|---|---|
-| `status` | 中 / 英切换 | `cn`（中文）、`en`（英文）、`ja`（日文）、`caps`（大写锁定）、`en-candidate`（英文候选输入） |
+| `status` | 中 / 英切换 | `cn`（中文）、`en`（英文）、`ja`（日语输入已移除，仍可写但不再显示）、`caps`（大写锁定）、`en-candidate`（英文候选输入） |
 | `fullwidth` | 全 / 半角 | `full`、`half` |
 | `punctuation` | 中 / 英标点 | `cn`、`en` |
 | `character_set` | 简 / 繁 | `simplified`、`traditional` |

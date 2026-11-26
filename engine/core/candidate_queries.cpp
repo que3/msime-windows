@@ -14,15 +14,14 @@ namespace metasequoia
 {
 local_modes::LocalQueryResult CandidateQueries::local(LocalInputMode mode, const std::string &preedit,
                                                       SchemeType scheme,
-                                                      const std::function<local_modes::LocalDateTime()> &clock,
-                                                      const std::vector<WordItem> &engine_candidates)
+                                                      const std::function<local_modes::LocalDateTime()> &clock)
 {
     local_modes::LocalQueryResult result;
 
     switch (mode)
     {
     case LocalInputMode::Radical:
-        // 拆字表是会话级资源：按会话的 RuntimePaths 解析，和 other_dictionary、translations 一致。
+        // 拆字表是会话级资源：按会话的 RuntimePaths 解析，和 other_dictionary 一致。
         result.candidates = local_modes::query_radical(paths_.resource(assets::radical_decomposition),
                                                        preedit.substr(1), scheme, shuangpin_profile_);
         return result;
@@ -91,9 +90,6 @@ local_modes::LocalQueryResult CandidateQueries::local(LocalInputMode mode, const
                                  std::make_move_iterator(completions.end()));
         return result;
     }
-    case LocalInputMode::TemporaryJapanese:
-        result.candidates = engine_candidates;
-        return result;
     case LocalInputMode::None:
         result.candidates.clear();
         return result;
@@ -169,10 +165,6 @@ std::vector<WordItem> CandidateQueries::mixed(std::vector<WordItem> candidates, 
         return std::any_of(candidates.begin(), candidates.end(),
                            [source](const WordItem &candidate) { return candidate.source == source; });
     };
-    if (has_source(CandidateSource::CloudSuggestion))
-    {
-        priority_slot = std::min<std::size_t>(2, candidates.size());
-    }
     if (has_source(CandidateSource::AiSuggestion))
     {
         priority_slot = std::min<std::size_t>(3, candidates.size());
@@ -201,8 +193,7 @@ EnglishDictionary &CandidateQueries::english_dictionary()
     if (!english_dictionary_)
     {
         english_dictionary_ =
-            std::make_unique<EnglishDictionary>(path_to_utf8(paths_.dictionary(assets::english_dictionary)), false,
-                                                path_to_utf8(paths_.resource(assets::translations)));
+            std::make_unique<EnglishDictionary>(path_to_utf8(paths_.dictionary(assets::english_dictionary)), false);
     }
     return *english_dictionary_;
 }

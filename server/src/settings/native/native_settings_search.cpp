@@ -5,7 +5,7 @@ namespace native_settings
 namespace
 {
 // Folds the forms a user is unlikely to distinguish when typing: ASCII case, and the full-width
-// block U+FF01..U+FF5E down onto ASCII. Titles mix them freely ("ＡＩ 与云联想"), and a search box
+// block U+FF01..U+FF5E down onto ASCII. Titles mix them freely ("ＡＩ 联想"), and a search box
 // that misses "AI" against "ＡＩ" is the kind of thing people notice immediately.
 wchar_t FoldChar(wchar_t c)
 {

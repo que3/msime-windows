@@ -143,7 +143,7 @@ int WubiCandidateProvider::delete_by_pinyin_and_word(SchemeType, std::string cod
 int WubiCandidateProvider::cache_dynamic_candidate(SchemeType, const std::string &, const std::string &,
                                                    CandidateSource)
 {
-    // 五笔候选全部来自码表，没有云/AI 动态候选可缓存；no-op 是终态而非缺口。
+    // 五笔候选全部来自码表，没有 AI 动态候选可缓存；no-op 是终态而非缺口。
     return kNoMutation;
 }
 

@@ -26,11 +26,9 @@ using Spellings = std::vector<std::string>;
 
 namespace
 {
-constexpr VariantChoiceScope kTraditional{/*traditional_character_set=*/true, /*japanese_scheme=*/false,
-                                          /*radical_candidate_list=*/false};
-constexpr VariantChoiceScope kSimplified{false, false, false};
-constexpr VariantChoiceScope kJapanese{true, true, false};
-constexpr VariantChoiceScope kRadical{true, false, true};
+constexpr VariantChoiceScope kTraditional{/*traditional_character_set=*/true, /*radical_candidate_list=*/false};
+constexpr VariantChoiceScope kSimplified{false, false};
+constexpr VariantChoiceScope kRadical{true, true};
 
 constexpr ComposedWordSegments kSameSetSomeNotFirst{/*same_character_set=*/true, /*all_first_spellings=*/false};
 constexpr ComposedWordSegments kSameSetAllFirst{/*same_character_set=*/true, /*all_first_spellings=*/true};
@@ -72,17 +70,14 @@ void RequireChange(const std::optional<VariantChoiceChange> &actual, const Varia
 
 // ---- 普通选词、置顶、固定：选中项的写法要不要记 ----
 
-// 简体模式、日语方案、U 模式拆字列表里，同样的选择一律不碰记录（含改回默认时的删除）。
+// 简体模式、U 模式拆字列表里，同样的选择一律不碰记录（含改回默认时的删除）。
 TEST_CASE(variant_choice_selection_does_nothing_outside_traditional_candidates)
 {
-    for (const auto &scope : {kSimplified, kJapanese, kRadical})
+    for (const auto &scope : {kSimplified, kRadical})
     {
         REQUIRE(!VariantChoiceForSelection(scope, Variant("台湾", "台灣", 1), "tai'wan", "臺灣").has_value());
         REQUIRE(!VariantChoiceForSelection(scope, Variant("台湾", "臺灣", 1), "tai'wan", "臺灣").has_value());
     }
-    WordItem japanese = Variant("台湾", "台灣", 1);
-    japanese.scheme = SchemeType::JapaneseRomaji;
-    REQUIRE(!VariantChoiceForSelection(kTraditional, japanese, "tai'wan", "臺灣").has_value());
 }
 
 // 选中的是这组排第一的写法（序号 0）时不改记录：它不论是记住的写法还是地区默认写法，都已经排在第一。
@@ -113,9 +108,7 @@ TEST_CASE(variant_choice_selection_ignores_a_missing_key_word_or_spelling)
 // 不论地区默认写法是什么，VariantChoiceForSelection 都必须不改记录；为真的只有组内排在后面的拼音项。
 TEST_CASE(variant_choice_selection_precheck_rules_out_every_item_the_policy_ignores)
 {
-    WordItem japanese = Variant("台湾", "台灣", 1);
-    japanese.scheme = SchemeType::JapaneseRomaji;
-    const std::vector<WordItem> ruled_out{Variant("台湾", "台灣", 0), Variant("台湾", "臺灣", 0), japanese,
+    const std::vector<WordItem> ruled_out{Variant("台湾", "台灣", 0), Variant("台湾", "臺灣", 0),
                                           Variant("", "台灣", 1), Variant("台湾", "", 1)};
     for (const auto &item : ruled_out)
     {
@@ -312,12 +305,12 @@ TEST_CASE(variant_choice_composed_word_keeps_the_record_when_a_mixed_text_equals
         REQUIRE(!VariantChoiceForComposedWord(kTraditional, segments, "tai'yang", "太阳", "太陽", "太陽").has_value());
 }
 
-// 不读写记录的环境（简体、日语、U 模式）和缺字段（键、底词或上屏串为空）都不改记录，不论字形一致与否。
+// 不读写记录的环境（简体、U 模式）和缺字段（键、底词或上屏串为空）都不改记录，不论字形一致与否。
 TEST_CASE(variant_choice_composed_word_does_nothing_out_of_scope_whatever_the_character_sets)
 {
     for (const auto &segments : {kSameSetSomeNotFirst, kMixedSetSomeNotFirst})
     {
-        for (const auto &scope : {kSimplified, kJapanese, kRadical})
+        for (const auto &scope : {kSimplified, kRadical})
         {
             REQUIRE(!VariantChoiceForComposedWord(scope, segments, "gan'zao", "干早", "乾早", "幹早").has_value());
             REQUIRE(!VariantChoiceForComposedWord(scope, segments, "gan'zao", "干早", "幹早", "幹早").has_value());
@@ -371,32 +364,25 @@ TEST_CASE(same_character_set_stays_false_when_a_later_segment_also_differs_from_
 
 // ---- 删除底词 ----
 
-// 日语候选删的不是拼音词库里的底词，同形的中文底词的记录留着；没有底词时什么都不删。
-TEST_CASE(variant_choice_deletion_keeps_records_for_japanese_and_empty_words)
+// 没有底词时什么都不删。
+TEST_CASE(variant_choice_deletion_keeps_records_for_empty_words)
 {
-    REQUIRE(!FanyImeIpc::VariantChoiceWordToForgetOnDelete(kJapanese, Variant("台湾", "", 0)).has_value());
-    WordItem japanese = Variant("台湾", "", 0);
-    japanese.scheme = SchemeType::JapaneseRomaji;
-    REQUIRE(!FanyImeIpc::VariantChoiceWordToForgetOnDelete(kTraditional, japanese).has_value());
-    REQUIRE(!FanyImeIpc::VariantChoiceWordToForgetOnDelete(kTraditional, Variant("", "", 0)).has_value());
+    REQUIRE(!FanyImeIpc::VariantChoiceWordToForgetOnDelete(Variant("", "", 0)).has_value());
 }
 
 // 删五笔候选删的是五笔码表里的那一行，拼音词库里同形的底词还在，它的写法记录留着；
-// 删拼音（全拼、双拼）候选才连带删记录，简体、繁体、U 模式都一样。
+// 删拼音（全拼、双拼）候选才连带删记录，不看简体、繁体还是 U 模式。
 TEST_CASE(variant_choice_deletion_forgets_only_for_pinyin_candidates)
 {
-    for (const auto &scope : {kTraditional, kSimplified, kRadical})
-    {
-        WordItem wubi = Variant("台湾", "", 0, "");
-        wubi.scheme = SchemeType::Wubi;
-        REQUIRE(!FanyImeIpc::VariantChoiceWordToForgetOnDelete(scope, wubi).has_value());
-        WordItem shuangpin = Variant("台湾", "", 0);
-        shuangpin.scheme = SchemeType::Shuangpin;
-        REQUIRE_EQ(FanyImeIpc::VariantChoiceWordToForgetOnDelete(scope, shuangpin).value_or(""), std::string("台湾"));
-        WordItem quanpin = Variant("台湾", "", 0);
-        quanpin.scheme = SchemeType::Quanpin;
-        REQUIRE_EQ(FanyImeIpc::VariantChoiceWordToForgetOnDelete(scope, quanpin).value_or(""), std::string("台湾"));
-    }
+    WordItem wubi = Variant("台湾", "", 0, "");
+    wubi.scheme = SchemeType::Wubi;
+    REQUIRE(!FanyImeIpc::VariantChoiceWordToForgetOnDelete(wubi).has_value());
+    WordItem shuangpin = Variant("台湾", "", 0);
+    shuangpin.scheme = SchemeType::Shuangpin;
+    REQUIRE_EQ(FanyImeIpc::VariantChoiceWordToForgetOnDelete(shuangpin).value_or(""), std::string("台湾"));
+    WordItem quanpin = Variant("台湾", "", 0);
+    quanpin.scheme = SchemeType::Quanpin;
+    REQUIRE_EQ(FanyImeIpc::VariantChoiceWordToForgetOnDelete(quanpin).value_or(""), std::string("台湾"));
 }
 
 // ---- 提前返回分支落库的词 ----
@@ -440,8 +426,8 @@ TEST_CASE(variant_choice_expansion_looks_up_each_expanded_candidate_that_has_a_k
                           {"tai'wan", "台湾"}, {"tai", "太"}, {"tai'wan'ren", "台湾人"}}));
 }
 
-// 云、AI 候选带全拼键也不查记录，同样带键的词库候选照查。
-TEST_CASE(variant_choice_expansion_does_not_look_up_cloud_and_ai_candidates)
+// AI 候选带全拼键也不查记录，同样带键的词库候选照查。
+TEST_CASE(variant_choice_expansion_does_not_look_up_ai_candidates)
 {
     const test::TableTraditionalSpellingIndex spellings({{"台湾", {"臺灣", "臺灣", "台灣"}}});
     const auto expand_counting_lookups = [&](CandidateSource source) {
@@ -455,8 +441,7 @@ TEST_CASE(variant_choice_expansion_does_not_look_up_cloud_and_ai_candidates)
         REQUIRE(!expanded.empty());
         return std::make_pair(lookups, expanded.front().output_text);
     };
-    for (const auto source : {CandidateSource::CloudSuggestion, CandidateSource::AiSuggestion})
-        REQUIRE(expand_counting_lookups(source) == std::make_pair(0, std::string("臺灣")));
+    REQUIRE(expand_counting_lookups(CandidateSource::AiSuggestion) == std::make_pair(0, std::string("臺灣")));
     REQUIRE(expand_counting_lookups(CandidateSource::Database) == std::make_pair(1, std::string("台灣")));
 }
 

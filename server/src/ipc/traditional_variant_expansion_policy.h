@@ -31,8 +31,6 @@ enum class VariantExpansion
 
 inline VariantExpansion VariantExpansionFor(const WordItem &item)
 {
-    if (item.scheme == SchemeType::JapaneseRomaji)
-        return VariantExpansion::Unchanged;
     switch (item.source)
     {
     case CandidateSource::Database:
@@ -43,7 +41,6 @@ inline VariantExpansion VariantExpansionFor(const WordItem &item)
     case CandidateSource::NeuralDesktop:
     case CandidateSource::NeuralKeyboard:
     case CandidateSource::Collocation:
-    case CandidateSource::CloudSuggestion:
     case CandidateSource::AiSuggestion:
         return VariantExpansion::FirstSpelling;
     default:
@@ -95,7 +92,7 @@ inline std::unordered_map<std::string, std::string> SpellingOwners(
 inline std::optional<std::string> RememberedSpellingFor(const WordItem &item,
                                                         const RememberedSpellingLookup &remembered)
 {
-    if (item.source == CandidateSource::CloudSuggestion || item.source == CandidateSource::AiSuggestion)
+    if (item.source == CandidateSource::AiSuggestion)
         return std::nullopt;
     const std::string key = VariantChoiceKeyOf(item);
     if (key.empty() || !remembered)
@@ -108,7 +105,7 @@ inline std::optional<std::string> RememberedSpellingFor(const WordItem &item,
  * 把候选列表展开成繁体写法：按 VariantExpansionFor 决定每个候选出几项，每项复制原候选的全部字段，
  * output_text 填写法，variant_rank 是它在这个底词留下的写法里的序号（0 起）。写法取
  * TraditionalSpellingsOf(word, index, region, 记住的写法)，记住的写法是 remembered(键, word)，
- * 键见 VariantChoiceKeyOf，云、AI 候选和键为空的候选不查记录；remembered 不持有函数时按没有记录处理；
+ * 键见 VariantChoiceKeyOf，AI 候选和键为空的候选不查记录；remembered 不持有函数时按没有记录处理；
  * 没有写法的候选原样保留。
  * 填了写法的项之间，两个不同底词（word）出同一种写法时只留一项，依次按：
  * 单字写法被两个以上简体写法（index.IsSimplifiedSpelling 为真）的单字底词展开、且它的首选底词
@@ -296,7 +293,7 @@ std::string CandidateOutputTextFor(const WordItem &item, bool convert, ToOutput 
 }
 
 /**
- * 一条异步候选（云、AI）插入前要查的：列表 items 里已有同一底词（word），或已有填了写法的项显示
+ * 一条异步候选（AI）插入前要查的：列表 items 里已有同一底词（word），或已有填了写法的项显示
  * candidate 的写法（output_text）时为真，这时不插入。candidate 要先按当前字形填好写法；没填写法
  * （简体模式、原样保留的来源）时只比底词，列表里没填写法的项也只比底词。
  */
@@ -322,22 +319,20 @@ struct CandidateSpellingSettings
 };
 
 /**
- * 给一条云或 AI 候选填上排序后的第一写法，插进列表的项与插入前判定用的探针都由它填。
- * 按 ShouldConvertCandidateTextToTraditional 不做简转繁时（简体字形、日语方案、U 模式拆字列表）原样返回；
+ * 给一条 AI 候选填上排序后的第一写法，插进列表的项与插入前判定用的探针都由它填。
+ * 按 ShouldConvertCandidateTextToTraditional 不做简转繁时（简体字形、U 模式拆字列表）原样返回；
  * 没有写法时也原样返回。不查写法记录。
  */
 inline WordItem WithFirstTraditionalSpellingOf(WordItem item, const CandidateSpellingSettings &settings)
 {
-    if (!ShouldConvertCandidateTextToTraditional(settings.traditional_character_set,
-                                                 settings.scheme == SchemeType::JapaneseRomaji,
-                                                 settings.radical_candidate_list))
+    if (!ShouldConvertCandidateTextToTraditional(settings.traditional_character_set, settings.radical_candidate_list))
         return item;
     auto spelled = ExpandTraditionalVariants({item}, settings.index, settings.region, NoRememberedSpellings());
     return spelled.empty() ? item : std::move(spelled.front());
 }
 
 /**
- * 一条云或 AI 候选（底词 word、拼音 pinyin、来源 source）该不该插进当前列表 items：按 settings 填好它插入后的
+ * 一条 AI 候选（底词 word、拼音 pinyin、来源 source）该不该插进当前列表 items：按 settings 填好它插入后的
  * 第一写法（方案取 settings.scheme），列表里已有同一底词、或已有项显示同一种写法时为假。候选不查写法记录；
  * 列表里的项按各自的 output_text 比。
  */

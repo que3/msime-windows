@@ -1,4 +1,4 @@
-// 通用功能开关：诊断日志、输入统计、中英与表情混输、候选翻译、云候选、整句联想、各工具模式与剪贴板历史。
+// 通用功能开关：诊断日志、输入统计、中英与表情混输、整句联想、各工具模式与剪贴板历史。
 #include "config/ime_config_internal.h"
 #include <atomic>
 #include <string>
@@ -79,45 +79,6 @@ bool SetConfiguredEnglishCandidatesEnabled(bool enabled)
     return true;
 }
 
-bool GetConfiguredCandidateTranslationsEnabled()
-{
-    return g_candidate_translations_enabled;
-}
-
-bool SetConfiguredCandidateTranslationsEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("general", "candidate_translations", enabled ? "true" : "false"))
-        return false;
-    g_candidate_translations_enabled = enabled;
-    return true;
-}
-
-bool GetConfiguredCandidateTranslationShowPos()
-{
-    return g_candidate_translation_show_pos.load(std::memory_order_relaxed);
-}
-
-bool SetConfiguredCandidateTranslationShowPos(bool show)
-{
-    if (!WriteConfiguredValue("general", "candidate_translation_show_pos", show ? "true" : "false"))
-        return false;
-    g_candidate_translation_show_pos.store(show, std::memory_order_relaxed);
-    return true;
-}
-
-bool GetConfiguredCandidateTranslationSingleSense()
-{
-    return g_candidate_translation_single_sense.load(std::memory_order_relaxed);
-}
-
-bool SetConfiguredCandidateTranslationSingleSense(bool single)
-{
-    if (!WriteConfiguredValue("general", "candidate_translation_single_sense", single ? "true" : "false"))
-        return false;
-    g_candidate_translation_single_sense.store(single, std::memory_order_relaxed);
-    return true;
-}
-
 int GetConfiguredEnglishMixedInputMinChars()
 {
     return g_english_mixed_input_min_chars;
@@ -190,21 +151,6 @@ bool SetConfiguredSymbolMixedInputEnabled(bool enabled)
         return false;
     }
     g_symbol_mixed_input_enabled = enabled;
-    return true;
-}
-
-bool GetConfiguredCloudCandidatesEnabled()
-{
-    return g_cloud_candidates_enabled;
-}
-
-bool SetConfiguredCloudCandidatesEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("general", "cloud_candidates", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    g_cloud_candidates_enabled = enabled;
     return true;
 }
 
@@ -590,21 +536,6 @@ bool SetConfiguredYModeEnabled(bool enabled)
     return true;
 }
 
-bool GetConfiguredRModeEnabled()
-{
-    return g_r_mode_enabled;
-}
-
-bool SetConfiguredRModeEnabled(bool enabled)
-{
-    if (!WriteConfiguredValue("utility", "r_mode", enabled ? "true" : "false"))
-    {
-        return false;
-    }
-    g_r_mode_enabled = enabled;
-    return true;
-}
-
 bool GetConfiguredVModeEnabled()
 {
     return g_v_mode_enabled;
@@ -623,10 +554,9 @@ bool SetConfiguredVModeEnabled(bool enabled)
 std::wstring FormatVModeWorkerPayload()
 {
     using FanyImeVModeInput::Trigger;
-    // 日语模式下当前方案是 JapaneseRomaji，自然落到 Off。
     // 五笔与双拼同款：只认大写 V。小写 v 是合法码字，v+数字现状是「码 v 选第 N 个候选」，
     // 大小写都认会把它变成 V 模式，破坏选词。
-    const SchemeType scheme = GetConfiguredActiveInputScheme();
+    const SchemeType scheme = GetConfiguredInputScheme();
     const Trigger trigger = !g_v_mode_enabled                 ? Trigger::Off
                             : scheme == SchemeType::Quanpin   ? Trigger::AnyCase
                             : scheme == SchemeType::Shuangpin ? Trigger::UppercaseOnly

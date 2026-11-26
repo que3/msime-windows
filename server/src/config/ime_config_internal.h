@@ -107,19 +107,6 @@ struct ConfigValueUpdate
 
 // 配置状态：定义与初始化顺序都在 ime_config.cpp。
 extern SchemeType g_input_scheme;
-extern std::string g_input_mode;
-enum class ActiveInputMode
-{
-    Configured,
-    Chinese,
-    Japanese
-};
-// The key thread reads the language without the config lock. These mirror
-// g_input_mode and [keybindings] trilingual_cycle for those lock-free reads.
-extern std::atomic<bool> g_configured_input_mode_japanese;
-extern std::atomic<ActiveInputMode> g_active_input_mode;
-extern std::atomic<bool> g_trilingual_cycle_enabled;
-extern std::string g_japanese_schema;
 extern std::string g_character_set;
 extern std::string g_default_ime_mode;
 extern std::string g_ime_mode_scope;
@@ -190,12 +177,8 @@ extern bool g_floating_toolbar_auto_hide;
 extern int g_floating_toolbar_auto_hide_delay;
 extern bool g_floating_toolbar_shadow;
 extern bool g_english_candidates_enabled;
-extern bool g_candidate_translations_enabled;
-extern std::atomic_bool g_candidate_translation_show_pos;
-extern std::atomic_bool g_candidate_translation_single_sense;
 extern int g_english_mixed_input_min_chars;
 extern int g_english_mixed_input_first_page_count;
-extern bool g_cloud_candidates_enabled;
 extern bool g_assoc_sentence_wordlattice;
 extern bool g_assoc_sentence_google;
 extern bool g_assoc_sentence_neural_desktop;
@@ -231,7 +214,6 @@ extern bool g_kaomoji_mode_enabled;
 extern bool g_symbol_mode_enabled;
 extern bool g_jianpin_mode_enabled;
 extern bool g_y_mode_enabled;
-extern bool g_r_mode_enabled;
 extern bool g_v_mode_enabled;
 extern bool g_clipboard_history_enabled;
 extern bool g_language_bar_enabled;
@@ -284,12 +266,6 @@ extern std::string g_theme_voice;
 extern std::shared_mutex g_voice_input_mutex;
 extern VoiceInputConfig g_voice_input;
 extern AiAssistantConfig g_ai_assistant;
-extern TencentTmtConfig g_tencent_tmt;
-extern AliyunMtConfig g_aliyun_mt;
-extern CustomTranslationConfig g_custom_translation;
-extern NiuTransConfig g_niutrans;
-extern BilibiliTranslateConfig g_bilibili_translate;
-extern std::string g_translation_provider;
 extern std::mutex g_network_proxy_mutex;
 extern NetworkProxyConfig g_network_proxy; // guarded by g_network_proxy_mutex
 extern FrequencyAdjustmentConfig g_frequency_adjustment;
@@ -309,16 +285,12 @@ bool IsValidCandidateSkinId(const std::string &skin);
 bool IsValidCandidateFixedBadgeStyle(const std::string &style);
 bool IsValidCandidateAiBadgeStyle(const std::string &style);
 bool IsValidSettingsWindowLinger(const std::string &linger);
-bool IsValidTranslationTargetLanguage(const std::string &language);
 // ime_config.cpp：把 g_ai_assistant 里当前服务商槽位的值解析到 endpoint / model / token 上，
 // 以及按 prompt_id 解析出生效的提示词。改了 provider、槽位或提示词的地方，改完都要调。
 void ResolveAiAssistantActiveSlots();
 void ResolveAiAssistantPrompt();
 // 实现在 ime_config_services.cpp；声明与注释见 ime_config.h 的同名条目。
 bool SetConfiguredAiAssistantProviderValue(std::string_view provider, std::string_view field, const std::string &value);
-// ime_config_services.cpp：按当前各段全局配置重建候选词翻译快照。改动 provider、腾讯云、
-// 阿里云、自定义翻译或小牛翻译配置的地方，改完都要调一次。
-void PublishTranslationConfig();
 void RememberConfigWriteTime();
 
 // ime_config_toml.cpp

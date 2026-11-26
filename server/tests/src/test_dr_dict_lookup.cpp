@@ -10,7 +10,7 @@ TEST_CASE(dr_dict_lookup_keys_need_the_exact_modifiers)
     // Shift = 1, Ctrl = 2, Alt = 4: Ctrl+Shift+Enter 查高亮候选，Ctrl+Alt+Enter 查预编辑。
     REQUIRE(IsCandidateLookupKey(kEnter, 0b011));
     REQUIRE(IsPreeditLookupKey(kEnter, 0b110));
-    // 与 Ctrl+Enter（译文上屏）、Shift+Enter（上屏全拼）、普通回车互不重叠。
+    // 与 Ctrl+Enter、Shift+Enter（上屏全拼）、普通回车互不重叠。
     for (unsigned modifiers = 0; modifiers < 8; ++modifiers)
     {
         REQUIRE(!(IsCandidateLookupKey(kEnter, modifiers) && IsPreeditLookupKey(kEnter, modifiers)));
@@ -43,12 +43,10 @@ TEST_CASE(dr_dict_lookup_word_is_trimmed_and_bounded)
 TEST_CASE(dr_dict_preedit_lookup_text_joins_prefix_and_raw)
 {
     using DrDictLookup::PreeditLookupText;
-    REQUIRE(PreeditLookupText(L"", L"hello", false) == L"hello");
-    REQUIRE(PreeditLookupText(L"你好", L"shijie", false) == L"你好shijie");
-    // R 模式的 'R' 只是显示前缀。
-    REQUIRE(PreeditLookupText(L"", L"Rkonnichiha", true) == L"konnichiha");
-    REQUIRE(PreeditLookupText(L"", L"Rust", false) == L"Rust");
-    REQUIRE(PreeditLookupText(L"", L"", false).empty());
+    REQUIRE(PreeditLookupText(L"", L"hello") == L"hello");
+    REQUIRE(PreeditLookupText(L"你好", L"shijie") == L"你好shijie");
+    REQUIRE(PreeditLookupText(L"", L"Rust") == L"Rust");
+    REQUIRE(PreeditLookupText(L"", L"").empty());
 }
 
 namespace

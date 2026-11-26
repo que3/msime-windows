@@ -28,16 +28,14 @@ class Store;
 // CountsTowardFirstWordSelection is the Chinese-candidate gate of the
 // first-word hit rate. It follows the user decisions: only selections from an
 // engine-ranked Chinese candidate list count; mixed-in English dictionary
-// hits, emoji/kaomoji/unicode-style synthetic lists and the translation-page
-// glosses do not. Japanese candidates are excluded by scheme at the call site
-// (R-mode temporary session), English mode by the mode flag there.
+// hits and emoji/kaomoji/unicode-style synthetic lists do not. English mode is
+// excluded by the mode flag at the call site.
 inline constexpr bool CountsTowardFirstWordSelection(const WordItem &item)
 {
     switch (item.source)
     {
     case CandidateSource::Database:
     case CandidateSource::UserDatabase:
-    case CandidateSource::CloudSuggestion:
     case CandidateSource::AiSuggestion:
     case CandidateSource::QuickPhrase:
     case CandidateSource::Generated:
@@ -47,7 +45,7 @@ inline constexpr bool CountsTowardFirstWordSelection(const WordItem &item)
         return true;
     case CandidateSource::Fallback:
         // The genuine whole-sentence association rows are engine output; the
-        // same source value is also used for synthetic raw/translation items,
+        // same source value is also used for the synthetic raw-input item,
         // and only the sentence-association marker tells them apart.
         return item.sentence_association;
     case CandidateSource::EnglishDictionary:

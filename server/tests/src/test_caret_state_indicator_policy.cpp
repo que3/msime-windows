@@ -81,20 +81,19 @@ TEST_CASE(caret_state_indicator_badge_width_follows_structure_not_string_length)
     REQUIRE_EQ(CaretStateBadgeWidthDip({L"中"}), 30);
     REQUIRE_EQ(CaretStateBadgeWidthDip({L"全"}), 30);
     REQUIRE_EQ(CaretStateBadgeWidthDip({L"abc"}), 70);
-    REQUIRE_EQ(CaretStateBadgeWidthDip(FanyImeUi::PunctuationBadge(true, true, false)), 94);
-    REQUIRE_EQ(CaretStateBadgeWidthDip(FanyImeUi::PunctuationBadge(false, false, false)), 94);
+    REQUIRE_EQ(CaretStateBadgeWidthDip(FanyImeUi::PunctuationBadge(true, true)), 94);
+    REQUIRE_EQ(CaretStateBadgeWidthDip(FanyImeUi::PunctuationBadge(false, false)), 94);
 }
 
 TEST_CASE(caret_state_indicator_maps_input_mode_to_one_glyph)
 {
     using FanyImeUi::EffectiveInputModeGlyph;
     using FanyImeUi::InputModeGlyph;
-    REQUIRE_EQ(InputModeGlyph(true, false), L'中');
-    REQUIRE_EQ(InputModeGlyph(false, false), L'英');
-    REQUIRE_EQ(InputModeGlyph(true, true), L'日');
-    REQUIRE_EQ(EffectiveInputModeGlyph(true, false, true), L'英');
-    REQUIRE_EQ(EffectiveInputModeGlyph(true, false, false), L'中');
-    REQUIRE_EQ(EffectiveInputModeGlyph(true, true, false), L'日');
+    REQUIRE_EQ(InputModeGlyph(true), L'中');
+    REQUIRE_EQ(InputModeGlyph(false), L'英');
+    REQUIRE_EQ(EffectiveInputModeGlyph(true, true), L'英');
+    REQUIRE_EQ(EffectiveInputModeGlyph(true, false), L'中');
+    REQUIRE_EQ(EffectiveInputModeGlyph(false, false), L'英');
 }
 
 TEST_CASE(caret_state_indicator_uses_effective_mode_for_caps_and_language_actions)
@@ -102,13 +101,11 @@ TEST_CASE(caret_state_indicator_uses_effective_mode_for_caps_and_language_action
     struct ModeCase
     {
         bool imeEnabled;
-        bool japaneseMode;
         wchar_t authoritativeGlyph;
     };
     constexpr ModeCase modes[] = {
-        {false, false, L'英'},
-        {true, false, L'中'},
-        {true, true, L'日'},
+        {false, L'英'},
+        {true, L'中'},
     };
 
     using FanyImeUi::InputModeTrigger;
@@ -121,14 +118,14 @@ TEST_CASE(caret_state_indicator_uses_effective_mode_for_caps_and_language_action
             for (const bool onFocus : {false, true})
             {
                 const bool capsEdgeShouldShow = mode.authoritativeGlyph != L'英';
-                REQUIRE_EQ(ShouldShowInputModeEvent(InputModeTrigger::CapsLockEdge, onFocus, capsEnabled,
-                                                    mode.imeEnabled, mode.japaneseMode),
-                           capsEdgeShouldShow);
-                REQUIRE_EQ(ShouldShowInputModeEvent(InputModeTrigger::UserToggle, onFocus, capsEnabled, mode.imeEnabled,
-                                                    mode.japaneseMode),
-                           !capsEnabled);
+                REQUIRE_EQ(
+                    ShouldShowInputModeEvent(InputModeTrigger::CapsLockEdge, onFocus, capsEnabled, mode.imeEnabled),
+                    capsEdgeShouldShow);
+                REQUIRE_EQ(
+                    ShouldShowInputModeEvent(InputModeTrigger::UserToggle, onFocus, capsEnabled, mode.imeEnabled),
+                    !capsEnabled);
             }
-            const auto badge = FanyImeUi::InputModeBadge(mode.imeEnabled, mode.japaneseMode, capsEnabled);
+            const auto badge = FanyImeUi::InputModeBadge(mode.imeEnabled, capsEnabled);
             REQUIRE(!badge.HasModeSlot());
             REQUIRE(badge.text == std::wstring(1, capsEnabled ? L'英' : mode.authoritativeGlyph));
         }
@@ -145,12 +142,12 @@ TEST_CASE(caret_state_indicator_focus_announcement_is_opt_in_and_shows_the_effec
         {
             // Unlike a toggle, entering a field reports the mode as it is,
             // Caps Lock included, but only when the user asked for it.
-            REQUIRE(ShouldShowInputModeEvent(InputModeTrigger::FocusEntered, true, capsEnabled, imeEnabled, false));
-            REQUIRE(!ShouldShowInputModeEvent(InputModeTrigger::FocusEntered, false, capsEnabled, imeEnabled, false));
+            REQUIRE(ShouldShowInputModeEvent(InputModeTrigger::FocusEntered, true, capsEnabled, imeEnabled));
+            REQUIRE(!ShouldShowInputModeEvent(InputModeTrigger::FocusEntered, false, capsEnabled, imeEnabled));
         }
     }
-    REQUIRE(FanyImeUi::InputModeBadge(true, false, true).text == L"英");
-    REQUIRE(FanyImeUi::InputModeBadge(true, true, false).text == L"日");
+    REQUIRE(FanyImeUi::InputModeBadge(true, true).text == L"英");
+    REQUIRE(FanyImeUi::InputModeBadge(true, false).text == L"中");
 }
 
 TEST_CASE(caret_state_indicator_decodes_the_ime_switch_trigger)
@@ -174,15 +171,15 @@ TEST_CASE(caret_state_indicator_uses_the_ime_switch_packet_caps_snapshot)
     const auto ordinaryPacketCapsState = FanyImePipeFlags::DecodeImeSwitchCapsLockSnapshot(capsOnPacket);
     REQUIRE(ordinaryPacketCapsState.has_value());
     REQUIRE(!FanyImeUi::ShouldShowInputModeEvent(FanyImeUi::InputModeTrigger::UserToggle, false,
-                                                 *ordinaryPacketCapsState, true, false));
+                                                 *ordinaryPacketCapsState, true));
 
     // Conversely, a queued Caps-off edge restores the authoritative Chinese
     // glyph even if a newer keydown has already turned the global state on.
     const auto capsEdgePacketState = FanyImePipeFlags::DecodeImeSwitchCapsLockSnapshot(capsOffPacket);
     REQUIRE(capsEdgePacketState.has_value());
     REQUIRE(FanyImeUi::ShouldShowInputModeEvent(FanyImeUi::InputModeTrigger::CapsLockEdge, false, *capsEdgePacketState,
-                                                true, false));
-    REQUIRE(FanyImeUi::InputModeBadge(true, false, *capsEdgePacketState).text == L"中");
+                                                true));
+    REQUIRE(FanyImeUi::InputModeBadge(true, *capsEdgePacketState).text == L"中");
 
     // A packet without the Present bit is not an authoritative snapshot.
     REQUIRE(!FanyImePipeFlags::DecodeImeSwitchCapsLockSnapshot(0).has_value());
@@ -195,13 +192,11 @@ TEST_CASE(caret_state_indicator_uses_the_ime_switch_packet_caps_snapshot)
 TEST_CASE(caret_state_indicator_combines_punctuation_and_input_mode)
 {
     using FanyImeUi::PunctuationBadge;
-    REQUIRE(PunctuationBadge(true, true, false) == (FanyImeUi::CaretStateBadge{L"，。", L'中'}));
-    REQUIRE(PunctuationBadge(false, true, false) == (FanyImeUi::CaretStateBadge{L",.", L'中'}));
-    REQUIRE(PunctuationBadge(true, false, false) == (FanyImeUi::CaretStateBadge{L"，。", L'英'}));
-    REQUIRE(PunctuationBadge(false, false, false) == (FanyImeUi::CaretStateBadge{L",.", L'英'}));
-    REQUIRE(PunctuationBadge(true, true, true) == (FanyImeUi::CaretStateBadge{L"，。", L'日'}));
-    REQUIRE(PunctuationBadge(false, true, true) == (FanyImeUi::CaretStateBadge{L",.", L'日'}));
-    REQUIRE(PunctuationBadge(true, true, false).HasModeSlot());
+    REQUIRE(PunctuationBadge(true, true) == (FanyImeUi::CaretStateBadge{L"，。", L'中'}));
+    REQUIRE(PunctuationBadge(false, true) == (FanyImeUi::CaretStateBadge{L",.", L'中'}));
+    REQUIRE(PunctuationBadge(true, false) == (FanyImeUi::CaretStateBadge{L"，。", L'英'}));
+    REQUIRE(PunctuationBadge(false, false) == (FanyImeUi::CaretStateBadge{L",.", L'英'}));
+    REQUIRE(PunctuationBadge(true, true).HasModeSlot());
 }
 
 TEST_CASE(caret_state_indicator_maps_single_state_switches_to_one_glyph)

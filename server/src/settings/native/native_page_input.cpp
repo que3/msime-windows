@@ -1,7 +1,4 @@
-#include "settings/native/native_page_voice_fields.h"
 #include "settings/native/native_settings_pages.h"
-
-#include "cloud/bilibili_translation.h"
 
 #include "msimeui/DeviceResources.h"
 #include "msimeui/Fonts.h"
@@ -13,10 +10,9 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
-#include <regex>
 
-// partials/input.html + modules/input.ts (+ the input parts of config-sync.ts, shared.ts,
-// credential-test.ts) and styles/modules/input.css.
+// partials/input.html + modules/input.ts (+ the input parts of config-sync.ts, shared.ts)
+// and styles/modules/input.css.
 namespace native_settings
 {
 namespace
@@ -360,81 +356,6 @@ VisualPtr Padded(VisualPtr child, Thickness padding)
     return box;
 }
 
-// `opacity` without blocking input.
-class OpacityBox : public msimeui::Container
-{
-  public:
-    explicit OpacityBox(VisualPtr child) : msimeui::Container(std::move(child))
-    {
-    }
-
-    void SetDimmed(bool dimmed)
-    {
-        if (dimmed_ == dimmed)
-            return;
-        dimmed_ = dimmed;
-        InvalidateVisual();
-    }
-
-    void Render(msimeui::DeviceResources &dr) override
-    {
-        if (!dimmed_)
-        {
-            msimeui::Container::Render(dr);
-            return;
-        }
-        PushOpacity(dr, 0.45f);
-        msimeui::Container::Render(dr);
-        PopOpacity(dr);
-    }
-
-  private:
-    bool dimmed_ = false;
-};
-
-// `.input-mode-options`: grid 1fr auto 1fr, gap 12px (the divider in the auto track is empty).
-class TwoColumns : public msimeui::Panel
-{
-  public:
-    TwoColumns(VisualPtr left, VisualPtr right)
-    {
-        AddChild(std::move(left));
-        AddChild(std::move(right));
-    }
-
-    SizeF Measure(const SizeF &availableSize) override
-    {
-        const float column = std::max((availableSize.width - 24.0f) * 0.5f, 0.0f);
-        float height = 0.0f;
-        for (const auto &child : children_)
-            height = std::max(height, child->MeasureInLayout({column, availableSize.height}).height);
-        height_ = height;
-        return {availableSize.width, height};
-    }
-
-    void Arrange(const RectF &finalRect) override
-    {
-        bounds_ = finalRect;
-        const float column = std::max((finalRect.width - 24.0f) * 0.5f, 0.0f);
-        for (size_t i = 0; i < children_.size(); ++i)
-        {
-            const SizeF size = children_[i]->MeasureInLayout({column, finalRect.height});
-            children_[i]->ArrangeInLayout({finalRect.x + static_cast<float>(i) * (column + 24.0f),
-                                           finalRect.y + (finalRect.height - size.height) * 0.5f, size.width,
-                                           size.height});
-        }
-    }
-
-    void Render(msimeui::DeviceResources &dr) override
-    {
-        for (const auto &child : children_)
-            child->Render(dr);
-    }
-
-  private:
-    float height_ = 0.0f;
-};
-
 // Title (+ description) where the title is a sub item (`.section-item-row .section-title`).
 VisualPtr SubBlock(std::wstring title, std::wstring description, bool descriptionMargin = true)
 {
@@ -542,105 +463,6 @@ class GhostButton : public msimeui::Visual
     std::function<void()> onClick_;
 };
 
-// `.credential-test-button`: 12px system font, line-height 1.4, padding 4px 10px, 5px radius.
-class TestButton : public msimeui::Visual
-{
-  public:
-    explicit TestButton(std::wstring text) : idle_(text), text_(std::move(text))
-    {
-    }
-
-    void SetOnClick(std::function<void()> handler)
-    {
-        onClick_ = std::move(handler);
-    }
-
-    void SetBusy(bool busy)
-    {
-        busy_ = busy;
-        text_ = busy ? L"测试中…" : idle_;
-        InvalidateMeasure();
-        InvalidateVisual();
-    }
-
-    SizeF Measure(const SizeF &) override
-    {
-        const float width = std::max(64.0f, MeasureTextWidth(text_, Style()) + 20.0f + CssBorder() * 2.0f);
-        return {width, kFontCaption * 1.4f + 8.0f + CssBorder() * 2.0f};
-    }
-
-    void Arrange(const RectF &finalRect) override
-    {
-        bounds_ = finalRect;
-    }
-
-    void Render(msimeui::DeviceResources &dr) override
-    {
-        const Palette &p = CurrentPalette();
-        if (busy_)
-            PushOpacity(dr, 0.65f);
-        FillRounded(dr, bounds_, 5.0f, hovered_ && !busy_ ? p.buttonSecondaryHover : p.buttonSecondaryBg);
-        StrokeRounded(dr, bounds_, 5.0f, p.controlBorder, 1.0f);
-        DrawTextInRect(dr, text_, Style(), bounds_, p.buttonSecondaryText, true);
-        if (busy_)
-            PopOpacity(dr);
-    }
-
-    bool OnMouseDown(const POINT &point, WPARAM) override
-    {
-        pressed_ = !busy_ && HitSelf(window_, *this, point);
-        return pressed_;
-    }
-
-    bool OnMouseUp(const POINT &point, WPARAM) override
-    {
-        if (!pressed_)
-            return false;
-        pressed_ = false;
-        if (HitSelf(window_, *this, point) && onClick_)
-        {
-            // A handler may tear down the visual that owns onClick_ while it runs.
-            const auto handler = onClick_;
-            handler();
-        }
-        return true;
-    }
-
-    void OnMouseEnter() override
-    {
-        hovered_ = true;
-        InvalidateVisual();
-    }
-
-    void OnMouseLeave() override
-    {
-        hovered_ = false;
-        pressed_ = false;
-        InvalidateVisual();
-    }
-
-    HCURSOR GetCursor() const override
-    {
-        return LoadCursor(nullptr, busy_ ? IDC_WAIT : IDC_HAND);
-    }
-
-  private:
-    static TextStyle Style()
-    {
-        TextStyle style = ControlStyle();
-        style.size = kFontCaption;
-        style.lineHeight = 1.4f;
-        return style;
-    }
-
-    std::wstring idle_;
-    std::wstring text_;
-    bool busy_ = false;
-    bool hovered_ = false;
-    bool pressed_ = false;
-    std::function<void()> onClick_;
-};
-
 // A label-less `<input type="radio">` in the model rows. Unlike `.radio-option` the page
 // does not restyle it, so it is Chrome's own 13px radio (margin 3px 3px 0 5px) in the
 // page's color scheme.
@@ -712,437 +534,6 @@ class BareRadio : public msimeui::Visual
     bool disabled_ = false;
     bool pressed_ = false;
     std::function<void()> onSelected_;
-};
-
-// ---------------------------------------------------------------------------------
-// `.translation-api-field`: label over a Consolas input on --surface-sunken, with the
-// eye toggle for secrets.
-// ---------------------------------------------------------------------------------
-const char *kEyeShow =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" )"
-    R"(stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">)"
-    R"(<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.6"/></svg>)";
-const char *kEyeHide =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" )"
-    R"(stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">)"
-    R"(<path d="m3 3 18 18"/><path d="M10.6 6.1A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a16 16 0 0 1-2.2 3"/>)"
-    R"(<path d="M6.2 6.3C3.8 8.1 2.5 12 2.5 12s3.5 6 9.5 6a9 9 0 0 0 3-.5"/></svg>)";
-
-class ApiField : public msimeui::Panel
-{
-  public:
-    ApiField(std::wstring label, std::wstring placeholder, bool password, bool readOnly)
-        : password_(password), readOnly_(readOnly), placeholder_(placeholder)
-    {
-        TextStyle labelStyle;
-        labelStyle.size = kFontCaption;
-        labelStyle.weight = DWRITE_FONT_WEIGHT_MEDIUM;
-        label_ = std::make_shared<Label>(std::move(label), labelStyle, TextRole::Secondary);
-        AddChild(label_);
-        if (!readOnly_)
-        {
-            box_ = std::make_shared<msimeui::TextBox>(InputHeight(), placeholder);
-            box_->SetChromeVisible(false);
-            box_->SetPasswordMode(password_);
-            box_->SetFontSize(13.0f);
-            box_->SetPlaceholderFontSize(13.0f);
-            box_->SetOnFocusChanged([this](bool focused) {
-                if (!focused)
-                    Commit();
-                InvalidateVisual();
-            });
-            box_->SetOnSubmit([this]() { Commit(); });
-            AddChild(box_);
-        }
-    }
-
-    void SetText(const std::wstring &text)
-    {
-        if (box_ && box_->IsFocused())
-            return;
-        value_ = text;
-        committed_ = text;
-        if (box_)
-            box_->SetText(text);
-        InvalidateVisual();
-    }
-
-    // What the input holds: the live text while editing, else the last set/committed value
-    // (the box only takes text once it is attached to the window).
-    std::wstring GetText() const
-    {
-        return box_ && box_->IsFocused() ? box_->GetText() : value_;
-    }
-
-    void SetOnCommit(std::function<void(const std::wstring &)> handler)
-    {
-        onCommit_ = std::move(handler);
-    }
-
-    SizeF Measure(const SizeF &availableSize) override
-    {
-        ApplyAppearance();
-        const SizeF label = label_->MeasureInLayout(availableSize);
-        labelHeight_ = label.height;
-        if (box_)
-            box_->MeasureInLayout({InputWidth(availableSize.width), InputHeight()});
-        return {availableSize.width, labelHeight_ + 7.0f + InputHeight()};
-    }
-
-    void Arrange(const RectF &finalRect) override
-    {
-        bounds_ = finalRect;
-        label_->ArrangeInLayout({finalRect.x, finalRect.y, finalRect.width, labelHeight_});
-        if (box_)
-            box_->ArrangeInLayout({finalRect.x, InputRect().y, InputWidth(finalRect.width), InputHeight()});
-    }
-
-    void Render(msimeui::DeviceResources &dr) override
-    {
-        if (appliedLight_ != CurrentPalette().light)
-            ApplyAppearance();
-        const Palette &p = CurrentPalette();
-        label_->Render(dr);
-        const RectF input = InputRect();
-        const bool focused = box_ && box_->IsFocused();
-        if (focused)
-        {
-            // box-shadow: 0 0 0 2px color-mix(accent 20%)
-            FillRounded(dr, Inflate(input, 2.0f), 8.0f, WithAlpha(p.accent, 0.2f));
-        }
-        FillRounded(dr, input, 6.0f, Over(focused ? p.controlBg : p.surfaceSunken, Over(p.cardBg, p.chromeBg)));
-        StrokeRounded(dr, input, 6.0f, focused ? p.accent : p.controlBorder, 1.0f);
-        if (box_)
-        {
-            box_->Render(dr);
-        }
-        else
-        {
-            const RectF text = {input.x + 12.0f + CssBorder(), input.y, input.width - 24.0f, input.height};
-            if (value_.empty())
-                DrawTextInRect(dr, placeholder_, InputStyle(), text, p.textSubtle);
-            else
-                DrawTextInRect(dr, value_, InputStyle(), text, p.text);
-        }
-        if (password_)
-        {
-            const RectF eye = EyeRect();
-            if (eyeHot_)
-                FillRounded(dr, eye, 5.0f, WithAlpha(p.text, 0.08f));
-            const D2D1_COLOR_F color = eyeHot_ ? p.text : p.textMuted;
-            const std::string markup = TintSvg(revealed_ ? kEyeHide : kEyeShow, color);
-            DrawSvg(dr, markup, {eye.x + 7.0f, eye.y + 7.0f, 18.0f, 18.0f});
-        }
-    }
-
-    msimeui::Visual *FindVisualAt(const PointF &point) override
-    {
-        if (!HitTest(point))
-            return nullptr;
-        if (password_ && Contains(EyeRect(), point))
-            return this;
-        if (box_ && box_->HitTest(point))
-            return box_.get();
-        return this;
-    }
-
-    msimeui::Visual *FindFocusableAt(const PointF &point) override
-    {
-        if (password_ && Contains(EyeRect(), point))
-            return nullptr;
-        return box_ && box_->HitTest(point) ? box_.get() : nullptr;
-    }
-
-    bool OnMouseMove(const POINT &point, WPARAM) override
-    {
-        const bool hot = password_ && window_ && Contains(EyeRect(), window_->ClientPixelsToDips(point));
-        if (hot != eyeHot_)
-        {
-            eyeHot_ = hot;
-            InvalidateVisual();
-        }
-        return true;
-    }
-
-    void OnMouseLeave() override
-    {
-        eyeHot_ = false;
-        InvalidateVisual();
-    }
-
-    bool OnMouseDown(const POINT &point, WPARAM) override
-    {
-        return password_ && window_ && Contains(EyeRect(), window_->ClientPixelsToDips(point));
-    }
-
-    bool OnMouseUp(const POINT &point, WPARAM) override
-    {
-        if (password_ && window_ && Contains(EyeRect(), window_->ClientPixelsToDips(point)))
-        {
-            revealed_ = !revealed_;
-            box_->SetPasswordMode(!revealed_);
-            InvalidateVisual();
-            return true;
-        }
-        return false;
-    }
-
-    HCURSOR GetCursor() const override
-    {
-        return LoadCursor(nullptr, eyeHot_ ? IDC_HAND : IDC_ARROW);
-    }
-
-  private:
-    static TextStyle InputStyle()
-    {
-        TextStyle style;
-        style.size = 13.0f;
-        style.family = L"Consolas";
-        return style;
-    }
-
-    static float InputHeight()
-    {
-        // padding 10px 12px, 13px Consolas, 1px border
-        return LineHeight(InputStyle()) + 20.0f + CssBorder() * 2.0f;
-    }
-
-    // The secret input reserves 42px on the right for the eye button.
-    float InputWidth(float width) const
-    {
-        return std::max(width - (password_ ? 30.0f : 0.0f), 0.0f);
-    }
-
-    RectF InputRect() const
-    {
-        return {bounds_.x, bounds_.y + labelHeight_ + 7.0f, bounds_.width, InputHeight()};
-    }
-
-    RectF EyeRect() const
-    {
-        const RectF input = InputRect();
-        return {input.x + input.width - 5.0f - 32.0f, input.y + (input.height - 32.0f) * 0.5f, 32.0f, 32.0f};
-    }
-
-    void ApplyAppearance()
-    {
-        if (!box_)
-            return;
-        const Palette &p = CurrentPalette();
-        appliedLight_ = p.light;
-        msimeui::TextBox::Appearance appearance;
-        appearance.cornerRadius = 6.0f;
-        appearance.borderWidth = CssBorder();
-        appearance.paddingX = 12.0f;
-        appearance.paddingY = 10.0f;
-        appearance.text = p.text;
-        appearance.selection = WithAlpha(p.accent, 0.45f);
-        appearance.placeholder = p.textSubtle;
-        appearance.fontFamily = L"Consolas";
-        box_->SetAppearance(appearance);
-    }
-
-    void Commit()
-    {
-        std::wstring text = box_->GetText();
-        const auto first = text.find_first_not_of(L" \t\r\n");
-        const auto last = text.find_last_not_of(L" \t\r\n");
-        text = first == std::wstring::npos ? std::wstring() : text.substr(first, last - first + 1);
-        if (text != box_->GetText())
-            box_->SetText(text);
-        value_ = text;
-        if (text == committed_)
-            return;
-        committed_ = text;
-        if (onCommit_)
-        {
-            const auto handler = onCommit_;
-            handler(text);
-        }
-    }
-
-    bool password_ = false;
-    bool readOnly_ = false;
-    bool revealed_ = false;
-    bool eyeHot_ = false;
-    bool appliedLight_ = false;
-    std::wstring placeholder_;
-    std::wstring value_;
-    std::wstring committed_;
-    float labelHeight_ = 0.0f;
-    std::shared_ptr<Label> label_;
-    std::shared_ptr<msimeui::TextBox> box_;
-    std::function<void(const std::wstring &)> onCommit_;
-};
-
-// `.translation-api-grid`: two columns, gap 16px; wide fields span both.
-class FieldGrid : public msimeui::Panel
-{
-  public:
-    void Add(VisualPtr field, bool wide)
-    {
-        wide_.push_back(wide);
-        AddChild(std::move(field));
-    }
-
-    SizeF Measure(const SizeF &availableSize) override
-    {
-        Place(availableSize.width, false, 0.0f, 0.0f);
-        return {availableSize.width, height_};
-    }
-
-    void Arrange(const RectF &finalRect) override
-    {
-        bounds_ = finalRect;
-        Place(finalRect.width, true, finalRect.x, finalRect.y);
-    }
-
-    void Render(msimeui::DeviceResources &dr) override
-    {
-        for (const auto &child : children_)
-            child->Render(dr);
-    }
-
-  private:
-    void Place(float width, bool arrange, float x0, float y0)
-    {
-        const float column = std::max((width - 16.0f) * 0.5f, 0.0f);
-        float y = 0.0f;
-        size_t i = 0;
-        height_ = 0.0f;
-        while (i < children_.size())
-        {
-            if (wide_[i])
-            {
-                const SizeF size = children_[i]->MeasureInLayout({width, kUnbounded});
-                if (arrange)
-                    children_[i]->ArrangeInLayout({x0, y0 + y, width, size.height});
-                y += size.height + 16.0f;
-                ++i;
-                continue;
-            }
-            float rowHeight = 0.0f;
-            size_t count = 0;
-            while (i + count < children_.size() && !wide_[i + count] && count < 2)
-            {
-                rowHeight = std::max(rowHeight, children_[i + count]->MeasureInLayout({column, kUnbounded}).height);
-                ++count;
-            }
-            for (size_t k = 0; k < count && arrange; ++k)
-                children_[i + k]->ArrangeInLayout(
-                    {x0 + static_cast<float>(k) * (column + 16.0f), y0 + y, column, rowHeight});
-            y += rowHeight + 16.0f;
-            i += count;
-        }
-        height_ = std::max(y - 16.0f, 0.0f);
-    }
-
-    std::vector<bool> wide_;
-    float height_ = 0.0f;
-};
-
-// ---------------------------------------------------------------------------------
-// Credential test (credential-test.ts)
-// ---------------------------------------------------------------------------------
-using ConfigMap = std::map<std::string, std::string>;
-
-class CredentialTest
-{
-  public:
-    CredentialTest(PageContext &context, std::function<std::string()> service, std::function<ConfigMap()> config,
-                   std::function<ConfigMap()> snapshot)
-        : context_(context), service_(std::move(service)), config_(std::move(config)), snapshot_(std::move(snapshot))
-    {
-        button_ = std::make_shared<TestButton>(L"测试配置");
-        TextStyle style = CaptionStyle();
-        style.lineHeight = 1.45f;
-        style.wrap = true;
-        status_ = std::make_shared<Label>(L"", style, TextRole::Muted);
-        statusBox_ = std::make_shared<Hideable>(status_, false);
-        auto row = std::make_shared<Row>(12.0f);
-        row->Add(button_);
-        row->Add(statusBox_, 1.0f);
-        row->SetMargin({0.0f, 14.0f, 0.0f, 0.0f});
-        row_ = row;
-        button_->SetOnClick([this]() { Start(); });
-        context.OnMessage("apiCredentialTestResult", [this](const Json &message) { OnResult(message); });
-    }
-
-    VisualPtr View() const
-    {
-        return row_;
-    }
-
-  private:
-    void SetStatus(const std::wstring &text, int kind)
-    {
-        status_->SetText(text);
-        if (kind > 0)
-            status_->SetColor(Hex(0x4CAF72));
-        else if (kind < 0)
-            status_->SetColor(Hex(0xD96767));
-        else
-            status_->SetRole(TextRole::Muted);
-        statusBox_->SetVisible(!text.empty());
-    }
-
-    void Finish()
-    {
-        PageTimers::Stop(timer_);
-        requestId_.clear();
-        button_->SetBusy(false);
-    }
-
-    void Start()
-    {
-        if (!requestId_.empty())
-            return;
-        requestId_ = context_.model.NewRequestId("credential");
-        pendingService_ = service_();
-        pendingSnapshot_ = snapshot_();
-        Json config = Json::object();
-        for (const auto &[key, value] : config_())
-            config[key] = value;
-        const std::string id = requestId_;
-        timer_ = PageTimers::Start(context_.host.Hwnd(), 30000, false, [this, id]() {
-            if (requestId_ != id)
-                return;
-            timer_ = 0;
-            Finish();
-            SetStatus(L"测试超时，请重试", -1);
-        });
-        button_->SetBusy(true);
-        SetStatus(L"正在连接服务，请稍候…", 0);
-        context_.model.Post("apiCredentialTest",
-                            Json{{"requestId", requestId_}, {"service", pendingService_}, {"config", config}});
-    }
-
-    void OnResult(const Json &message)
-    {
-        if (requestId_.empty() || message.value("requestId", std::string()) != requestId_)
-            return;
-        const bool matches = pendingService_ == service_() && pendingSnapshot_ == snapshot_();
-        Finish();
-        if (!matches)
-        {
-            SetStatus(L"配置已变更，请重新测试", 0);
-            return;
-        }
-        SetStatus(Widen(message.value("message", std::string())), message.value("ok", false) ? 1 : -1);
-    }
-
-    PageContext &context_;
-    std::function<std::string()> service_;
-    std::function<ConfigMap()> config_;
-    std::function<ConfigMap()> snapshot_;
-    std::shared_ptr<TestButton> button_;
-    std::shared_ptr<Label> status_;
-    std::shared_ptr<Hideable> statusBox_;
-    VisualPtr row_;
-    std::string requestId_;
-    std::string pendingService_;
-    ConfigMap pendingSnapshot_;
-    UINT_PTR timer_ = 0;
 };
 
 // ---------------------------------------------------------------------------------
@@ -1279,12 +670,8 @@ struct InputPage
 {
     PageContext *context = nullptr;
 
-    // Input mode
-    std::vector<std::shared_ptr<Hideable>> chineseSections;
-    std::shared_ptr<Hideable> japaneseSection;
-    std::shared_ptr<RadioGroup> modeGroup = std::make_shared<RadioGroup>();
+    // Input scheme
     std::shared_ptr<RadioGroup> schemeGroup = std::make_shared<RadioGroup>();
-    std::shared_ptr<RadioGroup> japaneseGroup = std::make_shared<RadioGroup>();
     std::shared_ptr<Dropdown> shuangpin;
     std::shared_ptr<Label> shuangpinDirectory;
     std::shared_ptr<Hideable> shuangpinDirectoryBox;
@@ -1303,19 +690,6 @@ struct InputPage
     std::vector<std::shared_ptr<ToggleSwitch>> smartOptions;
     std::shared_ptr<Hideable> smartHint;
 
-    // Translation
-    std::string provider = "bilibili";
-    std::shared_ptr<ToggleSwitch> translationsToggle;
-    std::shared_ptr<OpacityBox> translationOptions;
-    std::vector<std::shared_ptr<Dimmable>> translationInputs;
-    std::shared_ptr<Dimmable> showPosBlock;
-    std::shared_ptr<Dimmable> singleSenseBlock;
-    std::map<std::string, std::shared_ptr<Hideable>> providerFields;
-    std::map<std::string, std::shared_ptr<ApiField>> fields;
-    std::shared_ptr<Label> warning;
-    std::shared_ptr<Hideable> warningBox;
-    std::unique_ptr<CredentialTest> credentialTest;
-
     // Models
     ModelRow lattice;
     std::shared_ptr<ToggleSwitch> latticeToggle;
@@ -1331,101 +705,7 @@ struct InputPage
     std::vector<ModelRow> collocationRows;
     std::shared_ptr<ToggleSwitch> collocationToggle;
     UINT_PTR collocationPoll = 0;
-
-    std::string Field(const char *key) const
-    {
-        auto it = fields.find(key);
-        if (it == fields.end())
-            return {};
-        std::wstring text = it->second->GetText();
-        const auto first = text.find_first_not_of(L" \t\r\n");
-        const auto last = text.find_last_not_of(L" \t\r\n");
-        return Narrow(first == std::wstring::npos ? std::wstring() : text.substr(first, last - first + 1));
-    }
-
-    ConfigMap TestConfig() const
-    {
-        if (provider == "bilibili")
-            return {{"model", context->model.GetString("bilibili_translate.model")}};
-        if (provider == "aliyun")
-            return {{"accessKeyId", Field("aliyunAccessKeyId")}, {"accessKeySecret", Field("aliyunAccessKeySecret")}};
-        if (provider == "niutrans")
-            return {{"appId", Field("niutransAppId")}, {"apiKey", Field("niutransApiKey")}};
-        if (provider == "custom")
-            return {{"endpoint", Field("customTranslationEndpoint")}, {"apiKey", Field("customTranslationApiKey")}};
-        return {{"secretId", Field("tencentTmtSecretId")}, {"secretKey", Field("tencentTmtSecretKey")}};
-    }
-
-    void SyncWarning()
-    {
-        std::wstring text;
-        bool ok = false;
-        if (provider == "bilibili")
-        {
-            // 免费接口不需要凭据，选中即可用。
-            ok = true;
-        }
-        else if (provider == "custom")
-        {
-            text = L"请填写以 http:// 或 https:// 开头的完整接口地址";
-            static const std::regex url(R"(^https?://\S+$)", std::regex::icase);
-            ok = std::regex_match(Field("customTranslationEndpoint"), url);
-        }
-        else if (provider == "aliyun")
-        {
-            text = L"请填写 AccessKey ID 和 AccessKey Secret 后使用阿里云翻译";
-            ok = !Field("aliyunAccessKeyId").empty() && !Field("aliyunAccessKeySecret").empty();
-        }
-        else if (provider == "niutrans")
-        {
-            text = L"请填写 APP ID 和 API Key 后使用小牛翻译";
-            ok = !Field("niutransAppId").empty() && !Field("niutransApiKey").empty();
-        }
-        else
-        {
-            text = L"请填写 SecretId 和 SecretKey 后使用云端翻译";
-            ok = !Field("tencentTmtSecretId").empty() && !Field("tencentTmtSecretKey").empty();
-        }
-        warning->SetText(text);
-        warningBox->SetVisible(!ok);
-    }
-
-    void SyncProviderView()
-    {
-        for (auto &[name, box] : providerFields)
-            box->SetVisible(name == provider);
-        SyncWarning();
-    }
-
-    // setCandidateTranslationOptionsDisabled: the block greys out, its rows and fields stop
-    // taking input (the test button keeps working), 显示词性 and 只显示单条释义 turn aria-disabled.
-    void SetTranslationsEnabled(bool enabled)
-    {
-        translationOptions->SetDimmed(!enabled);
-        for (auto &dim : translationInputs)
-            dim->SetDisabled(!enabled);
-        showPosBlock->SetDisabled(!enabled);
-        singleSenseBlock->SetDisabled(!enabled);
-    }
-
-    void SyncMode(const std::string &mode)
-    {
-        const bool japanese = mode == "japanese";
-        for (auto &section : chineseSections)
-            section->SetVisible(!japanese);
-        japaneseSection->SetVisible(japanese);
-    }
 };
-
-// Section card that can be hidden (`hidden` attribute) without leaving its margin behind.
-std::shared_ptr<Hideable> AddHideableSection(PageBuilder &page, VisualPtr content, bool visible = true)
-{
-    auto section = std::make_shared<Section>(std::move(content));
-    section->SetMargin({0.0f, 0.0f, 0.0f, 18.0f});
-    auto box = std::make_shared<Hideable>(section, visible);
-    page.AddRaw(box, 0.0f);
-    return box;
-}
 
 // `.content-page-option`: column, margin-top 8px, items separated by .input-option-divider.
 std::shared_ptr<Column> OptionList(const std::vector<VisualPtr> &items, float marginTop = 8.0f)
@@ -1470,14 +750,6 @@ VisualPtr FrequencyRow(VisualPtr left, VisualPtr control)
     return Padded(std::make_shared<SettingRow>(std::move(left), std::move(control)), {0.0f, 10.0f, 0.0f, 10.0f});
 }
 
-// `.translation-language-row { padding: 14px 0; gap: 16px }`
-VisualPtr LanguageRow(std::wstring title, std::wstring description, VisualPtr control)
-{
-    auto left = SubBlock(std::move(title), std::move(description));
-    left->SetMargin({0.0f, 0.0f, 6.0f, 0.0f});
-    return Padded(std::make_shared<SettingRow>(left, std::move(control)), {0.0f, 14.0f, 0.0f, 14.0f});
-}
-
 // The expandable header (`.toggle-section-header`) with its master switch, and the details.
 struct ToggleSection
 {
@@ -1509,12 +781,6 @@ std::shared_ptr<Column> Col(std::initializer_list<VisualPtr> items, float gap = 
 std::shared_ptr<ToggleSwitch> Toggle(PageContext &context, const char *path)
 {
     return BindToggle(context, path);
-}
-
-VisualPtr WithMarginTop(VisualPtr visual, float top)
-{
-    visual->SetMargin({0.0f, top, 0.0f, 0.0f});
-    return visual;
 }
 
 std::vector<DropdownOption> BuiltinShuangpin()
@@ -1549,20 +815,6 @@ VisualPtr BuildInputPage(PageContext &context)
     HostServices *host = &context.host;
     PageBuilder page(L"输入");
 
-    // ---- 输入模式 ----
-    {
-        auto chinese = s->modeGroup->Add(L"中文", "chinese");
-        auto japanese = s->modeGroup->Add(L"日文", "japanese");
-        s->modeGroup->SetValue("chinese");
-        s->modeGroup->SetOnChanged([s, model](const std::string &mode) {
-            s->SyncMode(mode);
-            model->Update("input.mode", mode);
-        });
-        auto grid = std::make_shared<TwoColumns>(chinese, japanese);
-        page.AddSection(Col({MakeTitleBlock(L"输入模式", L"切换中文或日文输入，并保留各模式上次选择的方案"),
-                             WithMarginTop(grid, 12.0f)}));
-    }
-
     // ---- 输入方案 ----
     {
         auto quanpin = s->schemeGroup->Add(L"全拼", "quanpin");
@@ -1575,7 +827,7 @@ VisualPtr BuildInputPage(PageContext &context)
                             std::make_shared<Divider>(Divider::Kind::Option), wubi},
                            8.0f);
         options->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
-        s->chineseSections.push_back(AddHideableSection(page, Col({MakeTitle(L"输入方案"), options})));
+        page.AddSection(Col({MakeTitle(L"输入方案"), options}));
     }
 
     // ---- 双拼方案 ----
@@ -1585,7 +837,7 @@ VisualPtr BuildInputPage(PageContext &context)
         settings.minWidth = 110.0f;
         settings.menuMinWidth = 110.0f;
         s->shuangpin = BindDropdown(context, "input.shuangpin_schema", BuiltinShuangpin(), settings);
-        s->chineseSections.push_back(AddHideableSection(page, MakeRow(L"双拼方案", L"", s->shuangpin)));
+        page.AddSection(MakeRow(L"双拼方案", L"", s->shuangpin));
     }
 
     // ---- 自定义双拼 ----
@@ -1632,7 +884,7 @@ VisualPtr BuildInputPage(PageContext &context)
         row->SetAlign(Row::Align::Start);
         row->Add(left, 1.0f);
         row->Add(actions);
-        s->chineseSections.push_back(AddHideableSection(page, row));
+        page.AddSection(row);
     }
 
     // ---- 五笔方案 ----
@@ -1650,8 +902,7 @@ VisualPtr BuildInputPage(PageContext &context)
             if (auto toggle = weakZ.lock())
                 toggle->SetChecked(model->GetString("input.wubi_z_mode") == "wildcard");
         });
-        s->chineseSections.push_back(AddHideableSection(
-            page,
+        page.AddSection(
             Col({MakeRow(L"五笔方案", L"", scheme),
                  ItemSetting(L"拼音混输", L"同一串字母同时给五笔码表和全拼，五笔候选在前",
                              Toggle(context, "input.wubi_mixed_pinyin"), true, false),
@@ -1663,24 +914,7 @@ VisualPtr BuildInputPage(PageContext &context)
                  ItemSetting(L"第五码将首选上屏",
                              L"完整四码后再敲字母时上屏首选，并把该字母留作下一组合开头；关闭只在拼音混输开启时生效，"
                              L"这个字母并入混输串；混输关闭时仍按顶字上屏，不会丢字",
-                             Toggle(context, "input.wubi_fifth_code_top_commit"), false, true)})));
-    }
-
-    // ---- 日语方案 ----
-    {
-        auto romaji = s->japaneseGroup->Add(L"罗马音", "romaji");
-        s->japaneseGroup->SetValue("romaji");
-        s->japaneseGroup->SetOnChanged([model](const std::string &value) {
-            if (value == "romaji")
-                model->Update("input.japanese_schema", value);
-        });
-        auto options = Col({romaji}, 8.0f);
-        options->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
-        s->japaneseSection =
-            AddHideableSection(page,
-                               Col({MakeTitle(L"日语方案"), options,
-                                    Description(L"直接输入罗马音，提供平假名、片假名及日语词库候选", 10.0f)}),
-                               false);
+                             Toggle(context, "input.wubi_fifth_code_top_commit"), false, true)}));
     }
 
     // ---- 输入纠错 ----
@@ -1726,149 +960,6 @@ VisualPtr BuildInputPage(PageContext &context)
                  Padded(MakeSubTitle(L"韵母"), {0.0f, 2.0f, 0.0f, 2.0f}), s->fuzzyRules[1], s->fuzzyHint});
         auto section = MakeToggleSection(L"模糊音", details);
         page.AddSection(Col({std::make_shared<SettingRow>(section.expander, master), section.details}));
-    }
-
-    // ---- 候选词翻译 ----
-    {
-        auto master = std::make_shared<ToggleSwitch>(false);
-        auto showPos = BindToggle(context, "general.candidate_translation_show_pos");
-        s->showPosBlock = std::make_shared<Dimmable>(showPos, 1.0f);
-        auto singleSense = BindToggle(context, "general.candidate_translation_single_sense");
-        s->singleSenseBlock = std::make_shared<Dimmable>(singleSense, 1.0f);
-        Dropdown::Options language;
-        language.minWidth = 140.0f;
-        language.menuMinWidth = 140.0f;
-        auto provider = BindDropdown(context, "translation.provider",
-                                     Options({{"bilibili", L"哔哩哔哩"},
-                                              {"tencent", L"腾讯云"},
-                                              {"aliyun", L"阿里云"},
-                                              {"niutrans", L"小牛翻译"},
-                                              {"custom", L"自定义 DeepLX"}}),
-                                     language, ValueKind::String, [s](const std::string &value) {
-                                         s->provider = value;
-                                         s->SyncProviderView();
-                                     });
-        auto target = BindDropdown(context, "tencent_tmt.target_language",
-                                   Options({{"en", L"英语"},
-                                            {"fr", L"法语"},
-                                            {"ja", L"日语"},
-                                            {"es", L"西班牙语"},
-                                            {"ru", L"俄语"},
-                                            {"de", L"德语"},
-                                            {"ko", L"韩语"},
-                                            {"th", L"泰语"},
-                                            {"vi", L"越南语"},
-                                            {"it", L"意大利语"}}),
-                                   language);
-        // pointer-events: none on the rows and grids while the master switch is off.
-        auto blockInput = [s](VisualPtr visual) {
-            auto dim = std::make_shared<Dimmable>(std::move(visual), 1.0f);
-            s->translationInputs.push_back(dim);
-            return dim;
-        };
-        auto heading = [](std::wstring title, std::wstring description) {
-            auto block = MakeTitleBlock(std::move(title), std::move(description));
-            block->SetMargin({0.0f, 14.0f, 0.0f, 0.0f});
-            return block;
-        };
-        auto field = [s, model](const char *id, const char *path, std::wstring label, std::wstring placeholder,
-                                bool secret) {
-            auto f = std::make_shared<ApiField>(std::move(label), std::move(placeholder), secret, false);
-            const std::string configPath = path;
-            f->SetOnCommit([s, model, configPath](const std::wstring &text) {
-                model->Update(configPath, Narrow(text));
-                s->SyncWarning();
-            });
-            s->fields[id] = f;
-            return f;
-        };
-        auto grid = [](std::vector<std::pair<VisualPtr, bool>> items) {
-            auto g = std::make_shared<FieldGrid>();
-            for (const auto &[item, wide] : items)
-                g->Add(item, wide);
-            g->SetMargin({0.0f, 14.0f, 0.0f, 0.0f});
-            return g;
-        };
-
-        auto tencent =
-            Col({heading(L"腾讯云 API 凭据", L"用于在线机器翻译，凭据仅保存在本机配置文件中"),
-                 blockInput(grid(
-                     {{field("tencentTmtSecretId", "tencent_tmt.secret_id", L"SecretId", L"AKID...", false), false},
-                      {field("tencentTmtSecretKey", "tencent_tmt.secret_key", L"SecretKey", L"SecretKey", true),
-                       false}}))});
-        auto aliyun =
-            Col({heading(L"阿里云 API 凭据", L"在阿里云控制台「AccessKey 管理」中查看，凭据仅保存在本机配置文件中"),
-                 blockInput(grid(
-                     {{field("aliyunAccessKeyId", "aliyun_mt.secret_id", L"AccessKey ID", L"LTAI...", false), false},
-                      {field("aliyunAccessKeySecret", "aliyun_mt.secret_key", L"AccessKey Secret", L"AccessKey Secret",
-                             true),
-                       false}}))});
-        auto niutrans =
-            Col({heading(L"小牛翻译 API 凭据", L"在“控制台—>API应用”中查看，凭据仅保存在本机配置文件中"),
-                 blockInput(grid({{field("niutransAppId", "niutrans.app_id", L"APP ID", L"应用唯一标识", false), false},
-                                  {field("niutransApiKey", "niutrans.apikey", L"API Key", L"apikey", true), false}}))});
-        auto custom = Col({heading(L"自定义 DeepLX 服务", L"填写完整的 POST 接口地址；API Key 可留空"),
-                           blockInput(grid({{field("customTranslationEndpoint", "custom_translation.endpoint",
-                                                   L"接口地址", L"https://example.com/translate", false),
-                                             true},
-                                            {field("customTranslationApiKey", "custom_translation.api_key",
-                                                   L"API Key（可选，以 Bearer Token 发送）", L"留空表示不鉴权", true),
-                                             true}}))});
-        std::vector<DropdownOption> bilibiliModels;
-        for (const auto &info : BilibiliTranslation::Models())
-            bilibiliModels.push_back({info.label, info.id});
-        Dropdown::Options modelWidth;
-        modelWidth.minWidth = 240.0f;
-        modelWidth.menuMinWidth = 240.0f;
-        auto bilibiliModel = BindDropdown(context, "bilibili_translate.model", std::move(bilibiliModels), modelWidth);
-        auto bilibili = Col(
-            {heading(L"哔哩哔哩 Index-Translate",
-                     L"哔哩哔哩开源翻译模型的免费接口，无需注册或填写凭据；本地词库未命中的候选词会发送到 "
-                     L"index-translate.bilibili.com 翻译"),
-             std::make_shared<Divider>(Divider::Kind::Option),
-             blockInput(LanguageRow(L"翻译模型", L"默认 2B；更大的模型译文通常更准确，响应可能稍慢", bilibiliModel))});
-        s->providerFields["bilibili"] = std::make_shared<Hideable>(bilibili, true);
-        s->providerFields["tencent"] = std::make_shared<Hideable>(tencent, false);
-        s->providerFields["aliyun"] = std::make_shared<Hideable>(aliyun, false);
-        s->providerFields["niutrans"] = std::make_shared<Hideable>(niutrans, false);
-        s->providerFields["custom"] = std::make_shared<Hideable>(custom, false);
-
-        TextStyle warningStyle;
-        warningStyle.size = kFontCaption;
-        s->warning = std::make_shared<Label>(L"请填写 SecretId 和 SecretKey 后使用云端翻译", warningStyle);
-        s->warning->SetColor(Hex(0xD7A64A));
-        s->warning->SetMargin({0.0f, 10.0f, 0.0f, 0.0f});
-        s->warningBox = std::make_shared<Hideable>(s->warning, true);
-        s->credentialTest = std::make_unique<CredentialTest>(
-            context, [s]() { return "translation." + s->provider; }, [s]() { return s->TestConfig(); },
-            [s]() -> Json { return s->TestConfig(); });
-
-        auto options = Col(
-            {std::make_shared<Divider>(Divider::Kind::Option),
-             blockInput(LanguageRow(L"显示词性", L"显示译文中的 n.、v. 等词性标记，关闭后仅显示释义", s->showPosBlock)),
-             std::make_shared<Divider>(Divider::Kind::Option),
-             blockInput(LanguageRow(L"只显示单条释义", L"每个候选只显示第一条译文释义；Ctrl+Enter 仍可选择全部释义上屏",
-                                    s->singleSenseBlock)),
-             std::make_shared<Divider>(Divider::Kind::Option),
-             blockInput(LanguageRow(L"在线翻译服务",
-                                    L"默认使用免费的哔哩哔哩 Index-Translate；也可使用腾讯云、阿里云、小牛翻译、"
-                                    L"或自己部署的 DeepLX 兼容接口",
-                                    provider)),
-             std::make_shared<Divider>(Divider::Kind::Option),
-             blockInput(LanguageRow(L"目标语种", L"英语优先使用本地词库；本地未命中时使用所选在线服务", target)),
-             std::make_shared<Divider>(Divider::Kind::Option), s->providerFields["bilibili"],
-             s->providerFields["tencent"], s->providerFields["aliyun"], s->providerFields["niutrans"],
-             s->providerFields["custom"], s->warningBox, s->credentialTest->View()});
-        s->translationOptions = std::make_shared<OpacityBox>(options);
-        s->translationOptions->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
-        master->SetOnChanged([s, model](bool on) {
-            model->Update("general.candidate_translations", on);
-            s->SetTranslationsEnabled(on);
-        });
-        page.AddSection(
-            Col({MakeRow(L"候选词翻译", L"在候选窗口中显示中文与所选语种的互译，每项最多两个简短释义", master),
-                 s->translationOptions}));
-        s->translationsToggle = master;
     }
 
     // ---- 以词定字 ----
@@ -2039,18 +1130,9 @@ VisualPtr BuildInputPage(PageContext &context)
                           L"本地生成，下载模型后可用：一并接入该模型的全部能力——解码时按字级搭配分选出更准的首选，"
                           L"并把搭配紧密的整句提到前面，以所选模型自己的来源行显示（万象〔万象〕、八股文〔"
                           L"八股〕、白霜〔墨奇〕）"),
-                 s->collocationToggle),
-             // 这一节里唯一联网的一项。它跟 AI 联想无关：不要 Token，也不用选服务商，
-             // 默认还开着，所以必须留一个能点得到的地方。
-             FrequencyRow(
-                 SubBlock(L"云候选",
-                          L"联网，把当前的全拼（双拼会先还原成全拼，日文输入时是罗马字）发送到 Google 的 inputtools "
-                          L"服务换取一个候选。对方会收到拼音、你的 IP 地址和请求元数据，不会收到已上屏的文字、"
-                          L"词库或设置。默认开启，无需账号；需要走代理时在「高级」页设置，详见 PRIVACY.md"),
-                 Toggle(context, "general.cloud_candidates"))});
+                 s->collocationToggle)});
         content->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
-        page.AddSection(
-            Col({MakeTitleBlock(L"整句与云候选", L"输入多个拼音音节时，额外提供整句或云端给出的候选"), content}));
+        page.AddSection(Col({MakeTitleBlock(L"整句候选", L"输入多个拼音音节时，额外提供整句候选"), content}));
     }
 
     // ---- 拼音方案调频 ----
@@ -2080,13 +1162,9 @@ VisualPtr BuildInputPage(PageContext &context)
     // ---- Snapshot -> page (config-sync.ts) ----
     context.OnConfig([s, state, model, host, &context]() {
         (void)state;
-        const std::string mode = model->GetString("input.mode") == "japanese" ? "japanese" : "chinese";
-        s->modeGroup->SetValue(mode);
-        s->SyncMode(mode);
         const std::string schema = model->GetString("input.schema");
         if (schema == "quanpin" || schema == "shuangpin" || schema == "wubi")
             s->schemeGroup->SetValue(schema);
-        s->japaneseGroup->SetValue("romaji");
 
         // Custom shuangpin schemas follow the built-in ones; broken ones are listed greyed out.
         if (const Json *schemas = model->Find("input.custom_shuangpin_schemas"); schemas && schemas->is_array())
@@ -2153,26 +1231,6 @@ VisualPtr BuildInputPage(PageContext &context)
                 rules->SetDisabled(!fuzzy->get<bool>());
             s->fuzzyHint->SetVisible(!fuzzy->get<bool>());
         }
-
-        if (const Json *translations = model->Find("general.candidate_translations");
-            translations && translations->is_boolean())
-        {
-            s->translationsToggle->SetChecked(translations->get<bool>());
-            s->SetTranslationsEnabled(translations->get<bool>());
-        }
-        const std::string provider = model->GetString("translation.provider");
-        s->provider = provider == "aliyun" || provider == "niutrans" || provider == "custom" || provider == "bilibili"
-                          ? provider
-                          : "tencent";
-        s->fields["tencentTmtSecretId"]->SetText(Widen(model->GetString("tencent_tmt.secret_id")));
-        s->fields["tencentTmtSecretKey"]->SetText(Widen(model->GetString("tencent_tmt.secret_key")));
-        s->fields["aliyunAccessKeyId"]->SetText(Widen(model->GetString("aliyun_mt.secret_id")));
-        s->fields["aliyunAccessKeySecret"]->SetText(Widen(model->GetString("aliyun_mt.secret_key")));
-        s->fields["niutransAppId"]->SetText(Widen(model->GetString("niutrans.app_id")));
-        s->fields["niutransApiKey"]->SetText(Widen(model->GetString("niutrans.apikey")));
-        s->fields["customTranslationEndpoint"]->SetText(Widen(model->GetString("custom_translation.endpoint")));
-        s->fields["customTranslationApiKey"]->SetText(Widen(model->GetString("custom_translation.api_key")));
-        s->SyncProviderView();
 
         // Lattice language model row. Server 映射着 sc.lm 时删除只留标记（deletePending），
         // 下载按钮换成「重启输入法」，重启后 Server 在映射前把文件删掉。

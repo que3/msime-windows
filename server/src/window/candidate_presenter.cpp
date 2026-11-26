@@ -4,7 +4,6 @@
 #include "defines/defines.h"
 #include "defines/globals.h"
 #include "global/globals.h"
-#include "ipc/candidate_translation_policy.h"
 #include "ipc/event_listener.h"
 #include "ipc/ipc.h"
 #include "log/candidate_diag_log.h"
@@ -333,7 +332,6 @@ void CandidatePresenter::ApplySkin()
 std::uint64_t CandidatePresenter::FillItemsFromUi()
 {
     const Global::CandidatePageSnapshotPtr page = Global::LoadCandidatePageSnapshot();
-    const bool translationsEnabled = GetConfiguredCandidateTranslationsEnabled();
     std::vector<msimeui::CandidateList::Item> items;
     items.reserve(page->page_views.size());
     std::vector<CandidateSkinScene::PageWord> words;
@@ -346,23 +344,6 @@ std::uint64_t CandidatePresenter::FillItemsFromUi()
         item.label = std::to_wstring(i + 1);
         item.text = words.back().text + words.back().badge;
         item.annotation = string_to_wstring(view.annotation);
-        if (translationsEnabled)
-        {
-            // 逐段转成 UTF-16 再拼起来，区间按拼出来的串计。
-            for (const auto &segment : FanyImeIpc::SegmentTranslationGloss(view.translation))
-            {
-                const std::wstring text = string_to_wstring(segment.text);
-                if (segment.kind != FanyImeIpc::TranslationSegmentKind::Text)
-                {
-                    item.translationRuns.push_back({static_cast<UINT32>(item.translation.size()),
-                                                    static_cast<UINT32>(text.size()),
-                                                    segment.kind == FanyImeIpc::TranslationSegmentKind::Separator
-                                                        ? msimeui::CandidateList::TextRunRole::Delimiter
-                                                        : msimeui::CandidateList::TextRunRole::Secondary});
-                }
-                item.translation += text;
-            }
-        }
         items.push_back(std::move(item));
     }
     ignoreSelectionCallback_ = true;
@@ -1078,7 +1059,7 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
         impl_->root->InvalidateArrange();
         impl_->root->ArrangeInLayout({0.0f, 0.0f, widthDip, heightDip});
     };
-    // Late additions to the page (translations, cloud/AI/English merges) change
+    // Late additions to the page (AI/English merges) change
     // the card's size between two frames of the same input, and the eye reads
     // that as flicker even though every frame is complete. For one input
     // (preedit + caret + page) the card therefore only grows; it shrinks back

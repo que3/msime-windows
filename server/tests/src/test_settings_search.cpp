@@ -63,10 +63,10 @@ RowBuilder SampleTree()
     RowBuilder builder;
     builder.Add("input", L"输入", L"候选框最大高度", L"调整候选窗显示的行数上限");
     builder.Add("input", L"输入", L"候选框最小宽度", L"候选窗在窄屏上的最小宽度");
-    builder.Add("input", L"输入", L"云候选同步", L"把云端的候选合入本地结果");
+    builder.Add("input", L"输入", L"整句候选排序", L"把整句候选排到本地结果前面");
     builder.Add("appearance", L"外观", L"界面缩放比例", L"整个设置窗口的缩放");
     builder.Add("appearance", L"外观", L"候选窗圆角", L"候选窗四角的圆角半径");
-    builder.Add("ai-settings", L"AI 与云联想", L"服务端点", L"用于云联想的接口地址");
+    builder.Add("ai-settings", L"AI 联想", L"服务端点", L"用于 AI 联想的接口地址");
     return builder;
 }
 } // namespace
@@ -101,19 +101,19 @@ TEST_CASE(SettingsSearchFallsBackToDescription)
 TEST_CASE(SettingsSearchPrefersTitleOverDescription)
 {
     RowBuilder tree;
-    tree.Add("a", L"甲", L"标题里有云联想", L"");
-    tree.Add("b", L"乙", L"无关标题", L"描述里也提到云联想");
-    const auto hits = SearchSettings(tree.entries, L"云联想");
+    tree.Add("a", L"甲", L"标题里有整句联想", L"");
+    tree.Add("b", L"乙", L"无关标题", L"描述里也提到整句联想");
+    const auto hits = SearchSettings(tree.entries, L"整句联想");
     REQUIRE_EQ(hits.size(), size_t{2});
-    REQUIRE_EQ(hits[0].title, L"标题里有云联想");
+    REQUIRE_EQ(hits[0].title, L"标题里有整句联想");
     REQUIRE_EQ(hits[1].title, L"无关标题");
 }
 
 TEST_CASE(SettingsSearchIgnoresAsciiCaseAndFullWidthForms)
 {
     RowBuilder tree;
-    tree.Add("ai", L"AI 与云联想", L"AI 服务端点", L"");
-    tree.Add("ai", L"AI 与云联想", L"模型选择", L"");
+    tree.Add("ai", L"AI 联想", L"AI 服务端点", L"");
+    tree.Add("ai", L"AI 联想", L"模型选择", L"");
     // Lower-case ASCII finds an upper-case title.
     const auto ascii = SearchSettings(tree.entries, L"ai");
     REQUIRE_EQ(ascii.size(), size_t{1});
