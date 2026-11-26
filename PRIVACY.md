@@ -16,7 +16,7 @@ Every claim below is checkable against this repository. Where a default matters,
 
 **Voice input requires a token you supply.** `[voice_input] voice_input` ships as `true` with a placeholder ASR token, so the hotkeys do nothing over the network until a real token is entered. Once configured, recorded audio is uploaded to the configured endpoint — Doubao (`wss://openspeech.bytedance.com/...`), OpenAI, SiliconFlow or Groq. If text polishing is enabled, the returned transcript is additionally sent to the configured Chat Completions endpoint.
 
-**The update check runs only when you press the button.** 设置 → 关于 → 检查更新 fetches `https://msime.app/update.json` and compares the version. There is no background or scheduled update check, and the request carries no identifier beyond the IP address and a cache-busting timestamp.
+**The update check runs only when you press the button, unless you turn automatic downloads on.** 设置 → 关于 → 检查更新 fetches the latest release of this project from the GitHub Releases API (`https://api.github.com/repos/que3/msime-windows/releases/latest`) and compares the version. When a newer release exists and GitHub publishes a SHA-256 for its installer, the same click downloads that installer from the release on github.com, verifies the SHA-256 and opens it; nothing is installed without the Windows elevation prompt and the setup wizard. There is no background or scheduled update check unless you enable 自动下载更新 (`appearance.auto_download_update`, off by default), which makes the Server repeat the same request every six hours while it runs. The request carries no identifier beyond the IP address and a `User-Agent` naming the program. No other host is contacted for updates.
 
 ## No telemetry
 
