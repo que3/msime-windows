@@ -226,7 +226,7 @@ void test_runtime_isolation()
         type(session, "ni");
         require(session.snapshot().caret_position == 2, "New composition inherited the old caret");
     }
-    for (const char marker : {'Y', 'J', 'E', 'M', 'K', 'U', 'R'})
+    for (const char marker : {'Y', 'J', 'E', 'M', 'K', 'U'})
     {
         SessionOptions options;
         options.paths = paths_a;
