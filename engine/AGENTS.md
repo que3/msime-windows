@@ -6,9 +6,17 @@
 
 `helpcode/` 负责辅助码。`voice/` 是可选语音模块，规则见 `voice/AGENTS.md`；导入的 Windows 独立程序位于 `voice/platforms/windows/`，默认不构建，也不进入公共库目标。词库不在本目录内，由 `product-lock.json` 钉住的发布产物在构建时下载。
 
+## 本 fork 的例外：DLL 用到的契约不许改
+
+「一等代码、直接改」这条在本 fork（`que3/msime-windows`）有一个例外。安装包里的 TSF DLL 是上游官方 v0.14.1 已签名的原文件，它是按那一版的 `contracts/` 头文件编出来的，本 fork 换不了它。所以：
+
+- `contracts/` 里 DLL 也在用的头文件不许改线格式（opcode 编号、能力位、结构体布局、payload 语义）：`windows_ipc.h`、`ipc_negotiation.h`、`ipc_protocol_limits.h`、`temporary_japanese_input.h`、`trilingual_input.h`、`voice_composition_pipe.h`、`key_chord.h`、`input_state_shortcuts.h`、`mid_sentence_helpcode.h`、`direct_helpcode.h`、`v_mode_input.h`、`uiless_page.h`、`preedit_caret_map.h`、`candidate_digit_key.h`、`date_time_input.h`、`enumeration_comma.h`、`dictionary_lookup_keys.h`、`punctuation/` 等。那两个日语头文件虽然 Server 已经不再 include，也要原样留着。
+- `contracts/webview/`（设置窗口内部的消息契约，DLL 不用）可以改，改了用 `python contracts/webview/generate.py` 重新生成 `schema.h` / `schema.js` 并同步 `fixtures.json`。
+- 日语输入（`japanese/`、日文罗马字方案、日语候选来源、`LocalInputMode::TemporaryJapanese`）、云候选和候选词翻译已从引擎里删除，不要按上游文档里的描述去找它们。与 AI 联想共用的异步查询管线（`online_query()` / `OnlineRequestGuard`）还在，用来判断这次输入该不该发请求、返回时输入是否已变。
+
 ## 构建与测试
 
-产品构建通过 `server/CMakeLists.txt` 的 `add_subdirectory` 引入本目录，所以**改了引擎最省事的验证是跑 server 的构建与测试**，那也是 CI 实际走的路径。
+产品构建通过 `server/CMakeLists.txt` 的 `add_subdirectory` 引入本目录，所以**改了引擎最省事的验证是跑 server 的构建与测试**，那也是上游 CI 实际走的路径（本 fork 没有运行那套 CI，在本地跑）。
 
 要单独构建（迭代引擎本身时快得多）：
 
@@ -63,7 +71,7 @@ ctest --test-dir build --output-on-failure --timeout 20
 
 ## 数据
 
-`msime.db`、`english.db`、`others.db`、`dict_japanese.dat` 都来自 `product-lock.json` 钉住的词库 Release，构建时下载；建库流水线不在本仓库内。查询侧用的格式契约是 `contracts/dictionary/format.json`，改它等于改一个已经发布的词库的读法，务必确认锁住的那一版词库仍然符合新规则。
+`msime.db`、`english.db`、`others.db` 都来自 `product-lock.json` 钉住的词库 Release，构建时下载；建库流水线不在本仓库内。日语整句模型 `dict_japanese.dat` 已随日语输入移除，不再下载也不再读取；`msime.db` 里的 `japanese_lexicon` 表还在库里，但没有代码查询它。查询侧用的格式契约是 `contracts/dictionary/format.json`，改它等于改一个已经发布的词库的读法，务必确认锁住的那一版词库仍然符合新规则。
 
 ## 提交
 

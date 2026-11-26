@@ -1,5 +1,7 @@
 # 后端 HTTP 协议 v1
 
+> **本 fork（`que3/msime-windows`）说明。** 这是上游为自建后端 MSIME-Backend 定义的契约，随引擎一起继承下来。本 fork 的产品不使用它：仓库里没有任何代码读取 `protocol.json`，Server 也不连接任何这样的后端。其中的云候选、翻译、云端转写和豆包实时语音在本 fork 里都已移除；AI 联想与语音润色直接连用户填写的 OpenAI 兼容或 Claude 接口。下文保留原样，仅供对照上游。
+
 `protocol.json` 是 MSIME-Backend 和各平台客户端的权威 HTTP 契约，统一定义路径、鉴权、限制、JSON 示例及异步结果约束。共通服务独立于 Windows 命名管道宿主，本地输入行为仍由 Engine 负责。
 
 首版 API 包含云候选、用于联想与润色的非流式 Chat Completions、DeepLX 兼容翻译和 multipart WAV 转写；实时语音通过独立的 WebSocket 入口传输豆包二进制帧。`/v1/capabilities` 明确报告功能是否启用。清单注明了可选的供应商提示字段。未启用的功能明确返回错误，不自动切换到其他网络地址。

@@ -81,6 +81,25 @@ and in the multi-syllable branch of `MatrixSearch::get_lpis`, items equal to the
 candidate are dropped before deduplication, so a better-scored duplicate of a dropped item no longer
 writes `lma_buf[-1]` (crashed the Server on shuangpin `zjle`, i.e. `zan'l`).
 
+## What the fork `que3/msime-windows` removed
+
+The fork is based on `metasequoiaime/MSIME-Windows` at tag `v0.14.1` and changed this directory
+further. These are deliberate removals, not drift:
+
+- Japanese input: `japanese/` in full, `providers/japanese_candidate_provider.*`,
+  `schemes/japanese_romaji_scheme.*`, the romaji scheme type, the temporary Japanese local mode and
+  their tests. The engine no longer opens `dict_japanese.dat`.
+- The cloud-candidate branch of the asynchronous candidate pipeline. `online_query()` and
+  `OnlineRequestGuard` remain; AI suggestions use them to decide whether a request should be sent and
+  whether the input changed before the reply arrived.
+- The reading of `custom_translations.txt` and the candidate-translation glosses.
+
+Two things were deliberately **not** touched. The headers under `contracts/` that the TSF DLL also
+uses, including `temporary_japanese_input.h` and `trilingual_input.h`, keep their wire format,
+because the fork ships the unmodified, officially signed upstream v0.14.1 DLL. And the sources under
+`voice/` are unchanged: the Server simply no longer links the cloud transcription and polishing
+classes.
+
 ## Why this file and not `product-lock.json`
 
 The engine used to be pinned by a gitlink, and `product-lock.json` recorded the commit so CI could
@@ -103,7 +122,9 @@ prose) rewritten to describe a directory rather than a repository.
 **Non-Windows platform code**
 
 - `voice/third_party/whisper.cpp/` and the whisper provider (worker, header, test) — roughly 36 MB of
-  local-inference ASR. This product's voice input uses cloud ASR; nothing here built or shipped it.
+  local-inference ASR. At the time of the import this product's voice input used cloud ASR; nothing
+  here built or shipped it. (The fork `que3/msime-windows` has since dropped cloud ASR and recognizes
+  on the local machine through sherpa-onnx in `server/`; see the next section.)
 - `voice/examples/macos/` — a standalone macOS host application.
 
 Portable `if(APPLE)` / `elseif(WIN32)` / `else()` guards inside the surviving sources were left

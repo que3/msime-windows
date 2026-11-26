@@ -2,6 +2,8 @@
 
 These headers are independently consumable C++17 contracts. Including them does not link the input engine, start threads, access dictionaries, or require any third-party code. The TSF text service consumes only these headers; the server consumes the same source by linking the engine. Both live in this repository — `windows/` and `server/` — and so does the engine, so one commit covers all three and there is no pin to keep in step.
 
+> **Fork note (`que3/msime-windows`).** In this fork the wire contract is frozen at upstream `v0.14.1`: the installer ships the unmodified, officially signed upstream TSF DLL, which was compiled against these headers and cannot be rebuilt. Do not change opcode numbers, capability bits, structure layouts or payload semantics in any header the DLL uses. Only `webview/` (the settings-window message schema, not used by the DLL) may change. The sections below on the trilingual cycle and temporary Japanese long vowels describe wire features the DLL still implements; the fork's Server no longer declares the `TrilingualCycle` and `TemporaryJapaneseLongVowel` capability bits and always reports input mode `"0"`, because Japanese input was removed on the Server side.
+
 `windows_ipc.h` owns the wire layouts, pipe names and opcodes. `voice_composition_pipe.h` owns voice framing. `uiless_page.h` owns the candidate-page payload for UI-less (host-drawn) clients. Consumers may wrap these headers but must not duplicate their definitions.
 
 `punctuation/policy.json` is the source of truth for the ASCII punctuation keys and their Chinese

@@ -24,5 +24,8 @@ model at all.
 ## Whisper models
 
 There are none. Local Whisper inference was removed when the engine was vendored into this
-repository -- this product transcribes through a cloud provider. See
-[UPSTREAM.md](../../../UPSTREAM.md).
+repository; see [UPSTREAM.md](../../../UPSTREAM.md). At that time the product transcribed through a
+cloud provider. In the fork `que3/msime-windows` it no longer does: recognition runs on the local
+machine with sherpa-onnx models that the settings window downloads on request. Those models, the
+runtime and the voice-activity model used with them are not stored in this directory; they are
+pinned in `server/src/voice-input/local_asr_catalog.h`.

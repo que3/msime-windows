@@ -17,8 +17,11 @@ flowchart TD
     Ime --> Providers[Candidate providers]
     Providers --> Dictionaries[User working dictionaries]
     Providers --> Decoder[PinyinDecoder serialized service]
-    Providers --> Japanese[Immutable Japanese model by resource path]
 ```
+
+Upstream also had a Japanese candidate provider with its own sentence model. The fork
+`que3/msime-windows` removed Japanese input, so that provider, the romaji scheme and the model
+cache are gone from this tree.
 
 `InputSession` remains the compatibility/advanced interface for existing hosts. Its raw
 sequence setters and engine-key methods are not part of the new `Session` API. Existing
@@ -38,8 +41,9 @@ decoder's existing position validation. Other profiles leave this character unha
 `MoveLeft`, `MoveRight`, `MoveHome`, `MoveEnd` and `DeleteForward` are composition
 commands. `character` inserts at the session-owned caret; `Backspace` erases before it.
 Snapshots append `editing_text` (the ASCII source input, preserving case) and
-`caret_position` (its byte offset). These are distinct from rendered preedit, notably
-for Japanese romaji conversion. Hosts render the snapshot instead of rewriting raw input.
+`caret_position` (its byte offset). These are distinct from rendered preedit (upstream's
+Japanese romaji conversion, removed in this fork, was the clearest case). Hosts render the
+snapshot instead of rewriting raw input.
 Movement alone preserves candidate/request identity; mutations invalidate online requests
 even when subsequent edits restore identical spelling. Selection places the caret at the
 end of any unconsumed suffix; cancel and scheme changes reset it. Local-mode markers
@@ -50,7 +54,7 @@ Empty-composition movement is unhandled so normal host navigation can proceed.
 preedit. It persists through the session's user journal and working dictionaries, then refreshes
 the snapshot. Explicit pinning works even when automatic learning is disabled. Pinyin (including
 shuangpin canonical keys), Wubi and English dictionary candidates use their existing ranking
-policy; generated, expressive, online and Japanese candidates are unhandled. English pinning
+policy; generated, expressive and online candidates are unhandled. English pinning
 changes dictionary order within the existing mixed/temporary-mode layout, so it does not move
 an English completion ahead of the temporary mode's raw-text entry. Invalid indices are unhandled;
 a failed write returns a handled result with a diagnostic and no commit. Hosts serialize this
@@ -131,9 +135,8 @@ File names and helpcode scheme mappings come from generated `contracts/assets/as
 ## Isolation and lifetime
 
 A host serializes calls on each session. Different sessions may run concurrently and can
-use different paths, profiles and helpcode schemes. Profiles are owned values, helpcode
-maps are immutable per-session values, and the Japanese model cache is keyed by resource
-path with weak ownership. Unused or failed models are not held forever by a global future.
+use different paths, profiles and helpcode schemes. Profiles are owned values and helpcode
+maps are immutable per-session values.
 `set_helpcode_schema()` affects only that session. Legacy static `select_helpcode_schema()`
 changes the default for subsequently created sessions; it no longer changes live sessions.
 
@@ -168,7 +171,7 @@ session is rejected even if the two sessions contain identical input.
 
 The root CTest targets include public-header compilation, two independent resource/user
 layouts, per-session helpcodes and punctuation, local query paths, concurrent sessions,
-Japanese model path isolation, real Google Pinyin model interleaving/concurrency,
+real Google Pinyin model interleaving/concurrency,
 per-path sharing and missing-model degradation of the kenlm trigram, Unicode
 resource paths, user phrase replay, return to a previous generation and failed replay
 preserving old working data. Existing candidate, learning, temporary-mode and online tests
