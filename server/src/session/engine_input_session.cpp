@@ -403,6 +403,11 @@ std::optional<metasequoia::OnlineQuery> EngineInputSession::online_query() const
     return session_.online_query();
 }
 
+bool EngineInputSession::online_query_is_current(const metasequoia::OnlineQuery &query) const
+{
+    return session_.online_query_is_current(query);
+}
+
 bool EngineInputSession::apply_online_candidate(const metasequoia::OnlineQuery &query, std::string candidate,
                                                 CandidateSource source)
 {

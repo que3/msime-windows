@@ -708,6 +708,12 @@ std::optional<OnlineQuery> InputSession::online_query() const
     return query;
 }
 
+bool InputSession::online_query_is_current(const OnlineQuery &query) const
+{
+    const auto current = online_query();
+    return current.has_value() && online_requests_.matches(*current, query) && current->ai_eligible;
+}
+
 bool InputSession::apply_online_candidate(const OnlineQuery &query, std::string candidate, CandidateSource source)
 {
     if (candidate.empty() || source != CandidateSource::AiSuggestion)

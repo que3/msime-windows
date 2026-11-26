@@ -117,6 +117,10 @@ class InputSession
     LocalInputMode local_input_mode() const;
     void set_local_date_time_provider(std::function<local_modes::LocalDateTime()> provider);
     std::optional<OnlineQuery> online_query() const;
+    // 异步结果回来时的过期判定：query 是发请求那一刻 online_query() 的返回值，原样带回。只有它仍然
+    // 属于本会话的当前组合（会话、代数、身份、查询串、切分都没变）且这次输入仍适合 AI 联想时为真。
+    // 不改动候选：AI 结果显示在候选窗的第二行，由前端自己保存。
+    bool online_query_is_current(const OnlineQuery &query) const;
     bool apply_online_candidate(const OnlineQuery &query, std::string candidate, CandidateSource source);
 
     SchemeType scheme_type() const;

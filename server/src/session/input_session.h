@@ -148,6 +148,8 @@ class IInputSession
         const std::string &selected_canonical_pinyin, SchemeType selected_scheme = SchemeType::Quanpin) = 0;
     virtual CloudQueryState get_cloud_query_state() const = 0;
     virtual std::optional<metasequoia::OnlineQuery> online_query() const = 0;
+    // query 是发请求时 online_query() 的返回值；仍属于当前组合且适合 AI 联想时为真，不改动候选。
+    virtual bool online_query_is_current(const metasequoia::OnlineQuery &query) const = 0;
     virtual bool apply_online_candidate(const metasequoia::OnlineQuery &query, std::string candidate,
                                         CandidateSource source) = 0;
     virtual CreatingWordProgress update_creating_word_progress(

@@ -80,6 +80,7 @@ class EngineInputSession : public IInputSession
                                                             SchemeType selected_scheme = SchemeType::Quanpin) override;
     CloudQueryState get_cloud_query_state() const override;
     std::optional<metasequoia::OnlineQuery> online_query() const override;
+    bool online_query_is_current(const metasequoia::OnlineQuery &query) const override;
     bool apply_online_candidate(const metasequoia::OnlineQuery &query, std::string candidate,
                                 CandidateSource source) override;
     CreatingWordProgress update_creating_word_progress(const std::string &current_pinyin,
