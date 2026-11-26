@@ -10,9 +10,10 @@
 > - 词库按 `product-lock.json` 取：`python scripts\product_lock.py fetch-dictionaries --staging-root .`，走 HTTPS，不需要 `gh`。
 > - **路径参数可以是绝对路径。** `Prepare-PackageFiles.ps1` 的各个目录参数（`-DictionaryDirectory`、`-NeuralModelDirectory`、`-OfficialTsfDirectory` 等）既可以相对 `-RepoRoot`，也可以直接给绝对路径；`-ServerBinaryDirectory` 指向仓库外的 Server 构建输出（例如路径很短的 out-of-tree 构建目录的 `bin\Release`）。暂存目录（`server_exe\`、`tsf_dll\`、`app_data\` 等）仍然写在脚本自己所在的目录里，想在仓库外打包就把整个 `installer\` 复制过去再运行。
 > - **简体中文语言文件。** 本机的 Inno Setup 没带 `ChineseSimplified.isl`、又不想往它的安装目录里写文件时：`pwsh scripts\ci\install-inno-language.ps1 -Destination <路径>` 下载并校验一份，再用 `Compile-Installer.ps1 -ChineseLanguageFile <路径>` 传进去。
-> - 下文的「正式发布 / Nightly / Dev build」三条通道和 `package-simplysign*.ps1` 是上游的流程，本 fork 没有照它改过。
+> - 下文的「正式发布 / Nightly / Dev build」三条通道和 `package-simplysign*.ps1` 是上游的流程，本 fork 没有照它改过，也没有运行：本 fork 只有一个发布渠道，就是 `que3/msime-windows` 的 GitHub Releases，安装包在本地打、不签名。下文表格里的下载链接指向的是上游仓库。
+> - **本 fork 实际跑通的打包命令序列**（编译 Server、取官方 DLL、取词库与模型、嵌清单、收集、编译安装包、核对）和发布到 GitHub 的要求，写在 [docs/fork-notes.md](../docs/fork-notes.md#构建打包与发布)。打包和发布以那里为准。
 
-本目录的脚本从 Windows 合仓目录收集产物、签名、用 Inno Setup 打成安装包。它服务四条流程：
+本目录的脚本从 Windows 合仓目录收集产物、签名、用 Inno Setup 打成安装包。在上游它服务四条流程（本 fork 只用其中的脚本本身，见上）：
 
 - **正式发布**：由 `MSIME-Windows` 的 release workflow 驱动，用真实证书签名包内全部 EXE/DLL 和最终安装包；产物是挂在 Release 上的 `MetasequoiaIME_Setup_v<版本>.exe`，并携带与 Release 二进制匹配的 PDB 符号文件。见下面「CI 契约」
 - **Nightly**：由 `nightly.yml` workflow 驱动，每周一、三、六从 `develop` 的 HEAD 自动构建，用一张**固定**的自签名证书签名，发布到预发布 `nightly` tag。见下面「Nightly build」
@@ -127,11 +128,12 @@ pwsh -File ./Prepare-PackageFiles.ps1 -TargetVersion 1.2.3 -RepoRoot .. `
 
 ## 数据目录
 
-程序本体固定装在 `Program Files\metasequoiaime`（Server 带 `uiAccess=true`，只有装在受信任目录里这个标志才生效），**用户数据目录可以在安装向导里改**：词库、`config.toml`、用户词库、皮肤和设置窗口的图片资源都在那里，整包几百 MB，装 C 盘吃紧的用户可以放到别的盘。
+程序本体固定装在 `Program Files\metasequoiaime`（上游签名构建的 Server 带 `uiAccess=true`，只有装在受信任目录里这个标志才生效；本 fork 的 Server 不带 `uiAccess`，安装位置照旧），**用户数据目录可以在安装向导里改**：词库、`config.toml`、用户词库、皮肤和设置窗口的图片资源都在那里，整包几百 MB，装 C 盘吃紧的用户可以放到别的盘。
 
 - 默认值 `%LOCALAPPDATA%\metasequoiaime`；升级安装时默认沿用上次的位置
 - 选择写进 `HKLM\Software\Metasequoia\MetasequoiaIME` 的 `DataDir`。这是运行期唯一的权威来源：Server（`server/src/utils/ime_paths.cpp`）、TSF DLL（`windows/src/Utils/FanyUtils.cpp`）和引擎（`engine/core/data_path.h`）各自按 `METASEQUOIA_IME_DATA_DIR` 环境变量 → 该注册表值 → `%LOCALAPPDATA%\metasequoiaime` 的顺序解析，三处必须保持一致。32 位 TSF DLL 用 `KEY_WOW64_64KEY` 读，所以这个值必须写在 64 位视图里
 - 升级时改了位置，安装器会把用户词库（`msime_user.db` 及其 WAL/SHM）、输入统计库（`stats.db` 及其 WAL/SHM）、`config.toml`、`config.base.toml`，以及 `skins\`、`helpcodes\custom\`、`shuangpin\`、`models\` 搬到新目录，再删掉旧目录。`config.toml` 在新旧目录里各有一份且内容不同时，安装器拒绝这个目录，不覆盖任何一份；词库和设置窗口的图片资源由本次安装重新写入，不搬。上游版本留下的 `custom_translations.txt`（候选翻译覆盖表，本版本不再读它）是用户手写的文件，覆盖安装不删、换目录时一并搬走，但安装器不再为它检查冲突或中止安装
+- **已知缺口：语音纠正词 `voice_corrections.txt` 目前不在上面这些名单里。** 它由设置程序写在数据目录根下，既不在 `IsPreservedAppDataItem`（覆盖安装保留）里，也不在换目录时 `robocopy` 搬运的文件列表里。数据目录整个归输入法时，覆盖安装会把它当成未知文件清掉；换数据目录时它留在旧目录并随旧目录一起删除。修之前请提醒用户升级前先在设置页导出纠正词
 - **数据目录必须整个归输入法**（[#537](https://github.com/metasequoiaime/MSIME-Windows/issues/537)）。用户选的目录里已经有别的文件、或者选了驱动器根目录时，安装器改用其中的 `metasequoiaime` 子目录，并在向导里把实际位置告诉用户；连那个子目录也不空就拒绝。输入法用过的目录（有标记，或历史默认位置）原样沿用
 - 安装器在数据目录里放一个 `.metasequoiaime-data` 标记文件。只有标记里带 `exclusive: adopted empty by the installer` 这一行（安装时目录是空的），或目录就是历史默认位置，覆盖安装才整目录清理、卸载才整目录删除
 - 旧版安装器不管目录里原来有什么都写标记，所以只有旧标记（没有那一行）的目录不能再信：覆盖安装、换目录和卸载都只按 `IsShippedAppDataItem` / `IsRuntimeAppDataItem` / `IsPreservedAppDataItem` 名单删输入法自己的条目，`assets`、`logs`、`skins` 这种通用目录名（以及已退役的 `html`）只删输入法写进去的部分，最后目录空了才删目录。包里新增顶层文件要同步 `IsShippedAppDataItem`，`tests/package-files.ps1` 会拿真实打出的 `app_data` 核对；Server 在数据目录根下新写文件要同步 `IsRuntimeAppDataItem`
@@ -167,17 +169,19 @@ pwsh -File ./Prepare-PackageFiles.ps1 -TargetVersion 1.2.3 -RepoRoot .. `
 
 - Windows 10/11，PowerShell 7（`pwsh`）
 - [Inno Setup](https://jrsoftware.org/isinfo.php) 6.6 或更高版本
-- Windows SDK（提供 `signtool.exe`）
-- 先初始化本仓 submodule，并完成 `windows/`、`server/` 的 Release 编译。Release 构建必须生成同目录 PDB；打包脚本会拒绝缺少匹配符号的产物（符号是否随包安装是另一回事，由 `-IncludeSymbols` 决定）。
+- Windows SDK（提供给 Server 嵌清单用的 `mt.exe`；只有要在本机做测试签名时才用到 `signtool.exe`）
+- 先初始化本仓 submodule，并完成 `server/` 的 Release 编译；`windows/` 不用编译，TSF DLL 由 `scripts\fetch-official-tsf.py` 取官方已签名的那两份。Server 的 Release 构建必须生成同目录 PDB；打包脚本会拒绝缺少匹配符号的产物（符号是否随包安装是另一回事，由 `-IncludeSymbols` 决定）。
 - 本地测试包的词库从与本仓同级的 `msime-dictionary` 检出构建（见下文 `build-dictionary.py`），`Invoke-LocalTest.ps1` 打完整包前会自动调用，不再下载产品锁的 Release；需要复现发布用的词库时再手动运行 `python scripts/product_lock.py fetch-dictionaries --staging-root .`。
 - 词格整句打分用的 `sc.lm` 不随包发布，`Invoke-LocalTest.ps1` 不再生成它。本地跑引擎测试或评测需要它时，仍可用 `scripts\build-language-model.ps1` 从 `language-model\lock.json` 钉住的上游语料转换出来。
 - 本地打完整包前，可以直接运行 `scripts\prepare-package-inputs.ps1`，一次准备好神经整句模型、`sc.lm` 和词库。模型按各自的锁校验 SHA256，已就绪的直接跳过；词库用 `build-dictionary.py --if-stale` 从本地 `msime-dictionary` 构建。
-- 想在本地从 msime-dictionary 的文本源数据构建词库，运行 `python scripts\build-dictionary.py [--dictionary <msime-dictionary checkout>]`（默认读与本仓同级的 `msime-dictionary`，需要 `pip install pypinyin`）：它按 msime Rust 构建器的规则读 `sources/` 与 `custom/`，加上 `scripts\dictionary_build\inputs.lock.json` 固定的仓外文件，生成本仓现有的 `msime.db` / `english.db` / `others.db` / `dict_japanese.dat` 布局写到 `MetasequoiaImeDict\out\`（产品锁的旧词库先备份到 `out.bak\`）。加 `--compare-release dict-vX.Y.Z` 会与官方 Release 逐表对比。加 `--if-stale` 时，`out\` 已由当前 `msime-dictionary` 提交和当前构建脚本构建、且工作区干净就跳过，否则重建；`Invoke-LocalTest.ps1` 与 `prepare-package-inputs.ps1` 都这样调用。CI 与正式发布仍按产品锁取词库。
+- 想在本地从 msime-dictionary 的文本源数据构建词库，运行 `python scripts\build-dictionary.py [--dictionary <msime-dictionary checkout>]`（默认读与本仓同级的 `msime-dictionary`，需要 `pip install pypinyin`）：它按 msime Rust 构建器的规则读 `sources/` 与 `custom/`，加上 `scripts\dictionary_build\inputs.lock.json` 固定的仓外文件，生成本仓现有的 `msime.db` / `english.db` / `others.db` / `dict_japanese.dat` 布局写到 `MetasequoiaImeDict\out\`（产品锁的旧词库先备份到 `out.bak\`；脚本仍会生成 `dict_japanese.dat`，但打包时不再取用它）。加 `--compare-release dict-vX.Y.Z` 会与官方 Release 逐表对比。加 `--if-stale` 时，`out\` 已由当前 `msime-dictionary` 提交和当前构建脚本构建、且工作区干净就跳过，否则重建；`Invoke-LocalTest.ps1` 与 `prepare-package-inputs.ps1` 都这样调用。CI 与正式发布仍按产品锁取词库。
 - `engine/helpcode/helpcodes/` 是本仓的目录，普通检出即有，无需旧 HelpCode 仓库，也无需初始化 submodule。
 
 ## 本地打包路径
 
 从 `installer/` 运行上面的带参数打包命令即可。`-RepoRoot` 指向 MSIME-Windows 根目录；目录不同时通过参数指定，无需编辑脚本中的复制路径。
+
+**要发布的包**按 [docs/fork-notes.md](../docs/fork-notes.md#构建打包与发布) 里的命令序列打：只跑 `Prepare-PackageFiles.ps1` 和 `Compile-Installer.ps1`，不签名、不安装。下面的「一键测试」会在本机生成测试证书、写入受信任存储并启动安装程序，只用于在自己的机器上验证安装流程，它的产物不要拿去发布。
 
 ## 一键测试
 
@@ -204,6 +208,8 @@ pwsh -File .\test.ps1
 也可以按上面的顺序逐步运行。
 
 ## SimplySign 真签名打包
+
+> 这一节是上游维护者用自己的 Certum 证书发版的流程，本 fork 没有这张证书，不使用这些脚本；保留在这里供对照。
 
 需要在本机用 Certum SimplySign 中的真实 Code Signing 证书制作可分发安装包时，先启动
 SimplySign Desktop、用手机 OTP 连接虚拟卡，然后执行：

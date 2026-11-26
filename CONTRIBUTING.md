@@ -1,21 +1,28 @@
 # 参与 MSIME-Windows 开发
 
-组织级的通用约定（行为准则、PR 要求、安全上报）见[组织贡献指南](https://github.com/metasequoiaime/.github/blob/main/CONTRIBUTING.md)。这份文档只讲本仓特有的东西：环境、怎么把它编出来、改哪一层、以及提交前要跑什么。
+> **本仓库是 fork（`que3/msime-windows`）。** 这份文档大部分沿用上游，凡是讲上游的 CI、`dev-build` / nightly workflow、`develop` 与 `main` 分支模型、Issue 标签的地方，说的都是上游仓库 `metasequoiaime/MSIME-Windows`，本 fork 没有运行那些流程。给本 fork 改代码之前先读 [docs/fork-notes.md](docs/fork-notes.md)，其中两条硬约束最重要：**不能改 `windows/` 和 DLL 与 Server 之间的线上协议**（安装包里的 TSF DLL 是上游官方已签名的原文件，换不了）；**不能新增任何自动联网的行为**。输入法本身的通用改进建议直接提给上游。
 
-想找活干的话先看[招募开源开发者](https://github.com/metasequoiaime/.github/blob/main/RECRUITING.md)和 [good first issue](https://github.com/metasequoiaime/MSIME-Windows/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)。不写代码也有事情可做：词库条目、文档、图标资源、兼容性测试都在 [no-code](https://github.com/metasequoiaime/MSIME-Windows/issues?q=is%3Aissue+is%3Aopen+label%3Ano-code) 标签下。
+组织级的通用约定（行为准则、PR 要求、安全上报）见[上游组织的贡献指南](https://github.com/metasequoiaime/.github/blob/main/CONTRIBUTING.md)。这份文档只讲本仓特有的东西：环境、怎么把它编出来、改哪一层、以及提交前要跑什么。
+
+想给上游找活干的话先看上游的[招募开源开发者](https://github.com/metasequoiaime/.github/blob/main/RECRUITING.md)和 [good first issue](https://github.com/metasequoiaime/MSIME-Windows/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)。不写代码也有事情可做：词库条目、文档、图标资源、兼容性测试都在上游的 [no-code](https://github.com/metasequoiaime/MSIME-Windows/issues?q=is%3Aissue+is%3Aopen+label%3Ano-code) 标签下。
 
 ## 环境
 
 - Windows 10 / 11
-- Visual Studio 2026（需要 C++ 桌面开发工作负载）
+- Visual Studio 2026 或 Visual Studio 2022（需要 C++ 桌面开发工作负载；只装 Build Tools 也可以）
 - CMake 3.25+
 - vcpkg，并把 `VCPKG_ROOT` 设进环境变量
 - Python 3.10+
 - Inno Setup 6.6+（只有要打安装包时才需要）
+- PowerShell 7（`pwsh`，打包脚本需要）
 
 Boost 按 `-DBoost_ROOT=...` → 环境变量 `BOOST_ROOT` → `%USERPROFILE%\scoop\apps\boost\current` 的顺序解析。preset 里的 vcpkg 路径取自 `$env{VCPKG_ROOT}`，不需要改文件。
 
+**仓库里的 CMake preset 写的是 Visual Studio 2026**（生成器 `Visual Studio 18 2026`）。本 fork 实际验证过的本地环境是 Visual Studio 2022 Build Tools 17.4 + Windows SDK 10.0.26100 + vcpkg：这时不要用 preset，也不要改 preset 文件，configure 时显式指定生成器 `-G "Visual Studio 17 2022"` 和 vcpkg 工具链，完整命令见 [docs/fork-notes.md](docs/fork-notes.md#构建打包与发布)。`server\scripts\lcompile*.ps1` 内部用的是 preset，同样只适用于装了 VS 2026 的机器。
+
 ### 没有本地工具链时：dev-build workflow
+
+> 这一节（直到「取代码」之前）讲的是上游仓库的 `dev-build` workflow。`.github/workflows/` 下的文件是从上游原样继承的：它们编译并签名自己的 TSF DLL、给 Server 嵌 `uiAccess` 清单，本 fork 没有按「TSF DLL 用官方二进制、Server 不带 uiAccess」的做法改过它们，在本 fork 上不能直接用；这里保留原文供给上游提 PR 时参考。
 
 只想验证一个小改动、不想为它装一整套工具链的话，让 CI 编。`Dev build` workflow 平时不跑主分支（develop 和 main 有自己的 CI 和发布流），三种触发方式：
 
@@ -97,8 +104,8 @@ gh run download <runId> -n dev-settings-portable
 ## 取代码
 
 ```powershell
-git clone --recursive https://github.com/metasequoiaime/MSIME-Windows.git
-cd MSIME-Windows
+git clone --recursive https://github.com/que3/msime-windows.git
+cd msime-windows
 ```
 
 忘了 `--recursive` 的话补一句 `git submodule update --init --recursive`。`vendor/` 下是 opencc 和 cpp-pinyin，缺了它们 Server 编不过。输入引擎在 `engine/`，是本仓的目录而不是 submodule，普通 clone 就有。
@@ -119,9 +126,11 @@ cmake -S server  -B server/build    -A x64        # Server
 cmake -S ui      -B ui/build        -A x64        # 自研 GUI 框架 msimeui
 ```
 
+**本 fork 日常只需要编 `server/`**（设置程序、Watchdog、各面板和引擎都随它一起编出来）。`windows/` 仍然在仓库里，内容与上游 v0.14.1 一致，但本 fork 的安装包不用本地编出来的 TSF DLL，`windows/` 下的文件也不许改，原因见 [docs/fork-notes.md](docs/fork-notes.md#为什么复用官方-dll)。
+
 `server/` 通过 `add_subdirectory(../ui ...)` 把 `msimeui` 拉进自己的构建，这是唯一的跨组件构建引用。
 
-每个组件也各自带了本地脚本，比手敲 cmake 省事：
+每个组件也各自带了本地脚本，比手敲 cmake 省事（脚本用的是 preset，要求 Visual Studio 2026；用 VS 2022 时按上面「环境」一节说的显式指定生成器）：
 
 ```powershell
 .\windows\scripts\prepare_env.py    # 生成 .clangd 并把 preset 指向本机 vcpkg/Boost
@@ -131,13 +140,15 @@ cmake -S ui      -B ui/build        -A x64        # 自研 GUI 框架 msimeui
 
 各组件更细的说明在各自的 README 与 AGENTS.md 里，那两份文件写给人和 AI 都一样有效：
 
-- [`windows/AGENTS.md`](windows/AGENTS.md) — TSF 层的构建、注册与**手工回归清单**（这份清单是本仓最难替代的知识，改 TSF 前先读）
+- [`windows/AGENTS.md`](windows/AGENTS.md) — TSF 层的构建、注册与**手工回归清单**（上游的文档，本 fork 不改 TSF 层；其中的手工回归清单在安装后验证输入行为时仍然有用）
 - [`server/README.md`](server/README.md) — Server 的开发构建与本地词库准备
 - [`ui/README.md`](ui/README.md) — GUI 框架的构建与边界约束
 - [`installer/README.md`](installer/README.md) — 打包
 - [`AGENTS.md`](AGENTS.md) — 跨组件契约：协议只有一份来源，改哪边要同时改哪边
 
 ## 打一个可安装的包
+
+下面是装了 Visual Studio 2026、直接在仓库目录里构建时的最短路径。用 Visual Studio 2022、想把构建目录和打包暂存区放到仓库外、或者要打一个准备发布的包时，用 [docs/fork-notes.md](docs/fork-notes.md#构建打包与发布) 里那份完整的命令序列，发布到 GitHub 的要求也在那里。
 
 从仓库根开始，严格按顺序。任一步失败先修，不要拿旧产物继续打包：
 
@@ -170,7 +181,9 @@ $version = (Get-Content ..\version.txt -Raw).Trim()
 ## 改动前要知道的几条边界
 
 - **一个 PR 的体量要能读得完。** 推荐控制在一千行左右，除非确实必要不要超过五千行。输入法的改动大量靠人眼核对协议、状态机和绘制路径，行数一多，评审者只能扫个大概，漏掉的问题最后都会变成用户那边的问题。确实要穿过这个量级的话，以能独立验证的最小步骤拆成几个 PR，每个都能单独跑 CI，也能单独装一次看效果。仓库的 `dependencies` 检查只盯依赖清单的变动，拦不住 PR 体量，这条靠人。
-- **功能性 PR 尽量不要引入新的依赖。** 每加一个依赖，就要有人长期跟进它的安全公告、许可证和 Windows 上的构建陷阱，而这些东西通常比它省下的那点代码贵得多。确实绕不开时，先开 Issue 说明要解决的问题、评估过的替代方案和来源许可证，或者到 [QQ 群或 Telegram 群](#交流) 里讨论，达成一致再动代码。纯 CI、构建脚本层面的依赖调整可以不卡这一条，但同样要在 PR 里写明理由。
+- **功能性 PR 尽量不要引入新的依赖。** 每加一个依赖，就要有人长期跟进它的安全公告、许可证和 Windows 上的构建陷阱，而这些东西通常比它省下的那点代码贵得多。确实绕不开时，先开 Issue 说明要解决的问题、评估过的替代方案和来源许可证，达成一致再动代码。纯 CI、构建脚本层面的依赖调整可以不卡这一条，但同样要在 PR 里写明理由。
+- **（本 fork）`windows/` 和 DLL 与 Server 之间的线上协议不许改。** 安装包里的 TSF DLL 是上游官方 v0.14.1 已签名的原文件，换不了：`engine/contracts/` 里 DLL 也在用的头文件，opcode 编号、能力位、结构体布局和 payload 语义都要保持原样；Server 可以不再启用某个功能，但必须继续按旧协议对 DLL 说话。只有设置窗口自己的消息契约 `engine/contracts/webview/` 可以改。官方 DLL 还会直接读 `config.toml` 里的少数键，删功能时要在 Server 加载配置时把残留值改写掉。细节见 [docs/fork-notes.md](docs/fork-notes.md#为什么复用官方-dll)。
+- **（本 fork）不许新增自动联网。** 任何新的网络请求都必须由用户点击触发，或者只连用户自己填写的地址，并且走 `server/src/utils/network_proxy.*` 的代理设置；同一个改动里要更新 [PRIVACY.md](PRIVACY.md) 和 [docs/fork-notes.md](docs/fork-notes.md#联网规则) 里的联网清单。
 - **协议的唯一来源是 `engine/contracts/`。** IPC 线格式、opcode、语音分帧和设置窗口的消息定义都在那里，两侧引用同一份头文件，不要在任何一侧另写一份。
 - **`engine/` 是本仓的一等代码。** 要为 Windows 改引擎就直接改，和改 `server/` 一样评审和测试；引擎和调用它的代码可以、也应该在同一个 PR 里。例外是 `engine/` 下的 `googlepinyinime-rev/`、`ngram/kenlm/`、`utfcpp/`、`voice/third_party/`，那是上游副本。见 [engine/UPSTREAM.md](engine/UPSTREAM.md)。
 - **`ui/` 不许反向依赖产品。** 它不读 Server 配置、IPC、引擎、词库或全局输入状态。`ui/scripts/check-boundary.py` 在 CI 里检查。
@@ -186,10 +199,12 @@ bash scripts/format.sh --check                          # 格式，覆盖 server
 bash scripts/ci/check-developer-paths.sh                # 构建输入里不许出现个人目录路径
 ```
 
-改了 TSF 层就照 [`windows/AGENTS.md`](windows/AGENTS.md#构建与验证) 的手工回归清单跑一遍。输入法很难靠读代码判断对错，**PR 里必须写清你怎么验证的**：系统版本、宿主程序、操作步骤、观察到的结果、跑过的测试命令。
+Server 的单元测试跑在真实词库上，要先按 [server/AGENTS.md](server/AGENTS.md) 备好数据根目录并设 `METASEQUOIA_IME_DATA_DIR`；`format.sh` 在 Windows 上跑不起来，用 `scripts\format.ps1`（见 [AGENTS.md](AGENTS.md)）。测试不许打开麦克风，也不许发真实的网络请求。
+
+自动化测试覆盖不到真实的输入效果。装上安装包之后照 [`windows/AGENTS.md`](windows/AGENTS.md#构建与验证) 的手工回归清单过一遍输入行为，并按 [docs/fork-notes.md](docs/fork-notes.md#已知限制) 列的项目手工验证钩子、麦克风和真实接口。输入法很难靠读代码判断对错，**PR 里必须写清你怎么验证的**：系统版本、宿主程序、操作步骤、观察到的结果、跑过的测试命令。
 
 `git status --short` 确认只暂存本次任务涉及的路径，不要 `git add -A`。提交信息用 `type(scope): 摘要`，不要加 `Co-Authored-By` 或任何 AI 生成标记。
 
-分支从 `develop` 切，PR 也合回 `develop`——它是本仓默认分支，开 PR 时不用改 base。`main` 是发布分支，只在发版时由维护者从 `develop` 合入；特性分支直接提到 `main` 会被 `Branch guard` 检查拦下，把 base 改回 `develop` 即可。发布链条见 [docs/product-release.md](docs/product-release.md)。
+上游的分支模型是：分支从 `develop` 切，PR 也合回 `develop`；`main` 是发布分支，只在发版时由维护者从 `develop` 合入，特性分支直接提到 `main` 会被 `Branch guard` 检查拦下，发布链条见 [docs/product-release.md](docs/product-release.md)。本 fork 没有运行这条发布链条，改造工作在 `feat/offline-local-first` 分支上进行，发版步骤见 [docs/fork-notes.md](docs/fork-notes.md#构建打包与发布)。
 
 不要在 PR、Issue、截图或日志里泄露 API Key。仓库开了 secret scanning 和 push protection，但那是最后一道防线不是第一道。
