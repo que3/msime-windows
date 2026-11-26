@@ -724,7 +724,6 @@ add_executable(${SETTINGS_EXECUTABLE_NAME} WIN32
     "./src/utils/ime_paths.cpp"
     "./src/utils/network_proxy.cpp"
     "./src/utils/network_proxy.h"
-    "./src/utils/secret_text.h"
     "./src/resource/resource.rc"
 )
 target_include_directories(${SETTINGS_EXECUTABLE_NAME}

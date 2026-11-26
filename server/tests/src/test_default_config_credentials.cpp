@@ -2,7 +2,7 @@
 #define NOMINMAX
 #endif
 #include "tests/includes/test_framework.h"
-#include "utils/secret_text.h"
+#include "ai/chat_protocol.h"
 #include "voice-input/voice_providers.h"
 
 #include <cctype>
@@ -85,9 +85,11 @@ TEST_CASE(default_config_ships_no_usable_credentials)
 
     for (const ConfigEntry &entry : entries)
     {
-        const bool usable_as_token = !VoiceInput::UsableToken(entry.value).empty();
-        const bool usable_as_secret = SecretText::IsUsableSecret(entry.value);
-        if (usable_as_token || usable_as_secret)
+        // 两处真正拿凭证去发请求的地方各问一遍：语音润色用 VoiceInput::UsableToken，AI 联想和设置页的
+        // 「测试连接」「查询模型」用 ChatProtocol::UsableToken。
+        const bool usable_for_polish = !VoiceInput::UsableToken(entry.value).empty();
+        const bool usable_for_chat = !ChatProtocol::UsableToken(entry.value).empty();
+        if (usable_for_polish || usable_for_chat)
         {
             // Thrown rather than REQUIRE'd so the failure names the offending key and line.
             throw std::runtime_error("config.default.toml line " + std::to_string(entry.line) + ": " + entry.key +
@@ -105,14 +107,10 @@ TEST_CASE(placeholder_credentials_are_rejected_in_every_shipped_spelling)
     REQUIRE(VoiceInput::IsPlaceholderToken("FAKESECRET_e1f2g3h4i5j6k7l8m9n0"));
     REQUIRE(!VoiceInput::IsPlaceholderToken("sk-a-real-looking-token"));
 
-    REQUIRE(!SecretText::IsUsableSecret(""));
-    REQUIRE(!SecretText::IsUsableSecret("<YOUR_OWN_SECRET_ID>"));
-    REQUIRE(!SecretText::IsUsableSecret("<YOUR_SECRET_ID>"));
-    REQUIRE(!SecretText::IsUsableSecret("  <YOUR_SECRET_KEY>  "));
-    REQUIRE(!SecretText::IsUsableSecret("FAKESECRET_q2r3s4t5u6v7w8x9y0z1"));
-    REQUIRE(SecretText::IsUsableSecret("AKIDrealLookingSecretId"));
-    // 从控制台复制时带上的首尾空白不影响判定，取用时也要去掉。
-    REQUIRE(SecretText::IsUsableSecret(" AKIDabc \n"));
-    REQUIRE_EQ(SecretText::TrimSecret(" AKIDabc \r\n"), std::string("AKIDabc"));
-    REQUIRE(SecretText::TrimSecret(" \t\r\n").empty());
+    // 对话协议层自己的口径（AI 联想、测试连接、查询模型）：占位写法当空，真 Token 去掉首尾空白后原样返回。
+    REQUIRE(ChatProtocol::UsableToken("").empty());
+    REQUIRE(ChatProtocol::UsableToken("<YOUR_AI_TOKEN_OPENAI>").empty());
+    REQUIRE(ChatProtocol::UsableToken("  <YOUR_POLISH_TOKEN_CLAUDE>  ").empty());
+    REQUIRE(ChatProtocol::UsableToken("FAKESECRET_q2r3s4t5u6v7w8x9y0z1").empty());
+    REQUIRE_EQ(ChatProtocol::UsableToken(" sk-a-real-looking-token \r\n"), std::string("sk-a-real-looking-token"));
 }
