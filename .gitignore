@@ -17,6 +17,10 @@ log.txt
 # components under this name.
 /MetasequoiaImeDict/
 
+# 官方已签名的 TSF DLL：scripts/fetch-official-tsf.py 按 scripts/official-tsf.lock.json 下载官方
+# 安装包并切出来的两个 DLL（连同下载缓存）。锁文件进仓库，二进制不进。
+/official-tsf/
+
 # 语言模型：来源锁和授权声明进仓库，下载的语料、转换工具的构建目录和编出来的 sc.lm
 # 不进 —— 它们都能由 scripts/build-language-model.ps1 从 lock.json 重新得到。
 /language-model/cache/

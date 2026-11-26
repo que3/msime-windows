@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "description": "Upstream TSF text service DLLs shipped unmodified, because only their publicly trusted Authenticode signature is accepted by anti-cheat and Trusted Mode hosts. Pins are computed from files whose signature status was Valid.",
+  "version": "0.14.1",
+  "installer": {
+    "name": "MetasequoiaIME_Setup_v0.14.1.exe",
+    "url": "https://github.com/metasequoiaime/MSIME-Windows/releases/download/v0.14.1/MetasequoiaIME_Setup_v0.14.1.exe",
+    "size": 71142960,
+    "sha256": "df094fd41f838d457f3461d231cd7dbc1a75de29dad535a809c28cd2121aa20f"
+  },
+  "signer": {
+    "subject": "CN=Open Source Developer LU FAN, O=Open Source Developer, L=Qianjiang, S=Hubei, C=CN",
+    "thumbprint": "CB671C69E07CFFEE693DFF256C22B27B5AA8EE92"
+  },
+  "files": {
+    "32/MetasequoiaImeTsf.dll": {
+      "machine": "x86",
+      "file_version": "0.14.1.0",
+      "size": 2268248,
+      "sha256": "0ed3bb4431639004bbfc88d342f147b0c2a0367b42980a72ddccc81f75b021ff"
+    },
+    "64/MetasequoiaImeTsf.dll": {
+      "machine": "x64",
+      "file_version": "0.14.1.0",
+      "size": 2633816,
+      "sha256": "4842b3217719c1120fb715db4a816433e6e6f9bca9631160bd4ff49ebe41781a"
+    }
+  }
+}
