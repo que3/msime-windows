@@ -17,38 +17,23 @@
 struct VoiceInputConfig
 {
     bool enabled = false;
-    bool hotkey_ralt = true;
-    bool hotkey_ctrl_f9 = true;
-    bool hotkey_ctrl_win = false;
-    bool hotkey_rctrl_ralt = false;
+    // 录音触发方式，单选：ralt | ctrl_f9 | ctrl_win | rctrl_ralt | mouse_middle_toggle | mouse_middle_hold
+    // （voice-input/voice_providers.h 的 HotkeyMode）。所有方式下录音中按 Esc 取消本次录音。
+    std::string hotkey_mode = "ralt";
+    // 长按类方式（ralt / ctrl_win / rctrl_ralt / mouse_middle_hold）录音时按空格锁定，松手不停止。
     bool hotkey_hold_space_lock = true;
-    // doubao | openai | siliconflow | groq | local
-    std::string asr_provider = "local";
-    // asr_provider == "local" 时使用的本地模型 id（voice-input/local_asr_catalog.h）；空 = 未选择。
+    // 语音识别只在本机做。使用的本地模型 id（voice-input/local_asr_catalog.h）；空 = 未选择。
     std::string local_asr_model = "x-asr-zh-en-streaming";
-    // Doubao console generation: api_key (new console, single API Key) | legacy (App ID + Access Token).
-    // Empty means "infer from asr_app_key", which keeps configs written before this setting working.
-    std::string doubao_auth_mode = "api_key";
-    std::string asr_app_key;
-    std::string asr_token;
-    // Per-provider tokens so switching ASR/polish providers restores the matching key.
-    std::map<std::string, std::string> asr_tokens;
-    std::string asr_endpoint = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
-    std::string asr_resource_id = "volc.seedasr.sauc.duration";
-    bool doubao_enable_itn = true;
-    bool doubao_enable_punc = true;
-    bool doubao_enable_ddc = false;
-    std::string doubao_boosting_table_id;
-    // OpenAI-compatible transcriptions model. Unused for doubao streaming.
-    std::string asr_model;
-    // siliconflow | openai | deepseek | groq
-    std::string polish_provider = "siliconflow";
-    std::string polish_token;
+    // 模型安装目录（UTF-8 的绝对路径）；空 = <DataDir>\models\voice-asr。更改后不搬运已有模型。
+    std::string local_asr_model_dir;
+    bool polish_text = false;
+    // openai（OpenAI 兼容）| claude（Anthropic Messages）。没有内置地址，地址、模型、Token 都由用户填。
+    std::string polish_provider = "openai";
+    // 按服务商分槽保存，键为服务商 id（openai / claude）；对应 TOML 的
+    // polish_endpoint_<id> / polish_model_<id> / polish_token_<id>。占位 Token 加载时已当空。
+    std::map<std::string, std::string> polish_endpoints;
+    std::map<std::string, std::string> polish_models;
     std::map<std::string, std::string> polish_tokens;
-    std::string polish_endpoint = "https://api.siliconflow.cn/v1/chat/completions";
-    std::string polish_model;
-    // DeepSeek reasoning effort: disabled | low | high | max. Other providers ignore it.
-    std::string polish_thinking = "disabled";
     // cleanup | faithful | zh2en | casual | custom_1 | custom_2 | custom_3
     std::string polish_prompt_id = "cleanup";
     // Legacy single custom prompt. Retained for config compatibility.
@@ -61,11 +46,18 @@ struct VoiceInputConfig
     bool end_sound = true;
     // Temporarily mute other apps' playback while the microphone is recording.
     bool mute_system_audio = false;
-    bool polish_text = false;
-    // When true, Doubao streaming partials are shown as TSF inline preedit.
+    // 边说边出字的本地模型识别时，把识别中的文字显示成输入框里的 TSF inline 预编辑。
     bool stream_inline_preedit = false;
     // tsf | sendinput | ctrl_v
     std::string commit_mode = "tsf";
+
+    // ---- 待 AI 改造合并后删除 ----
+    // 下面三个字段不属于语音配置：不读、不写 config.toml，Server 和设置页都不使用。
+    // settings/api_credential_test* 里旧的润色探测还在往一个临时的 VoiceInputConfig 上写它们，
+    // 那两个文件正由 AI 辅助的改造重写；这里留着只为让工作树能编过。
+    std::string polish_endpoint;
+    std::string polish_model;
+    std::string polish_thinking = "disabled";
 };
 
 struct AiAssistantConfig
@@ -793,7 +785,15 @@ bool IsSystemAppsLightTheme();
 // Returns a snapshot by value: the backing config is rewritten by the IPC worker thread while the voice control thread
 // and the low-level keyboard hook read it, so callers must never hold a reference into it.
 VoiceInputConfig GetConfiguredVoiceInput();
+// key 是 [voice_input] 里的 TOML 键名，写盘成功后同步进内存快照。不认识的键或不合法的值返回 false。
+// 字符串键：hotkey_mode（六个取值之一）、local_asr_model、local_asr_model_dir（空或绝对路径，写入后
+// 立即切换 local_asr::Root()）、polish_provider（openai | claude）、
+// polish_endpoint_openai / polish_model_openai / polish_token_openai、
+// polish_endpoint_claude / polish_model_claude / polish_token_claude、polish_prompt_id、polish_prompt、
+// polish_prompt_custom_1..3、language（zh-cn | en | auto）、commit_mode（tsf | sendinput | ctrl_v）。
 bool SetConfiguredVoiceInputString(const std::string &key, const std::string &value);
+// 布尔键：voice_input（总开关）、hotkey_hold_space_lock、polish_text、start_sound、end_sound、
+// mute_system_audio、stream_inline_preedit，以及旧设置页的 notification_sound（同时写两个提示音）。
 bool SetConfiguredVoiceInputBool(const std::string &key, bool value);
 const AiAssistantConfig &GetConfiguredAiAssistant();
 // Replaces the whole provider registry (settings page "save providers"). Persists the store,

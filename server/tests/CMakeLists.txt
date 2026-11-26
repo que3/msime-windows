@@ -55,6 +55,16 @@ target_compile_features(test_local_asr PRIVATE cxx_std_17)
 target_compile_definitions(test_local_asr PRIVATE NOMINMAX UNICODE _UNICODE)
 add_test(NAME local_asr COMMAND test_local_asr)
 
+# 语音纠正词：解析、合并、套用与文件读写；只依赖引擎的 data_path.h，数据目录指到临时目录。
+add_executable(test_voice_corrections
+    portable/main.cpp
+    src/test_voice_corrections.cpp
+    ../src/voice-input/voice_corrections.cpp)
+target_include_directories(test_voice_corrections PRIVATE "${CMAKE_SOURCE_DIR}" ../src "${MSIME_REPO_ROOT}")
+target_compile_features(test_voice_corrections PRIVATE cxx_std_17)
+target_compile_definitions(test_voice_corrections PRIVATE NOMINMAX UNICODE _UNICODE)
+add_test(NAME voice_corrections COMMAND test_voice_corrections)
+
 # 本地语音模型安装器：网络会话换成总是失败的桩，覆盖导入识别、错误态与删除；解压用系统 tar.exe。
 add_executable(test_local_asr_download src/test_local_asr_download.cpp ../src/settings/local_asr_download.cpp)
 target_include_directories(test_local_asr_download PRIVATE ../src "${MSIME_REPO_ROOT}")

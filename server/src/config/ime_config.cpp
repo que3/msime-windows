@@ -22,6 +22,7 @@
 #include "engine/core/data_path.h"
 #include "engine/contracts/input_state_shortcuts.h"
 #include "statistics/stats_store.h"
+#include "voice-input/local_asr_catalog.h"
 #include "voice-input/voice_providers.h"
 #include "ai/chat_request_params.h"
 #include "cloud/bilibili_translation.h"
@@ -255,12 +256,6 @@ std::shared_mutex g_voice_input_mutex;
 VoiceInputConfig g_voice_input; // guarded by g_voice_input_mutex
 } // namespace ime_config_detail
 
-namespace
-{
-bool g_persist_asr_token_slot = false;
-bool g_persist_polish_token_slot = false;
-} // namespace
-
 namespace ime_config_detail
 {
 AiAssistantConfig g_ai_assistant;
@@ -296,12 +291,40 @@ VoiceInputConfig SnapshotVoiceInput()
     std::shared_lock<std::shared_mutex> lock(g_voice_input_mutex);
     return g_voice_input;
 }
+
+std::string NormalizeVoiceModelDirectory(const std::string &value)
+{
+    const size_t first = value.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos)
+        return {};
+    const std::string trimmed = value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
+    // 相对路径在 Server 和设置进程里会解析到不同的地方，一律当作没填。
+    return VoiceModelDirectoryPath(trimmed).is_absolute() ? trimmed : std::string();
+}
+
+std::filesystem::path VoiceModelDirectoryPath(const std::string &value)
+{
+    if (value.empty())
+        return {};
+    try
+    {
+        return metasequoia::path_from_utf8(value.c_str());
+    }
+    catch (const std::exception &)
+    {
+        // 不是合法 UTF-8 的值按没填处理，回到默认目录。
+        return {};
+    }
+}
 } // namespace ime_config_detail
 
 namespace
 {
 void PublishVoiceInput(VoiceInputConfig voice)
 {
+    // 模型目录是进程级状态：Server 找模型、设置进程下载和检查模型都经 local_asr::Root()，
+    // 所以每次发布配置都同步一次，两个进程各自生效。
+    local_asr::SetRootOverride(VoiceModelDirectoryPath(voice.local_asr_model_dir));
     std::unique_lock<std::shared_mutex> lock(g_voice_input_mutex);
     g_voice_input = std::move(voice);
 }
@@ -892,80 +915,31 @@ bool LoadImeConfig()
         // Parse into a local and publish it in one step, so readers never observe half-rewritten strings or maps.
         VoiceInputConfig voice;
         voice.enabled = tbl["voice_input"]["voice_input"].value_or(false);
-        voice.hotkey_ralt = tbl["voice_input"]["hotkey_ralt"].value_or(true);
-        voice.hotkey_ctrl_f9 = tbl["voice_input"]["hotkey_ctrl_f9"].value_or(true);
-        voice.hotkey_ctrl_win = tbl["voice_input"]["hotkey_ctrl_win"].value_or(false);
-        voice.hotkey_rctrl_ralt = tbl["voice_input"]["hotkey_rctrl_ralt"].value_or(false);
+        // 旧版四个独立的快捷键开关由 MigrateLegacyVoiceInputKeys 在加载前折算成 hotkey_mode 并写回文件。
+        voice.hotkey_mode = tbl["voice_input"]["hotkey_mode"].value_or(std::string(VoiceInput::kDefaultHotkeyMode));
+        if (!VoiceInput::IsValidHotkeyMode(voice.hotkey_mode))
+            voice.hotkey_mode = std::string(VoiceInput::kDefaultHotkeyMode);
         voice.hotkey_hold_space_lock = tbl["voice_input"]["hotkey_hold_space_lock"].value_or(true);
-        voice.asr_provider = tbl["voice_input"]["asr_provider"].value_or(std::string("local"));
-        voice.asr_app_key = tbl["voice_input"]["asr_app_key"].value_or(std::string());
-        voice.doubao_auth_mode = VoiceInput::NormalizeDoubaoAuthMode(
-            tbl["voice_input"]["doubao_auth_mode"].value_or(std::string()), voice.asr_app_key);
-        voice.asr_token = tbl["voice_input"]["asr_token"].value_or(std::string());
-        for (const auto provider : VoiceInput::AsrProviders())
-        {
-            const std::string id(provider);
-            voice.asr_tokens[id] =
-                VoiceInput::UsableToken(tbl["voice_input"][VoiceInput::AsrTokenSlotKey(id)].value_or(std::string()));
-        }
-        {
-            const std::string provider = VoiceInput::NormalizeProviderId(voice.asr_provider);
-            std::string &stored = voice.asr_tokens[provider];
-            if (VoiceInput::IsPlaceholderToken(stored) && !VoiceInput::IsPlaceholderToken(voice.asr_token))
-            {
-                stored = voice.asr_token;
-                g_persist_asr_token_slot = true;
-            }
-            voice.asr_token = stored;
-        }
-        voice.asr_endpoint = tbl["voice_input"]["asr_endpoint"].value_or(
-            voice.asr_provider == "doubao" ? std::string("wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async")
-                                           : std::string("https://api.siliconflow.cn/v1/audio/transcriptions"));
-        if (voice.asr_provider == "doubao" &&
-            voice.asr_endpoint == "https://api.siliconflow.cn/v1/audio/transcriptions")
-        {
-            voice.asr_endpoint = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
-        }
-        voice.asr_resource_id =
-            tbl["voice_input"]["asr_resource_id"].value_or(std::string("volc.seedasr.sauc.duration"));
-        voice.doubao_enable_itn = tbl["voice_input"]["doubao_enable_itn"].value_or(true);
-        voice.doubao_enable_punc = tbl["voice_input"]["doubao_enable_punc"].value_or(true);
-        voice.doubao_enable_ddc = tbl["voice_input"]["doubao_enable_ddc"].value_or(false);
-        voice.doubao_boosting_table_id = tbl["voice_input"]["doubao_boosting_table_id"].value_or(std::string());
-        voice.asr_model = tbl["voice_input"]["asr_model"].value_or(std::string());
         voice.local_asr_model = tbl["voice_input"]["local_asr_model"].value_or(std::string("x-asr-zh-en-streaming"));
-        voice.polish_provider = tbl["voice_input"]["polish_provider"].value_or(std::string("siliconflow"));
-        voice.polish_token = tbl["voice_input"]["polish_token"].value_or(std::string());
+        voice.local_asr_model_dir =
+            NormalizeVoiceModelDirectory(tbl["voice_input"]["local_asr_model_dir"].value_or(std::string()));
+        voice.polish_text = tbl["voice_input"]["polish_text"].value_or(false);
+        voice.polish_provider =
+            VoiceInput::NormalizePolishProvider(tbl["voice_input"]["polish_provider"].value_or(std::string("openai")));
         for (const auto provider : VoiceInput::PolishProviders())
         {
             const std::string id(provider);
+            voice.polish_endpoints[id] =
+                tbl["voice_input"][VoiceInput::PolishEndpointKey(id)].value_or(std::string());
+            voice.polish_models[id] = tbl["voice_input"][VoiceInput::PolishModelKey(id)].value_or(std::string());
             voice.polish_tokens[id] =
-                VoiceInput::UsableToken(tbl["voice_input"][VoiceInput::PolishTokenSlotKey(id)].value_or(std::string()));
+                VoiceInput::UsableToken(tbl["voice_input"][VoiceInput::PolishTokenKey(id)].value_or(std::string()));
         }
-        {
-            const std::string provider = VoiceInput::NormalizeProviderId(voice.polish_provider);
-            std::string &stored = voice.polish_tokens[provider];
-            if (VoiceInput::IsPlaceholderToken(stored) && !VoiceInput::IsPlaceholderToken(voice.polish_token))
-            {
-                stored = voice.polish_token;
-                g_persist_polish_token_slot = true;
-            }
-            voice.polish_token = stored;
-        }
-        voice.polish_endpoint = tbl["voice_input"]["polish_endpoint"].value_or(
-            std::string("https://api.siliconflow.cn/v1/chat/completions"));
-        voice.polish_model = tbl["voice_input"]["polish_model"].value_or(std::string());
-        voice.polish_thinking = tbl["voice_input"]["polish_thinking"].value_or(std::string("disabled"));
-        if (!VoiceInput::IsValidThinkingLevel(voice.polish_thinking))
-            voice.polish_thinking = "disabled";
         voice.polish_prompt = tbl["voice_input"]["polish_prompt"].value_or(std::string());
         voice.polish_prompt_id = tbl["voice_input"]["polish_prompt_id"].value_or(std::string("cleanup"));
         if (voice.polish_prompt_id == "custom")
             voice.polish_prompt_id = "custom_1";
-        if (voice.polish_prompt_id != "cleanup" && voice.polish_prompt_id != "faithful" &&
-            voice.polish_prompt_id != "zh2en" && voice.polish_prompt_id != "casual" &&
-            voice.polish_prompt_id != "custom_1" && voice.polish_prompt_id != "custom_2" &&
-            voice.polish_prompt_id != "custom_3")
+        if (!VoiceInput::IsValidPolishPromptId(voice.polish_prompt_id))
         {
             voice.polish_prompt_id = "cleanup";
         }
@@ -980,7 +954,6 @@ bool LoadImeConfig()
         voice.start_sound = tbl["voice_input"]["start_sound"].value_or(legacy_notification_sound);
         voice.end_sound = tbl["voice_input"]["end_sound"].value_or(legacy_notification_sound);
         voice.mute_system_audio = tbl["voice_input"]["mute_system_audio"].value_or(false);
-        voice.polish_text = tbl["voice_input"]["polish_text"].value_or(false);
         voice.stream_inline_preedit = tbl["voice_input"]["stream_inline_preedit"].value_or(false);
         voice.commit_mode = tbl["voice_input"]["commit_mode"].value_or(std::string("tsf"));
         if (voice.commit_mode != "tsf" && voice.commit_mode != "sendinput" && voice.commit_mode != "ctrl_v")
@@ -1192,75 +1165,6 @@ bool LoadImeConfig()
     }
 }
 
-void PersistSeededVoiceInputTokenSlots()
-{
-    VoiceInputConfig voice = SnapshotVoiceInput();
-    if (g_persist_asr_token_slot)
-    {
-        const std::string id = VoiceInput::NormalizeProviderId(voice.asr_provider);
-        const std::string key = VoiceInput::AsrTokenSlotKey(id);
-        if (!key.empty())
-            WriteConfiguredValue("voice_input", key, EscapeTomlBasicString(voice.asr_tokens[id]));
-        g_persist_asr_token_slot = false;
-    }
-    if (g_persist_polish_token_slot)
-    {
-        const std::string id = VoiceInput::NormalizeProviderId(voice.polish_provider);
-        const std::string key = VoiceInput::PolishTokenSlotKey(id);
-        if (!key.empty())
-            WriteConfiguredValue("voice_input", key, EscapeTomlBasicString(voice.polish_tokens[id]));
-        g_persist_polish_token_slot = false;
-    }
-}
-
-void MigrateLegacyVoiceInputConfig()
-{
-    VoiceInputConfig voice = SnapshotVoiceInput();
-    if (!voice.asr_token.empty())
-        return;
-    const std::filesystem::path legacy_path =
-        std::filesystem::path(CommonUtils::get_local_appdata_path_w()) / L"MetasequoiaVoiceInput" / L"config.toml";
-    if (!std::filesystem::exists(legacy_path))
-        return;
-    try
-    {
-        std::ifstream legacy_input(legacy_path, std::ios::binary);
-        const std::string legacy_text((std::istreambuf_iterator<char>(legacy_input)), std::istreambuf_iterator<char>());
-        const toml::table legacy = toml::parse(legacy_text);
-        const std::string asr_token = legacy["asr_api"]["token"].value_or(std::string());
-        if (asr_token.empty())
-            return;
-        const auto migrate_string = [](const std::string &key, const std::string &value, std::string &target) {
-            if (WriteConfiguredValue("voice_input", key, EscapeTomlBasicString(value)))
-                target = value;
-        };
-        const auto migrate_bool = [](const std::string &key, bool value, bool &target) {
-            if (WriteConfiguredValue("voice_input", key, value ? "true" : "false"))
-                target = value;
-        };
-        migrate_string("asr_provider", legacy["asr_api"]["provider"].value_or(std::string("siliconflow")),
-                       voice.asr_provider);
-        migrate_string("asr_token", asr_token, voice.asr_token);
-        migrate_string("asr_endpoint", legacy["asr_api"]["endpoint"].value_or(voice.asr_endpoint), voice.asr_endpoint);
-        migrate_string("polish_provider", legacy["polish_api"]["provider"].value_or(std::string("siliconflow")),
-                       voice.polish_provider);
-        migrate_string("polish_token", legacy["polish_api"]["token"].value_or(std::string()), voice.polish_token);
-        migrate_string("polish_endpoint", legacy["polish_api"]["endpoint"].value_or(voice.polish_endpoint),
-                       voice.polish_endpoint);
-        migrate_string("language", legacy["settings"]["language"].value_or(std::string("zh-cn")), voice.language);
-        const bool notification_sound = legacy["settings"]["notification_sound"].value_or(true);
-        migrate_bool("start_sound", notification_sound, voice.start_sound);
-        migrate_bool("end_sound", notification_sound, voice.end_sound);
-        migrate_bool("polish_text", legacy["settings"]["polish_text"].value_or(false), voice.polish_text);
-        PublishVoiceInput(std::move(voice));
-    }
-    catch (const toml::parse_error &)
-    {
-#ifdef FANY_DEBUG
-        (void)0;
-#endif
-    }
-}
 } // namespace
 
 namespace ime_config_detail
@@ -1297,35 +1201,10 @@ void InitImeConfig()
     CommonUtils::ensure_ime_data_writable();
     RecoverLegacyAcpMangledConfig();
     SyncConfigWithInstalledTemplate();
+    // 旧版 [voice_input] 的键（四个快捷键开关、单槽润色地址）在加载之前折算成新键并写回文件，只做一次。
+    MigrateLegacyVoiceInputKeys();
     if (LoadImeConfig())
     {
-        MigrateLegacyVoiceInputConfig();
-        VoiceInputConfig voice = SnapshotVoiceInput();
-        if (VoiceInput::NormalizeProviderId(voice.asr_provider) == "siliconflow" &&
-            voice.asr_model == "TeleAI/TeleSpeechASR")
-        {
-            const std::string model = VoiceInput::DefaultAsrModel("siliconflow");
-            if (WriteConfiguredValue("voice_input", "asr_model", EscapeTomlBasicString(model)))
-                voice.asr_model = model;
-        }
-        {
-            const std::string asr_id = VoiceInput::NormalizeProviderId(voice.asr_provider);
-            if (VoiceInput::IsPlaceholderToken(voice.asr_tokens[asr_id]) &&
-                !VoiceInput::IsPlaceholderToken(voice.asr_token))
-            {
-                voice.asr_tokens[asr_id] = voice.asr_token;
-                g_persist_asr_token_slot = true;
-            }
-            const std::string polish_id = VoiceInput::NormalizeProviderId(voice.polish_provider);
-            if (VoiceInput::IsPlaceholderToken(voice.polish_tokens[polish_id]) &&
-                !VoiceInput::IsPlaceholderToken(voice.polish_token))
-            {
-                voice.polish_tokens[polish_id] = voice.polish_token;
-                g_persist_polish_token_slot = true;
-            }
-        }
-        PublishVoiceInput(std::move(voice));
-        PersistSeededVoiceInputTokenSlots();
         ProtectPlaintextCredentials();
 #ifdef FANY_DEBUG
         (void)0;

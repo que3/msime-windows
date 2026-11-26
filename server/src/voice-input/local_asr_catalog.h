@@ -4,17 +4,27 @@
 // 加载模型，两边共用这一份，不另设清单文件。条目与 ../msime 的 resources/local-asr-models.json、
 // 运行库与 resources/voice-runtime.lock.json 对齐（sherpa-onnx 1.13.8）。
 //
-// 全部按需下载，安装包里一样都不带：
-//   <DataDir>/models/voice-asr/runtime/  sherpa-onnx C API 与 onnxruntime 三个 DLL（各模型共用）
-//   <DataDir>/models/voice-asr/vad/      silero_vad.onnx（整句模型切段用，各模型共用）
-//   <DataDir>/models/voice-asr/<id>/     模型文件，去掉压缩包顶层目录
-// 每个组件的目录里最后写入 kInstalledMarker，有它才算装好；落位都在校验之后，所以「标记在 = 曾通过校验」。
-// models/ 整目录在安装器里是「升级保留、卸载删除」。
+// 全部按需下载，安装包里一样都不带。Root() 默认是 <DataDir>/models/voice-asr，用户可以在设置页
+// 换到别的目录（voice_input.local_asr_model_dir，经 SetRootOverride 生效）：
+//   <Root>/runtime/  sherpa-onnx C API 与 onnxruntime 三个 DLL（各模型共用）
+//   <Root>/vad/      silero_vad.onnx（整句模型切段用，各模型共用）
+//   <Root>/<id>/     模型文件，去掉压缩包顶层目录
+//
+// 「装没装好」每次都看磁盘上的实际文件（RuntimeInstalled / VadInstalled / ModelFilesInstalled）：
+// 用户手动把模型拷进目录能被认出来，删掉文件就回到「未安装」。安装器照旧在每个组件目录里写
+// kInstalledMarker（内容是来源压缩包的 SHA256），但它只是留痕，不再是判断依据。运行库 DLL 是要被
+// 载入进程的代码，所以 Server 载入前还会逐个校验大小与 SHA256（local_asr.cpp），这里的大小检查
+// 只回答「文件在不在」。
+// 默认目录所在的 models/ 整目录在安装器里是「升级保留、卸载删除」。
 
 #include "engine/core/data_path.h"
 
+#include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 namespace local_asr
@@ -38,6 +48,7 @@ enum class ModelKind
     OfflineTransducer, // 整段 zipformer transducer，经 VAD 切段
     OfflineSenseVoice, // SenseVoice，经 VAD 切段
     OfflineFunAsrNano, // Fun-ASR-Nano（LLM 解码），经 VAD 切段
+    OfflineParaformer, // Paraformer（非自回归），经 VAD 切段
 };
 
 // 模型目录里的一项：sherpa 配置的键与相对路径。tokenizer 是目录，其余是文件。
@@ -52,13 +63,15 @@ struct ModelEntry
     const char *id;
     const char *title;
     const char *description;
+    // 一句给普通人看的优点（不超过 30 个汉字，不用术语），设置页模型行的「?」提示用。
+    const char *advantage;
     ModelKind kind;
     const char *model_type; // 交给 sherpa 的 model_type，可为空串
     RemoteFile archive;     // tar.bz2
     const char *root;       // 压缩包顶层目录
     std::vector<ModelFileEntry> files;
-    const char *size_hint;
-    const char *memory_hint;
+    const char *size_hint;   // 下载大小
+    const char *memory_hint; // 识别时大约占用的内存
     const char *license;
     const char *notice;
 };
@@ -123,6 +136,7 @@ inline const std::vector<ModelEntry> &Catalog()
             "x-asr-zh-en-streaming",
             "中英流式（X-ASR）",
             "边说边出字，自带标点，中英夹杂识别好；内存占用最小",
+            "边说边出字，中英文混着说也准，占内存最少",
             ModelKind::OnlineTransducer,
             "zipformer2",
             {"sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2",
@@ -145,6 +159,7 @@ inline const std::vector<ModelEntry> &Catalog()
             "x-asr-zh-en-offline",
             "中英整句（X-ASR）",
             "逐句识别：说完一句出一句，正在说的这句先显示草稿；比中英流式更准，自带标点，中英夹杂",
+            "说完一句出一句，比边说边出字的更准，自带标点",
             ModelKind::OfflineTransducer,
             "transducer",
             {"sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03.tar.bz2", L"github.com",
@@ -166,6 +181,7 @@ inline const std::vector<ModelEntry> &Catalog()
             "sense-voice-small",
             "快速整句（SenseVoice）",
             "逐句识别：说完一句出一句，正在说的这句先显示草稿；速度最快，支持中、英、日、韩、粤语",
+            "出字最快，还能听懂日语、韩语和粤语",
             ModelKind::OfflineSenseVoice,
             "",
             {"sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2", L"github.com",
@@ -186,6 +202,7 @@ inline const std::vector<ModelEntry> &Catalog()
             "fun-asr-nano",
             "高精度（Fun-ASR-Nano）",
             "大模型解码，专有名词与中英夹杂最准，速度较慢，说完后才整段出字，建议 16 GB 内存以上的电脑使用",
+            "最准，人名、术语和中英混说都好，但慢且吃内存",
             ModelKind::OfflineFunAsrNano,
             "",
             {"sherpa-onnx-funasr-nano-int8-2025-12-30.tar.bz2", L"github.com",
@@ -202,6 +219,26 @@ inline const std::vector<ModelEntry> &Catalog()
             "Fun-ASR-Nano-2512 by Alibaba Tongyi Lab (FunAudioLLM), Apache License 2.0; its decoder is Qwen3-0.6B "
             "(Apache-2.0). Converted to ONNX by the k2-fsa/sherpa-onnx project.",
         },
+        {
+            "paraformer-zh-small",
+            "轻量（Paraformer）",
+            "逐句识别：说完一句出一句，正在说的这句先显示草稿；体积最小、下载最快，以中文为主，不带标点",
+            "体积最小、下载最快，适合老电脑；不带标点",
+            ModelKind::OfflineParaformer,
+            "paraformer",
+            {"sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2", L"github.com",
+             L"/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2",
+             77920048, "da92b3db5218c5be53aad53e57d1b6e63e7fc98a0e054fbdd6dbe18e9c6b1450"},
+            "sherpa-onnx-paraformer-zh-small-2024-03-09",
+            {{"model", "model.int8.onnx"}, {"tokens", "tokens.txt"}},
+            "约 78 MB",
+            "约 0.3 GB",
+            "Apache-2.0（FunASR 模型许可要求保留模型名与出处）",
+            "Paraformer (speech_paraformer_asr_nat-zh-cn-16k-common-vocab8358) by Alibaba DAMO Academy / FunASR "
+            "(阿里巴巴达摩院), Apache License 2.0; the FunASR model license requires that the model name and this "
+            "attribution be kept. ONNX export and packaging by the k2-fsa/sherpa-onnx project. Downloaded on "
+            "request and not shipped with MetasequoiaIME.",
+        },
     };
     return catalog;
 }
@@ -216,9 +253,64 @@ inline const ModelEntry *FindModel(const std::string &id)
     return nullptr;
 }
 
-inline std::filesystem::path Root()
+// ---- 磁盘布局 ----
+
+namespace detail
+{
+// 进程内只有一份（inline 函数里的 static 在各翻译单元间共享）。
+inline std::mutex &RootOverrideMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+inline std::filesystem::path &RootOverrideStorage()
+{
+    static std::filesystem::path root;
+    return root;
+}
+
+// 普通文件且大小正好是 size。
+inline bool FileHasSize(const std::filesystem::path &path, long long size)
+{
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error) || error)
+        return false;
+    const std::uintmax_t actual = std::filesystem::file_size(path, error);
+    return !error && size >= 0 && actual == static_cast<std::uintmax_t>(size);
+}
+} // namespace detail
+
+// 没有覆盖时的模型根目录。
+inline std::filesystem::path DefaultRoot()
 {
     return metasequoia::data_directory() / "models" / "voice-asr";
+}
+
+// 把模型根目录换到 root；空路径（或不是绝对路径）= 回到 DefaultRoot()。线程安全。
+// 配置加载与设置页改 voice_input.local_asr_model_dir 时由 ime_config 调用，Server 和设置进程各自生效。
+// 只换「去哪里找」，不搬运、不删除任何已有文件。
+inline void SetRootOverride(std::filesystem::path root)
+{
+    if (!root.is_absolute())
+        root.clear();
+    else
+        root = root.lexically_normal();
+    std::lock_guard<std::mutex> lock(detail::RootOverrideMutex());
+    detail::RootOverrideStorage() = std::move(root);
+}
+
+// 当前的覆盖目录；空 = 没有覆盖。
+inline std::filesystem::path RootOverride()
+{
+    std::lock_guard<std::mutex> lock(detail::RootOverrideMutex());
+    return detail::RootOverrideStorage();
+}
+
+inline std::filesystem::path Root()
+{
+    std::filesystem::path root = RootOverride();
+    return root.empty() ? DefaultRoot() : root;
 }
 
 inline std::filesystem::path RuntimeDirectory()
@@ -241,25 +333,45 @@ inline std::filesystem::path ModelDirectory(const ModelEntry &model)
     return Root() / model.id;
 }
 
-inline bool IsInstalled(const std::filesystem::path &directory)
-{
-    std::error_code error;
-    return std::filesystem::is_regular_file(directory / kInstalledMarker, error) && !error;
-}
+// ---- 安装状态：每次都看磁盘 ----
 
+// 三个 DLL 都在，且大小等于钉死值。内容是否被换过由 Server 载入前的 SHA256 校验把关。
 inline bool RuntimeInstalled()
 {
-    return IsInstalled(RuntimeDirectory());
+    const std::filesystem::path directory = RuntimeDirectory();
+    for (const RuntimeLibrary &library : RuntimeLibraries())
+    {
+        if (!detail::FileHasSize(directory / library.name, library.size))
+            return false;
+    }
+    return true;
 }
 
 inline bool VadInstalled()
 {
-    return IsInstalled(VadDirectory());
+    return detail::FileHasSize(VadFile(), VadModel().size);
 }
 
+// files 列出的每一项都在：文件非空，目录项（Fun-ASR-Nano 的 tokenizer）存在。
 inline bool ModelFilesInstalled(const ModelEntry &model)
 {
-    return IsInstalled(ModelDirectory(model));
+    const std::filesystem::path directory = ModelDirectory(model);
+    for (const ModelFileEntry &file : model.files)
+    {
+        const std::filesystem::path path = directory / file.path;
+        std::error_code error;
+        const std::filesystem::file_status status = std::filesystem::status(path, error);
+        if (error)
+            return false;
+        if (std::filesystem::is_directory(status))
+            continue;
+        if (!std::filesystem::is_regular_file(status))
+            return false;
+        const std::uintmax_t size = std::filesystem::file_size(path, error);
+        if (error || size == 0)
+            return false;
+    }
+    return !model.files.empty();
 }
 
 // 识别所需的全部组件都在：模型、运行库，整句模型还要 VAD。

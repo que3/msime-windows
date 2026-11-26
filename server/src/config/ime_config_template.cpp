@@ -5,6 +5,7 @@
 #include <Windows.h>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <system_error>
@@ -85,9 +86,9 @@ bool KeepsPreviousDefaultOnUpgrade(const std::string &assignment_id)
         MakeTomlAssignmentId("utility", "date_time_candidates"),
         MakeTomlAssignmentId("utility", "date_time_menu"),
         MakeTomlAssignmentId("voice_input", "voice_input"),
-        MakeTomlAssignmentId("voice_input", "doubao_enable_ddc"),
-        // 新装默认本地离线识别；老用户多半已在豆包上填好 Token，不能升级一次就被换到一个还没下载的本地模型。
-        MakeTomlAssignmentId("voice_input", "asr_provider"),
+        // 新装默认不润色；已经填好地址在用润色的老用户，开关不能因为「仍等于旧默认 true」被翻成 false。
+        // 旧版从没配好过润色的配置由 LegacyVoiceInputMigration 明确写成 false。
+        MakeTomlAssignmentId("voice_input", "polish_text"),
         MakeTomlAssignmentId("ai_assistant", "enabled"),
         MakeTomlAssignmentId("tencent_tmt", "enabled"),
         MakeTomlAssignmentId("aliyun_mt", "enabled"),
@@ -111,6 +112,19 @@ std::string MergeTomlIntoTemplate(const std::string &template_text, std::map<std
         user_values[fallback_id] = "[" + (font == user_values.end() ? "\"Noto Sans SC\"" : font->second) + ", " +
                                    (default_font == user_values.end() ? "\"Microsoft YaHei\"" : default_font->second) +
                                    "]";
+    }
+    // 语音输入的旧键（四个独立的快捷键开关、单槽润色地址与旧服务商 Token）已不在模板里，会被丢弃：
+    // 先折算成新键。退役的凭证（云端识别 Token 等）从用户值里拿掉，免得被下面的凭证重放插回新配置。
+    {
+        const LegacyVoiceMigration voice = LegacyVoiceInputMigration(user_values);
+        for (const auto &update : voice.updates)
+        {
+            user_values[update.first] = update.second;
+        }
+        for (const std::string &retired : voice.retired_credentials)
+        {
+            user_values.erase(retired);
+        }
     }
     // Shift+U 由 Unicode 码位输入改成了部件拆字反查，开关从 utility.unicode_mode 改名为
     // utility.radical_mode。旧键已不在模板里、会被丢弃：关掉过它的用户（Shift+U 直接打大写 U）
@@ -190,6 +204,218 @@ void BackupCorruptConfig(const std::string &corrupt_text)
     WriteFileBytes(g_config_path.parent_path() / name, corrupt_text);
 }
 } // namespace
+
+namespace
+{
+// TOML 字面量解成字符串 / 布尔；类型不对或解析不了返回 nullopt。
+std::optional<std::string> TomlStringLiteral(const std::string &literal)
+{
+    try
+    {
+        const toml::table parsed = toml::parse("v = " + literal);
+        return parsed["v"].value<std::string>();
+    }
+    catch (const toml::parse_error &)
+    {
+        return std::nullopt;
+    }
+}
+
+std::optional<bool> TomlBoolLiteral(const std::string &literal)
+{
+    try
+    {
+        const toml::table parsed = toml::parse("v = " + literal);
+        return parsed["v"].value<bool>();
+    }
+    catch (const toml::parse_error &)
+    {
+        return std::nullopt;
+    }
+}
+
+std::string TrimAsciiSpace(std::string value)
+{
+    const size_t first = value.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos)
+        return {};
+    return value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
+}
+
+std::string AsciiLower(std::string value)
+{
+    for (char &ch : value)
+    {
+        if (ch >= 'A' && ch <= 'Z')
+            ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return value;
+}
+
+// 旧版各润色服务商在 polish_model 留空时实际请求的模型。只在迁移时用一次：旧配置里模型留空是
+// 「跟随该服务商的默认」，搬进新槽位时必须把它写实，否则原本好用的润色会因为模型为空而不再发请求。
+std::string LegacyPolishDefaultModel(const std::string &provider)
+{
+    static const std::map<std::string, std::string> kModels = {
+        {"siliconflow", "Qwen/Qwen3-8B"},
+        {"openai", "gpt-4o-mini"},
+        {"deepseek", "deepseek-v4-flash"},
+        {"groq", "llama-3.3-70b-versatile"},
+        {"minimax", "MiniMax-M3.1-Flash-Preview"},
+        {"moonshot", "kimi-k2-0905-preview"},
+        {"zhipu", "glm-4-flash"},
+        {"dashscope", "qwen-plus"},
+        {"volcengine", "doubao-seed-1.6-flash"},
+        {"openrouter", "openrouter/auto"},
+    };
+    const auto found = kModels.find(provider);
+    return found == kModels.end() ? std::string() : found->second;
+}
+
+// 已经退役的 [voice_input] 凭证键：云端识别的 App Key / Token，以及旧润色服务商的 Token 槽位。
+bool IsRetiredVoiceCredentialKey(const std::string &key)
+{
+    if (key == "asr_app_key" || key == "asr_token" || key == "polish_token" || key.rfind("asr_token_", 0) == 0)
+        return true;
+    const std::string prefix = "polish_token_";
+    return key.rfind(prefix, 0) == 0 && VoiceInput::PolishTokenKey(key.substr(prefix.size())).empty();
+}
+} // namespace
+
+namespace ime_config_detail
+{
+LegacyVoiceMigration LegacyVoiceInputMigration(const std::map<std::string, std::string> &values)
+{
+    LegacyVoiceMigration migration;
+    const std::string section = "voice_input";
+    const auto literal_of = [&](const std::string &key) -> const std::string * {
+        const auto found = values.find(MakeTomlAssignmentId(section, key));
+        return found == values.end() ? nullptr : &found->second;
+    };
+    const auto string_of = [&](const std::string &key) {
+        const std::string *literal = literal_of(key);
+        return literal ? TrimAsciiSpace(TomlStringLiteral(*literal).value_or(std::string())) : std::string();
+    };
+    const auto set = [&](const std::string &key, const std::string &literal) {
+        migration.updates[MakeTomlAssignmentId(section, key)] = literal;
+    };
+
+    // 快捷键：旧版是四个可以同时打开的开关，新版只能选一种。按 ralt > ctrl_f9 > ctrl_win > rctrl_ralt
+    // 取第一个打开的；缺的键按旧版默认值算。四个全关的旧配置没有对应的新取值，落到默认的 ralt。
+    if (!literal_of("hotkey_mode"))
+    {
+        struct LegacyHotkey
+        {
+            const char *key;
+            const char *mode;
+            bool default_on;
+        };
+        static const LegacyHotkey kLegacyHotkeys[] = {
+            {"hotkey_ralt", "ralt", true},
+            {"hotkey_ctrl_f9", "ctrl_f9", true},
+            {"hotkey_ctrl_win", "ctrl_win", false},
+            {"hotkey_rctrl_ralt", "rctrl_ralt", false},
+        };
+        bool any_present = false;
+        std::string chosen;
+        for (const LegacyHotkey &hotkey : kLegacyHotkeys)
+        {
+            const std::string *literal = literal_of(hotkey.key);
+            any_present = any_present || literal != nullptr;
+            const bool on = literal ? TomlBoolLiteral(*literal).value_or(hotkey.default_on) : hotkey.default_on;
+            if (on && chosen.empty())
+                chosen = hotkey.mode;
+        }
+        if (any_present)
+            set("hotkey_mode", EscapeTomlBasicString(chosen.empty() ? std::string("ralt") : chosen));
+    }
+
+    // 润色：旧版只有一个 polish_endpoint / polish_model，Token 按旧服务商分槽。非空的 polish_endpoint
+    // 就是「这是一份旧配置」的标志，迁移后把它清空，所以这段只会生效一次——用户之后在设置页清掉
+    // 新槽位的地址，不会在下次启动时被旧值填回来。
+    const std::string legacy_endpoint = string_of("polish_endpoint");
+    if (!legacy_endpoint.empty())
+    {
+        std::string legacy_provider = AsciiLower(string_of("polish_provider"));
+        if (legacy_provider.empty())
+            legacy_provider = "siliconflow";
+        const std::string *token_literal = nullptr;
+        for (const std::string &key : {"polish_token_" + legacy_provider, std::string("polish_token")})
+        {
+            const std::string *literal = literal_of(key);
+            if (literal && !VoiceInput::IsPlaceholderToken(TomlStringLiteral(*literal).value_or(std::string())))
+            {
+                token_literal = literal;
+                break;
+            }
+        }
+        if (string_of("polish_endpoint_openai").empty())
+        {
+            if (token_literal)
+            {
+                // 旧版没有 Token 就不发润色请求，所以「当前服务商填过 Token」等于「润色真的在用」。
+                // 只有这种配置才把地址搬进 OpenAI 兼容槽位；出厂默认地址原封未动、从没填过 Token 的
+                // 配置不搬，新配置里不留任何用户没亲手确认过的公网地址。
+                std::string model = string_of("polish_model");
+                if (model.empty())
+                    model = LegacyPolishDefaultModel(legacy_provider);
+                set("polish_endpoint_openai", EscapeTomlBasicString(legacy_endpoint));
+                set("polish_model_openai", EscapeTomlBasicString(model));
+                // 字面量原样搬：已经加密的保持密文，不在这里解密。
+                set("polish_token_openai", *token_literal);
+            }
+            else
+            {
+                // 旧出厂模板的 polish_text 默认是 true，但没有 Token 时它从未生效；新版不留一个开着却没填地址的开关。
+                set("polish_text", "false");
+            }
+        }
+        set("polish_endpoint", EscapeTomlBasicString(""));
+    }
+    if (const std::string *literal = literal_of("polish_provider"))
+    {
+        const std::string provider = AsciiLower(TrimAsciiSpace(TomlStringLiteral(*literal).value_or(std::string())));
+        if (!ChatProtocol::IsKnownProvider(provider))
+            set("polish_provider", EscapeTomlBasicString(ChatProtocol::kProviderOpenAi));
+    }
+
+    for (const auto &entry : values)
+    {
+        const size_t separator = entry.first.find('\x01');
+        if (separator == std::string::npos || entry.first.compare(0, separator, section) != 0)
+            continue;
+        if (IsRetiredVoiceCredentialKey(entry.first.substr(separator + 1)))
+            migration.retired_credentials.push_back(entry.first);
+    }
+    return migration;
+}
+
+void MigrateLegacyVoiceInputKeys()
+{
+    const std::string text = ReadFileText(g_config_path);
+    if (!TomlTextIsParseable(text))
+        return;
+    const std::map<std::string, std::string> values = ParseTomlAssignments(text);
+    const LegacyVoiceMigration migration = LegacyVoiceInputMigration(values);
+    std::vector<ConfigValueUpdate> updates;
+    const auto key_of = [](const std::string &id) { return id.substr(id.find('\x01') + 1); };
+    for (const auto &update : migration.updates)
+    {
+        updates.push_back({"voice_input", key_of(update.first), update.second});
+    }
+    // 退役的凭证不再有任何用处，清成空串；键本身留到下一次模板合并时随模板一起消失。
+    for (const std::string &retired : migration.retired_credentials)
+    {
+        if (migration.updates.count(retired) != 0)
+            continue;
+        const std::string value = TomlStringLiteral(values.at(retired)).value_or(std::string());
+        if (!value.empty())
+            updates.push_back({"voice_input", key_of(retired), EscapeTomlBasicString("")});
+    }
+    if (!updates.empty())
+        WriteConfiguredValues(updates);
+}
+} // namespace ime_config_detail
 
 namespace ime_config_detail
 {

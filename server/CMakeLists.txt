@@ -426,6 +426,9 @@ set(SRC_FILES
     "./src/voice-input/voice_batch_protocol.cpp"
     "./src/voice-input/voice_providers.cpp"
     "./src/voice-input/voice_providers.h"
+    # 语音纠正词：Server 套用，设置页增删与导入导出，两个进程共用同一份实现。
+    "./src/voice-input/voice_corrections.cpp"
+    "./src/voice-input/voice_corrections.h"
     "./src/voice-input/wave_overlay.cpp"
     "./src/voice-input/wave_overlay.h"
     "./src/voice-input/cue_player.cpp"
@@ -750,6 +753,9 @@ add_executable(${SETTINGS_EXECUTABLE_NAME} WIN32
     "./src/voice-input/doubao_asr_client.h"
     "./src/voice-input/voice_providers.cpp"
     "./src/voice-input/voice_providers.h"
+    # 语音纠正词：Server 套用，设置页增删与导入导出，两个进程共用同一份实现。
+    "./src/voice-input/voice_corrections.cpp"
+    "./src/voice-input/voice_corrections.h"
     "./src/clipboard/clipboard_history.cpp"
     "./src/clipboard/clipboard_history.h"
     "./src/utils/common_utils.cpp"
