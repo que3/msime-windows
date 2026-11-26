@@ -1,10 +1,15 @@
 #pragma once
 
+// 兼容垫片，不是功能。「从候选里挑」（Jev）模式已经整个删除：服务商只剩 openai / claude，配置加载时
+// 其它 id 一律归一成 openai，所以 provider 再也不会是 "jev"，这里的函数没有任何路径能调到。
+// 文件还留着，只因为 src/ipc/event_listener*.cpp 仍然 include 它并引用这四个名字；那几个文件正由
+// 别的改动（候选翻译、云候选、AI 行）同时在改，这里不去碰。等 ipc 里 provider == "jev" 的分支、
+// ClearJevSelection / RefreshJevSelection / JevSelectionWord 和 〔Jev〕 徽标删掉之后，把本文件和
+// AiAssistant::Request::candidates 一起删除。
 #include "engine/core/word_item.h"
 #include "engine/core/input_session_types.h"
 #include "engine/common/helpcode_utils.h"
 #include "ipc/traditional_variant_expansion_policy.h"
-#include "jev_client.h"
 #include <algorithm>
 #include <cstddef>
 #include <string>
@@ -13,85 +18,23 @@
 
 namespace Jev
 {
-inline bool SameQuery(const metasequoia::OnlineQuery &a, const metasequoia::OnlineQuery &b)
+inline bool SameQuery(const metasequoia::OnlineQuery &, const metasequoia::OnlineQuery &)
 {
-    return a.session_id == b.session_id && a.generation == b.generation && a.scheme == b.scheme &&
-           a.identity == b.identity && a.query_text == b.query_text && a.cache_key == b.cache_key &&
-           a.pinyin_segments == b.pinyin_segments && a.ai_eligible && b.ai_eligible;
-}
-// Only local dictionary and model candidates are offered to Jev or moved by its choice. Latin words
-// (T恤, 浙L) come from the dictionary too, but NormalizeMixedCandidateOrder places them; they stay out.
-inline bool IsPoolSource(const WordItem &item)
-{
-    if (item.latin_word)
-        return false;
-    return item.source == CandidateSource::Database || item.source == CandidateSource::UserDatabase ||
-           item.sentence_association || item.source == CandidateSource::NeuralDesktop ||
-           item.source == CandidateSource::NeuralKeyboard || item.source == CandidateSource::Collocation;
+    return false;
 }
 
-inline std::vector<std::string> CandidatePool(const std::vector<WordItem> &items, size_t syllables)
+inline bool IsPoolSource(const WordItem &)
 {
-    std::vector<std::string> result;
-    if (syllables == 0)
-        return result;
-    for (const auto &item : items)
-    {
-        if (!IsPoolSource(item) || HelpcodeUtils::count_han_chars(item.word) != syllables ||
-            HelpcodeUtils::count_utf8_chars(item.word) != syllables ||
-            std::find(result.begin(), result.end(), item.word) != result.end())
-            continue;
-        result.push_back(item.word);
-        if (result.size() == kMaxCandidates)
-            break;
-    }
-    return result;
+    return false;
 }
 
-// Only the slots held by unpinned pool candidates are reordered, so cloud, English, date, emoji, symbols,
-// latin words and user-pinned rows keep their place in the sequence of candidates NormalizeMixedCandidateOrder gave
-// them. Within those slots the local first/second choice stay first and the choice becomes the third.
-// In the traditional character set a candidate is a spelling group as FanyImeIpc::SpellingGroupStart
-// draws it: a group moves as a whole and takes one slot. Rows that do not move keep their place in the
-// sequence of groups; their index in items changes when the groups in front of them change size.
-// Preserve the full WordItem: pinyin, provenance and dictionary learning still belong to the original
-// candidate.
-inline bool Promote(std::vector<WordItem> &items, const std::string &word)
+inline std::vector<std::string> CandidatePool(const std::vector<WordItem> &, size_t)
 {
-    // [begin, end) of each spelling group; an unexpanded candidate is a group of one.
-    std::vector<std::pair<size_t, size_t>> groups;
-    for (size_t i = 0; i < items.size(); ++i)
-    {
-        if (FanyImeIpc::SpellingGroupStart(items, i) != i)
-            groups.back().second = i + 1;
-        else
-            groups.emplace_back(i, i + 1);
-    }
-    std::vector<size_t> slots;
-    for (size_t g = 0; g < groups.size(); ++g)
-    {
-        const WordItem &head = items[groups[g].first];
-        if (IsPoolSource(head) && head.fixed_position == 0)
-            slots.push_back(g);
-    }
-    const auto selected =
-        std::find_if(slots.begin(), slots.end(), [&](size_t g) { return items[groups[g].first].word == word; });
-    if (selected == slots.end())
-        return false;
-    auto rank = static_cast<size_t>(selected - slots.begin());
-    if (rank <= 2)
-        return true;
-    std::vector<size_t> order(groups.size());
-    for (size_t g = 0; g < groups.size(); ++g)
-        order[g] = g;
-    for (; rank > 2; --rank)
-        std::swap(order[slots[rank]], order[slots[rank - 1]]);
-    std::vector<WordItem> reordered;
-    reordered.reserve(items.size());
-    for (const size_t g : order)
-        for (size_t i = groups[g].first; i < groups[g].second; ++i)
-            reordered.push_back(std::move(items[i]));
-    items = std::move(reordered);
-    return true;
+    return {};
+}
+
+inline bool Promote(std::vector<WordItem> &, const std::string &)
+{
+    return false;
 }
 } // namespace Jev

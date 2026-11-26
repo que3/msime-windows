@@ -1,7 +1,6 @@
 #include "cloud_translation.h"
 
 #include "config/ime_config.h"
-#include "ai_translation.h"
 #include "aliyun_mt.h"
 #include "bilibili_translation.h"
 #include "custom_translation.h"
@@ -59,7 +58,6 @@ enum class Provider
     Aliyun,
     Custom,
     NiuTrans,
-    Ai,
     Bilibili,
 };
 
@@ -68,8 +66,6 @@ Provider ActiveProvider(const TranslationConfig &config)
 {
     if (config.provider == "bilibili")
         return Provider::Bilibili;
-    if (config.provider == "ai")
-        return Provider::Ai;
     if (config.provider == "niutrans")
         return Provider::NiuTrans;
     if (config.provider == "aliyun")
@@ -86,8 +82,6 @@ std::string ProviderScope(const TranslationConfig &config)
     case Provider::Bilibili:
         // 不同模型的译文不同，按模型分缓存域，切换模型后能马上看到新模型的结果。
         return "bilibili:" + BilibiliTranslation::NormalizeModel(config.bilibili.model);
-    case Provider::Ai:
-        return "ai:" + config.ai.provider + ":" + config.ai.endpoint + ":" + config.ai.model;
     case Provider::Aliyun:
         // 阿里云没有应用 id，缓存域按 AccessKey ID 区分。
         return "aliyun:" + config.aliyun.secret_id;
@@ -161,7 +155,6 @@ struct ResolvedProvider
     AliyunMt::Credentials aliyun;
     CustomTranslation::Config custom;
     NiuTransTranslation::Config niutrans;
-    AiTranslation::Config ai;
     BilibiliTranslation::Config bilibili;
 };
 
@@ -174,13 +167,6 @@ std::optional<ResolvedProvider> ResolveActiveProvider(const TranslationConfig &c
     case Provider::Bilibili:
         // 免费接口不需要凭据，选中即可用。
         resolved.bilibili.model = BilibiliTranslation::NormalizeModel(config.bilibili.model);
-        break;
-    case Provider::Ai:
-        // 复用 AI 辅助当前服务商的接口地址、Token 与模型，与 ai_assistant.enabled 解耦：
-        // 用户可能只想用翻译、不开 AI 联想。
-        resolved.ai = AiTranslation::FromConfiguredTranslation(config);
-        if (!AiTranslation::IsUsableConfig(resolved.ai))
-            return std::nullopt;
         break;
     case Provider::Aliyun:
         resolved.aliyun = {CloudTranslation::TrimSecret(config.aliyun.secret_id),
@@ -250,8 +236,6 @@ std::vector<std::string> TranslateWithProvider(const ResolvedProvider &resolved,
     {
     case Provider::Bilibili:
         return BilibiliTranslation::TextTranslateBatch(resolved.bilibili, texts, source, target);
-    case Provider::Ai:
-        return AiTranslation::TextTranslateBatch(resolved.ai, texts, source, target);
     case Provider::Aliyun:
         return AliyunMt::TextTranslateBatch(resolved.aliyun, texts, source, target);
     case Provider::NiuTrans:

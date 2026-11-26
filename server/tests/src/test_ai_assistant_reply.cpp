@@ -11,6 +11,79 @@ TEST_CASE(ai_reply_parses_the_first_candidate)
     const auto reply = AiAssistant::detail::ParseSuggestion(R"({"candidates":[{"text":"你好"},{"text":"拟好"}]})");
     REQUIRE_EQ(reply.candidate, std::string("你好"));
     REQUIRE(reply.failure == Failure::None);
+    // 全部候选按模型给的顺序保留，供以后一次展示多条。
+    REQUIRE_EQ(reply.candidates, std::vector<std::string>({"你好", "拟好"}));
+}
+
+TEST_CASE(ai_reply_keeps_all_candidates_in_order_without_blanks_or_duplicates)
+{
+    const auto reply = AiAssistant::detail::ParseSuggestion(
+        R"({"candidates":[{"text":" 上海 "},{"text":""},{"text":"伤害"},{"text":"上海"},{"t":1},"商海"]})");
+    REQUIRE_EQ(reply.candidates, std::vector<std::string>({"上海", "伤害", "商海"}));
+    REQUIRE_EQ(reply.candidate, std::string("上海"));
+    REQUIRE(reply.failure == Failure::None);
+
+    // 一次回复最多取 kMaxReplyCandidates 个。
+    std::string many = R"({"candidates":[)";
+    for (int i = 0; i < 30; ++i)
+        many += std::string(i == 0 ? "" : ",") + R"({"text":"c)" + std::to_string(i) + R"("})";
+    many += "]}";
+    REQUIRE_EQ(AiAssistant::detail::ParseSuggestion(many).candidates.size(), AiAssistant::detail::kMaxReplyCandidates);
+}
+
+// 地址和模型是用户自己接的，不少模型不严格照提示词作答：代码块包裹、前后带一句话都要认。
+TEST_CASE(ai_reply_accepts_fenced_and_wrapped_json)
+{
+    for (const char *content :
+         {"```json\n{\"candidates\":[{\"text\":\"你好\"}]}\n```", "```\n{\"candidates\":[{\"text\":\"你好\"}]}\n```\n",
+          "好的，结果如下：\n```json\n{\"candidates\": [{\"text\": \"你好\"}]}\n```\n希望有帮助。",
+          "```json {\"candidates\":[{\"text\":\"你好\"}]} ```", "结果：{\"candidates\":[{\"text\":\"你好\"}]}。",
+          // 输出上限截断了收尾的围栏。
+          "```json\n{\"candidates\":[{\"text\":\"你好\"}]}",
+          "<think>先想一下</think>\n```json\n{\"candidates\":[{\"text\":\"你好\"}]}\n```"})
+    {
+        const auto reply = AiAssistant::detail::ParseSuggestion(content);
+        REQUIRE_EQ(reply.candidate, std::string("你好"));
+        REQUIRE(reply.failure == Failure::None);
+    }
+}
+
+// 完全不理会 JSON 要求、一行一个候选的回复也能用。
+TEST_CASE(ai_reply_accepts_one_candidate_per_line)
+{
+    for (const char *content :
+         {"上海\n伤害\n商海", "上海\r\n\r\n伤害\r\n商海\r\n", "1. 上海\n2. 伤害\n3. 商海", "- 上海\n- 伤害\n- 商海",
+          "1、上海\n2、伤害\n3、商海", "“上海”\n「伤害」\n\"商海\"", "```\n上海\n伤害\n商海\n```"})
+    {
+        const auto reply = AiAssistant::detail::ParseSuggestion(content);
+        REQUIRE_EQ(reply.candidates, std::vector<std::string>({"上海", "伤害", "商海"}));
+        REQUIRE(reply.failure == Failure::None);
+    }
+    REQUIRE_EQ(AiAssistant::detail::ParseSuggestion("GitHub").candidate, std::string("GitHub"));
+    REQUIRE_EQ(AiAssistant::detail::ParseSuggestion("\"你好\"").candidate, std::string("你好"));
+    REQUIRE_EQ(AiAssistant::detail::ParseSuggestion("New York").candidate, std::string("New York"));
+}
+
+// 逐行模式判断从严：模型的一句解释不能被当成候选插进候选窗。
+TEST_CASE(ai_reply_rejects_prose_in_line_mode)
+{
+    std::string long_line;
+    for (int i = 0; i < 30; ++i)
+        long_line += "很长";
+    std::string too_many;
+    for (int i = 0; i < 11; ++i)
+        too_many += "候选" + std::to_string(i) + "\n";
+    for (const std::string &content :
+         {std::string("好的，我认为是「啊啊啊」。"), std::string("上海\n以上是我的答案。"), std::string("候选：上海"),
+          std::string("Sure! Here are the candidates"), std::string("{\"candidates\": [{\"text\": \"你好\""),
+          std::string("上海\t伤害"), long_line, too_many, std::string("**上海**: 城市")})
+    {
+        const auto reply = AiAssistant::detail::ParseSuggestion(content);
+        REQUIRE(reply.candidate.empty());
+        REQUIRE(reply.candidates.empty());
+        REQUIRE(reply.failure == Failure::InvalidJson);
+        REQUIRE(!reply.detail.empty());
+    }
 }
 
 TEST_CASE(ai_reply_strips_think_blocks_before_parsing)
@@ -59,9 +132,12 @@ TEST_CASE(ai_reply_reports_missing_or_malformed_candidates)
 
 TEST_CASE(ai_reply_reports_blank_candidate_text)
 {
-    const auto reply = AiAssistant::detail::ParseSuggestion(R"({"candidates":[{"text":""}]})");
-    REQUIRE(reply.candidate.empty());
-    REQUIRE(reply.failure == Failure::EmptyContent);
+    for (const char *content : {R"({"candidates":[{"text":""}]})", R"({"candidates":[{"text":"  "},""]})"})
+    {
+        const auto reply = AiAssistant::detail::ParseSuggestion(content);
+        REQUIRE(reply.candidate.empty());
+        REQUIRE(reply.failure == Failure::EmptyContent);
+    }
 }
 
 TEST_CASE(ai_reply_collapses_newlines_in_the_preview)
@@ -101,6 +177,7 @@ TEST_CASE(chat_fetch_reports_connection_failures_instead_of_silence)
     // 关掉的端口是连接被拒的稳定构造：以前这里返回 nullopt，调用方只能给出「未返回有效译文」。
     // 现在必须带上原因和 curl 的详细错误，用户据此能判断是服务没起还是地址写错。
     curl_global_init(CURL_GLOBAL_DEFAULT);
+    // 127.0.0.1:1 是本机回环上一个没人监听的端口，请求不会离开这台机器。
     const auto result = ChatCompletions::FetchContent("http://127.0.0.1:1/v1/chat/completions", "",
                                                       R"({"model":"m","messages":[]})", 2000);
     REQUIRE(!result.content.has_value());

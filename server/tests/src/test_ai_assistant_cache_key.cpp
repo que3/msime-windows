@@ -8,8 +8,8 @@ AiAssistant::Request MakeRequest()
     AiAssistant::Request request;
     request.pinyin_segments = {"shang", "hai"};
     request.context = "我准备去";
-    request.config.provider = "deepseek";
-    request.config.endpoint = "https://api.example.com/chat/completions";
+    request.config.provider = "openai";
+    request.config.endpoint = "http://192.168.1.10:8000/v1/chat/completions";
     request.config.model = "example-model";
     request.config.prompt = "Return the best candidate.";
     request.config.candidate_limit = 3;
@@ -46,14 +46,31 @@ TEST_CASE(ai_suggestion_cache_misses_when_prompt_changes)
             AiAssistant::detail::BuildSuggestionCacheKey(changed_request));
 }
 
-TEST_CASE(ai_suggestion_cache_misses_when_thinking_level_changes)
+// 换了服务商、地址、模型或输出格式，旧结果都不能再用：它们决定了请求发给谁、长什么样。
+TEST_CASE(ai_suggestion_cache_misses_when_the_target_changes)
 {
     const auto request = MakeRequest();
-    auto changed_request = request;
-    changed_request.config.thinking = "high";
+    auto other_provider = request;
+    other_provider.config.provider = "claude";
+    auto other_endpoint = request;
+    other_endpoint.config.endpoint = "http://192.168.1.11:8000/v1/chat/completions";
+    auto other_model = request;
+    other_model.config.model = "another-model";
+    auto other_json_mode = request;
+    other_json_mode.config.json_mode = "force";
+    for (const auto &changed : {other_provider, other_endpoint, other_model, other_json_mode})
+    {
+        REQUIRE(AiAssistant::detail::BuildSuggestionCacheKey(request) !=
+                AiAssistant::detail::BuildSuggestionCacheKey(changed));
+    }
+}
 
-    REQUIRE(AiAssistant::detail::BuildSuggestionCacheKey(request) !=
-            AiAssistant::detail::BuildSuggestionCacheKey(changed_request));
+// Token 不进缓存键：键会留在内存里的哈希表中，不该带着凭据。
+TEST_CASE(ai_suggestion_cache_key_does_not_contain_the_token)
+{
+    auto request = MakeRequest();
+    request.config.token = "sk-secret-token";
+    REQUIRE(AiAssistant::detail::BuildSuggestionCacheKey(request).find("sk-secret-token") == std::string::npos);
 }
 
 TEST_CASE(ai_suggestion_cache_key_tolerates_invalid_utf8)

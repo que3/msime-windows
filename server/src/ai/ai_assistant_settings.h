@@ -1,0 +1,87 @@
+#pragma once
+
+#include "chat_protocol.h"
+
+#include <array>
+#include <string>
+#include <string_view>
+
+// AI 联想的配置规则：服务商槽位、输出格式策略、默认提示词和旧配置的迁移判定。配置层、请求构造和
+// 设置宿主读同一份；全部是不联网的纯函数，只依赖 ChatProtocol。
+namespace AiAssistant
+{
+// 服务商只有这两个，地址、模型、Token 都由用户填写并按服务商分槽保存：
+// endpoint_<id> / model_<id> / token_<id>。没有任何内置的地址或模型。
+inline constexpr std::array<std::string_view, 2> kProviderIds{ChatProtocol::kProviderOpenAi,
+                                                              ChatProtocol::kProviderClaude};
+
+inline std::string SlotKey(std::string_view field, std::string_view provider)
+{
+    return std::string(field) + "_" + std::string(provider);
+}
+
+inline constexpr int kMinCandidateLimit = 1;
+inline constexpr int kMaxCandidateLimit = 10;
+inline constexpr int kDefaultCandidateLimit = 3;
+
+// 联想只要几个短候选，输出上限给小一点：模型答得快，跑偏时也不会拖到超时。
+inline constexpr int kMaxOutputTokens = 200;
+
+inline bool IsValidJsonMode(std::string_view mode)
+{
+    return mode == "auto" || mode == "force" || mode == "off";
+}
+
+inline std::string NormalizeJsonMode(std::string_view mode)
+{
+    return IsValidJsonMode(mode) ? std::string(mode) : std::string("auto");
+}
+
+// 请求里要不要带 response_format={"type":"json_object"}。它是 OpenAI 的扩展字段，不在兼容层的公共
+// 子集里：LM Studio 只认 json_schema、vLLM 在不支持时回 400、Ollama 的 /v1 收下但不生效。地址是
+// 用户填的，猜不出对面是哪一种，所以 auto 与 off 一样不带，只有用户明确选了 force 才带；Claude 的
+// Messages API 没有这个字段，任何档位都不带。
+inline bool UsesJsonObject(ChatProtocol::Kind kind, std::string_view json_mode)
+{
+    return kind == ChatProtocol::Kind::OpenAi && json_mode == "force";
+}
+
+inline bool IsValidPromptId(std::string_view id)
+{
+    return id == "custom_1" || id == "custom_2" || id == "custom_3";
+}
+
+// 默认提示词。只要模型意会到要做什么、尽快答出来就行，所以写得很短；输出约定
+// {"candidates":[{"text":...}]} 是解析侧唯一依赖的东西。两份出厂模板的 [ai_assistant].prompt 与
+// 这里逐字相同，tests/src/test_ai_assistant_request.cpp 钉住这一点。
+inline constexpr char kDefaultPrompt[] =
+    "你是拼音输入法的联想引擎。输入是 JSON：segmented_pinyin 是切分好的拼音，context 是上文，"
+    "candidate_limit 是候选上限。\n"
+    "结合上文猜用户想打的词句：每段拼音对应一个汉字；拼音明显是英文单词或术语时可给英文。\n"
+    "只输出 JSON，不要解释：{\"candidates\":[{\"text\":\"候选一\"},{\"text\":\"候选二\"}]}\n"
+    "按可能性从高到低，最多 candidate_limit 个；没把握就输出 {\"candidates\":[]}。";
+
+// 实际发给模型的 system 提示词：当前槽位里的文本，空着（或只有空白）时用默认提示词。空槽位不能
+// 变成一条空的 system 消息，否则模型只看到一段 JSON 输入，不知道要回什么。
+inline std::string EffectivePrompt(std::string_view slot_text)
+{
+    return slot_text.find_first_not_of(" \t\r\n") == std::string_view::npos ? std::string(kDefaultPrompt)
+                                                                            : std::string(slot_text);
+}
+
+// 旧版（上游）配置只有一组不分服务商的 endpoint / model / token，跟着当时选中的服务商走。升级后这组
+// 值只在同时满足下面三条时整组搬进 openai 槽位，其余情况直接丢弃：
+//   1. openai 槽位（地址、模型、Token）全空，用户在新版里填过的东西不被覆盖；
+//   2. 旧 endpoint 是一个明确的 http(s) 地址；空串在旧版里表示「服务商默认地址」，新版没有默认地址；
+//   3. 看得出这个地址是用户自己在用的：旧 Token 是真凭据，或者地址不是旧版出厂模板里的默认值。
+//      没填过 Token、地址也没动过的出厂配置不搬，免得把一个用户从没填过的公网地址带进新配置。
+inline bool ShouldAdoptLegacyEndpoint(std::string_view legacy_endpoint, bool openai_slots_empty,
+                                      bool legacy_token_is_real, bool endpoint_differs_from_factory_default)
+{
+    if (!openai_slots_empty)
+        return false;
+    if (ChatProtocol::NormalizeEndpoint(ChatProtocol::Kind::OpenAi, legacy_endpoint).empty())
+        return false;
+    return legacy_token_is_real || endpoint_differs_from_factory_default;
+}
+} // namespace AiAssistant

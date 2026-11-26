@@ -410,13 +410,6 @@
           "service": {
             "type": "string",
             "enum": [
-              "translation.tencent",
-              "translation.aliyun",
-              "translation.niutrans",
-              "translation.bilibili",
-              "translation.custom",
-              "translation.ai",
-              "voice.asr",
               "voice.polish",
               "ai.assistant"
             ]
@@ -450,7 +443,6 @@
             "type": "string",
             "enum": [
               "ai.assistant",
-              "voice.asr",
               "voice.polish"
             ]
           },
@@ -465,55 +457,6 @@
           "requestId",
           "service",
           "config"
-        ],
-        "additionalProperties": false
-      }
-    },
-    "aiProviderSync": {
-      "surfaces": [
-        "settings"
-      ],
-      "data": {
-        "type": "object",
-        "properties": {
-          "requestId": {
-            "type": "string"
-          },
-          "entries": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "name": {
-                  "type": "string"
-                },
-                "endpoint": {
-                  "type": "string"
-                },
-                "token": {
-                  "type": "string"
-                },
-                "model": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "id",
-                "name",
-                "endpoint",
-                "token",
-                "model"
-              ],
-              "additionalProperties": false
-            }
-          }
-        },
-        "required": [
-          "requestId",
-          "entries"
         ],
         "additionalProperties": false
       }
@@ -1279,25 +1222,6 @@
           "items": {
             "type": "string"
           }
-        }
-      },
-      "required": [
-        "requestId",
-        "ok",
-        "message"
-      ],
-      "additionalProperties": false
-    },
-    "aiProviderSyncResult": {
-      "properties": {
-        "requestId": {
-          "type": "string"
-        },
-        "ok": {
-          "type": "boolean"
-        },
-        "message": {
-          "type": "string"
         }
       },
       "required": [

@@ -1,261 +1,315 @@
 #include "ai/ai_assistant_request.h"
+#include "ai/ai_assistant_settings.h"
 #include "settings/api_credential_test_request.h"
 #include "tests/includes/test_framework.h"
-#include "voice-input/voice_providers.h"
 
-#include <msime/voice/provider_protocol.h>
+#include <nlohmann/json.hpp>
+#include <toml++/toml.h>
+
+#include <fstream>
+#include <iterator>
 
 namespace
 {
-// 厂商字段现在按接口地址判断，所以构造请求时必须显式给地址；默认给一个 DeepSeek 地址，
-// 让"标签=deepseek"的历史用例保持原意。
-AiAssistant::Request MakeRequest(const std::string &provider, const std::string &thinking,
-                                 const std::string &endpoint = "https://api.deepseek.com/chat/completions",
-                                 const std::string &json_mode = "force")
+AiAssistant::Request MakeRequest(const std::string &provider = "openai",
+                                 const std::string &endpoint = "http://192.168.1.10:8000/v1/chat/completions",
+                                 const std::string &json_mode = "auto")
 {
     AiAssistant::Request request;
     request.pinyin_segments = {"shang", "hai"};
     request.context = "我准备去";
+    request.config.enabled = true;
     request.config.provider = provider;
     request.config.model = "example-model";
     request.config.endpoint = endpoint;
     request.config.prompt = "Return the best candidate.";
-    request.config.thinking = thinking;
     request.config.json_mode = json_mode;
+    request.config.candidate_limit = 4;
     return request;
 }
-} // namespace
 
-TEST_CASE(ai_request_disables_deepseek_thinking_by_default)
+nlohmann::json Body(const AiAssistant::Request &request)
 {
-    const auto body = AiAssistant::detail::BuildRequestBody(MakeRequest("deepseek", "disabled"));
-    REQUIRE_EQ(body["thinking"]["type"].get<std::string>(), "disabled");
-    REQUIRE(!body.contains("reasoning_effort"));
-    REQUIRE_EQ(body["max_tokens"].get<int>(), 512);
-    REQUIRE(!body.contains("max_completion_tokens"));
-    REQUIRE_EQ(body["temperature"].get<double>(), 0.2);
-    REQUIRE_EQ(body["response_format"]["type"].get<std::string>(), "json_object");
-    REQUIRE_EQ(AiAssistant::detail::RequestTimeoutMs(MakeRequest("deepseek", "disabled").config), 8000L);
-}
-
-TEST_CASE(ai_request_sends_deepseek_thinking_level)
-{
-    for (const char *level : {"low", "high", "max"})
-    {
-        const auto request = MakeRequest("deepseek", level);
-        const auto body = AiAssistant::detail::BuildRequestBody(request);
-        REQUIRE_EQ(body["thinking"]["type"].get<std::string>(), "enabled");
-        REQUIRE_EQ(body["reasoning_effort"].get<std::string>(), std::string(level));
-        REQUIRE(body["max_tokens"].get<int>() > 512);
-        REQUIRE(!body.contains("max_completion_tokens"));
-        REQUIRE_EQ(body["temperature"].get<double>(), 0.2);
-        REQUIRE(AiAssistant::detail::RequestTimeoutMs(request.config) > 8000L);
-    }
-}
-
-TEST_CASE(ai_request_ignores_thinking_level_for_other_providers)
-{
-    // A plain OpenAI-compatible endpoint stays a plain request, thinking level or not.
-    const auto request = MakeRequest("custom", "high", "https://relay.example.com/v1/chat/completions");
-    const auto body = AiAssistant::detail::BuildRequestBody(request);
-    REQUIRE(!body.contains("thinking"));
-    REQUIRE(!body.contains("reasoning_effort"));
-    REQUIRE_EQ(body["max_tokens"].get<int>(), 512);
-    REQUIRE_EQ(AiAssistant::detail::RequestTimeoutMs(request.config), 8000L);
-}
-
-TEST_CASE(ai_request_follows_the_endpoint_not_the_provider_label)
-{
-    // 标签写着 deepseek、地址却是别的服务：带着 thinking.type 会被对方直接拒绝
-    // （MiniMax 返回 2013 requires adaptive thinking），所以必须按地址判断。
-    const auto foreign = MakeRequest("deepseek", "high", "https://api.minimax.cn/v1/chat/completions");
-    const auto foreign_body = AiAssistant::detail::BuildRequestBody(foreign);
-    REQUIRE(!foreign_body.contains("thinking"));
-    REQUIRE(!foreign_body.contains("reasoning_effort"));
-    REQUIRE_EQ(AiAssistant::detail::RequestTimeoutMs(foreign.config), 8000L);
-
-    // 反过来：custom 槽指向真正的 DeepSeek 时，thinking 依然可用。
-    const auto real = MakeRequest("custom", "high", "https://api.deepseek.com/chat/completions");
-    const auto real_body = AiAssistant::detail::BuildRequestBody(real);
-    REQUIRE_EQ(real_body["thinking"]["type"].get<std::string>(), "enabled");
-    REQUIRE_EQ(real_body["reasoning_effort"].get<std::string>(), "high");
-    REQUIRE(AiAssistant::detail::RequestTimeoutMs(real.config) > 8000L);
-}
-
-TEST_CASE(ai_request_uses_openai_completion_limit_for_older_models)
-{
-    auto request = MakeRequest("openai", "disabled", "https://api.openai.com/v1/chat/completions");
-    request.config.model = "gpt-4o-mini";
-    const auto body = AiAssistant::detail::BuildRequestBody(request);
-    REQUIRE_EQ(body["max_completion_tokens"].get<int>(), 512);
-    REQUIRE(!body.contains("max_tokens"));
-    REQUIRE_EQ(body["temperature"].get<double>(), 0.2);
-    REQUIRE_EQ(body["response_format"]["type"].get<std::string>(), "json_object");
-    REQUIRE(!body.contains("reasoning_effort"));
-    REQUIRE(!body.contains("thinking"));
-    REQUIRE_EQ(AiAssistant::detail::RequestTimeoutMs(request.config), 8000L);
-}
-
-TEST_CASE(ai_request_omits_unsupported_sampling_for_openai_reasoning_models)
-{
-    for (const char *model : {"gpt-5.6-luna", "GPT-5.6-Luna", "gpt-5", "o3-mini", "O3-mini"})
-    {
-        auto request = MakeRequest("OpenAI", "disabled", "https://api.openai.com/v1/chat/completions");
-        request.config.model = model;
-        const auto body = AiAssistant::detail::BuildRequestBody(request);
-        REQUIRE_EQ(body["model"].get<std::string>(), std::string(model));
-        REQUIRE_EQ(body["max_completion_tokens"].get<int>(), 8192);
-        REQUIRE(!body.contains("max_tokens"));
-        REQUIRE(!body.contains("temperature"));
-        REQUIRE_EQ(body["reasoning_effort"].get<std::string>(), "low");
-        REQUIRE_EQ(body["response_format"]["type"].get<std::string>(), "json_object");
-        REQUIRE(!body.contains("thinking"));
-        REQUIRE(AiAssistant::detail::RequestTimeoutMs(request.config) > 8000L);
-    }
-}
-
-TEST_CASE(ai_request_uses_json_mode_strategy)
-{
-    // 自动档：本机地址不带 response_format，原生实现带上。
-    const auto local = MakeRequest("deepseek", "disabled", "http://127.0.0.1:11434/v1/chat/completions", "auto");
-    const auto local_body = AiAssistant::detail::BuildRequestBody(local);
-    REQUIRE(!local_body.contains("response_format"));
-    // 标签写着 deepseek，地址却是本机：thinking 同样不能跟着标签走。
-    REQUIRE(!local_body.contains("thinking"));
-
-    const auto native = MakeRequest("deepseek", "disabled", "https://api.deepseek.com/chat/completions", "auto");
-    REQUIRE(AiAssistant::detail::BuildRequestBody(native).contains("response_format"));
-
-    // 兼容档一律不带，强制档一律带上。
-    const auto off = MakeRequest("deepseek", "disabled", "https://api.deepseek.com/chat/completions", "off");
-    REQUIRE(!AiAssistant::detail::BuildRequestBody(off).contains("response_format"));
-    const auto force = MakeRequest("deepseek", "disabled", "http://127.0.0.1:1234/v1/chat/completions", "force");
-    REQUIRE(AiAssistant::detail::BuildRequestBody(force).contains("response_format"));
-}
-
-TEST_CASE(ai_request_keeps_custom_provider_request_shape)
-{
-    auto request = MakeRequest("custom", "high", "https://relay.example.com/v1/chat/completions");
-    request.config.model = "gpt-5.6-luna";
-    const auto body = AiAssistant::detail::BuildRequestBody(request);
-    REQUIRE_EQ(body["max_tokens"].get<int>(), 512);
-    REQUIRE(!body.contains("max_completion_tokens"));
-    REQUIRE_EQ(body["temperature"].get<double>(), 0.2);
-    REQUIRE_EQ(body["response_format"]["type"].get<std::string>(), "json_object");
-    REQUIRE(!body.contains("reasoning_effort"));
-    REQUIRE(!body.contains("thinking"));
-}
-
-namespace
-{
-AiAssistantConfig ProbeConfig(const std::string &provider, const std::string &model, const std::string &endpoint,
-                              const std::string &json_mode = "auto", const std::string &thinking = "disabled")
-{
-    AiAssistantConfig config;
-    config.provider = provider;
-    config.model = model;
-    config.endpoint = endpoint;
-    config.prompt = "Return the best candidate as JSON.";
-    config.json_mode = json_mode;
-    config.thinking = thinking;
-    return config;
+    return nlohmann::json::parse(AiAssistant::detail::BuildRequestBody(request));
 }
 } // namespace
 
-// 探测请求必须就是真实联想请求。以前两边各写一份，探测没有 system 提示词、没有
-// response_format、上限 1，验收却按联想格式卡，必然误报（issue #1265）。
+TEST_CASE(ai_request_is_a_small_plain_chat_request)
+{
+    const auto request = MakeRequest();
+    const auto body = Body(request);
+    REQUIRE_EQ(body["model"].get<std::string>(), std::string("example-model"));
+    REQUIRE_EQ(body["stream"].get<bool>(), false);
+    REQUIRE_EQ(body["messages"].size(), size_t{2});
+    REQUIRE_EQ(body["messages"][0]["role"].get<std::string>(), std::string("system"));
+    REQUIRE_EQ(body["messages"][0]["content"].get<std::string>(), std::string("Return the best candidate."));
+    REQUIRE_EQ(body["messages"][1]["role"].get<std::string>(), std::string("user"));
+    // 输出上限给小：候选只有几个短词，模型答得快，跑偏时也不会拖到超时。
+    REQUIRE_EQ(body["max_tokens"].get<int>(), AiAssistant::kMaxOutputTokens);
+    REQUIRE(AiAssistant::kMaxOutputTokens <= 256);
+    // 地址是用户填的，不知道对面是谁：不带任何厂商私有字段，也不带采样参数。
+    for (const char *field : {"thinking", "enable_thinking", "reasoning_effort", "temperature", "top_p",
+                              "max_completion_tokens", "response_format"})
+        REQUIRE(!body.contains(field));
+    REQUIRE_EQ(AiAssistant::detail::kRequestTimeoutMs, 8000L);
+}
+
+TEST_CASE(ai_request_user_message_carries_pinyin_context_and_limit)
+{
+    const auto request = MakeRequest();
+    const auto input = nlohmann::json::parse(Body(request)["messages"][1]["content"].get<std::string>());
+    REQUIRE_EQ(input["segmented_pinyin"].get<std::vector<std::string>>(), request.pinyin_segments);
+    REQUIRE_EQ(input["context"].get<std::string>(), std::string("我准备去"));
+    REQUIRE_EQ(input["candidate_limit"].get<int>(), 4);
+    REQUIRE_EQ(input.size(), size_t{3});
+
+    // 上文在多字节字符中间被截断也不能让请求构造抛异常。
+    auto broken = MakeRequest();
+    broken.context = std::string("\xE6\x88", 2);
+    REQUIRE(Body(broken).is_object());
+}
+
+TEST_CASE(ai_request_sends_response_format_only_when_forced)
+{
+    // 自动档与关闭档都不带：vLLM、LM Studio、Ollama 对这个字段各有各的脾气，地址又是用户自己填的。
+    for (const char *mode : {"auto", "off", "", "nonsense"})
+    {
+        for (const char *endpoint :
+             {"http://127.0.0.1:11434/v1/chat/completions", "http://192.168.1.10:8000/v1/chat/completions",
+              "https://llm.example.test/v1/chat/completions"})
+            REQUIRE(!Body(MakeRequest("openai", endpoint, mode)).contains("response_format"));
+    }
+    const auto forced = Body(MakeRequest("openai", "http://127.0.0.1:1234/v1/chat/completions", "force"));
+    REQUIRE_EQ(forced["response_format"]["type"].get<std::string>(), std::string("json_object"));
+    // Claude 的 Messages API 没有 response_format，哪一档都不带。
+    for (const char *mode : {"auto", "force", "off"})
+        REQUIRE(!Body(MakeRequest("claude", "http://192.168.1.10:8000/v1/messages", mode)).contains("response_format"));
+
+    REQUIRE(AiAssistant::IsValidJsonMode("auto"));
+    REQUIRE(AiAssistant::IsValidJsonMode("force"));
+    REQUIRE(AiAssistant::IsValidJsonMode("off"));
+    REQUIRE(!AiAssistant::IsValidJsonMode(""));
+    REQUIRE(!AiAssistant::IsValidJsonMode("Force"));
+    REQUIRE_EQ(AiAssistant::NormalizeJsonMode("off"), std::string("off"));
+    REQUIRE_EQ(AiAssistant::NormalizeJsonMode("whatever"), std::string("auto"));
+}
+
+TEST_CASE(ai_request_follows_the_provider_protocol)
+{
+    const auto claude = Body(MakeRequest("claude", "http://192.168.1.10:8000/v1/messages"));
+    // system 是顶层字段，messages 里只有 user。
+    REQUIRE_EQ(claude["system"].get<std::string>(), std::string("Return the best candidate."));
+    REQUIRE_EQ(claude["messages"].size(), size_t{1});
+    REQUIRE_EQ(claude["messages"][0]["role"].get<std::string>(), std::string("user"));
+    REQUIRE_EQ(claude["max_tokens"].get<int>(), AiAssistant::kMaxOutputTokens);
+    REQUIRE_EQ(claude["stream"].get<bool>(), false);
+
+    // 旧配置里残留的服务商名按 OpenAI 兼容发，不会走错协议。
+    for (const char *legacy : {"deepseek", "jev", "custom", "ollama", ""})
+    {
+        const auto body = Body(MakeRequest(legacy));
+        REQUIRE_EQ(body["messages"].size(), size_t{2});
+        REQUIRE(!body.contains("system"));
+    }
+
+    // OpenAI 的推理模型只认 max_completion_tokens。
+    auto reasoning = MakeRequest();
+    reasoning.config.model = "o3-mini";
+    const auto reasoning_body = Body(reasoning);
+    REQUIRE_EQ(reasoning_body["max_completion_tokens"].get<int>(), AiAssistant::kMaxOutputTokens);
+    REQUIRE(!reasoning_body.contains("max_tokens"));
+}
+
+TEST_CASE(ai_request_is_never_sent_when_disabled_or_unconfigured)
+{
+    REQUIRE(AiAssistant::detail::ShouldRequest(MakeRequest()));
+    REQUIRE(AiAssistant::detail::ShouldRequest(MakeRequest("claude", "http://192.168.1.10:8000")));
+    // Token 是可选的：不鉴权的本机或内网服务。
+    auto no_token = MakeRequest();
+    no_token.config.token.clear();
+    REQUIRE(AiAssistant::detail::ShouldRequest(no_token));
+
+    auto disabled = MakeRequest();
+    disabled.config.enabled = false;
+    REQUIRE(!AiAssistant::detail::ShouldRequest(disabled));
+
+    // 没有默认地址可以回退：地址空着、不是 http(s) 都不发。
+    for (const char *endpoint : {"", "   ", "192.168.1.10:8000/v1", "ftp://192.168.1.10/v1", "localhost"})
+    {
+        REQUIRE(!AiAssistant::detail::ShouldRequest(MakeRequest("openai", endpoint)));
+        REQUIRE(!AiAssistant::detail::ShouldRequest(MakeRequest("claude", endpoint)));
+    }
+
+    auto no_model = MakeRequest();
+    no_model.config.model.clear();
+    REQUIRE(!AiAssistant::detail::ShouldRequest(no_model));
+
+    auto no_pinyin = MakeRequest();
+    no_pinyin.pinyin_segments.clear();
+    REQUIRE(!AiAssistant::detail::ShouldRequest(no_pinyin));
+    // 「能不能用」只看配置，与这一次有没有拼音无关。
+    REQUIRE(AiAssistant::detail::IsReady(no_pinyin.config));
+    REQUIRE(!AiAssistant::detail::IsReady(disabled.config));
+    REQUIRE(!AiAssistant::detail::IsReady(no_model.config));
+    REQUIRE(!AiAssistant::detail::IsReady(AiAssistantConfig{}));
+
+    // 结构体的出厂状态：关着，地址和模型都是空的。
+    AiAssistant::Request factory;
+    factory.pinyin_segments = {"ni"};
+    REQUIRE(!factory.config.enabled);
+    REQUIRE(factory.config.endpoint.empty());
+    REQUIRE(factory.config.model.empty());
+    REQUIRE_EQ(factory.config.provider, std::string("openai"));
+    for (const auto &[provider, endpoint] : factory.config.endpoints)
+        REQUIRE(endpoint.empty());
+    for (const auto &[provider, model] : factory.config.models)
+        REQUIRE(model.empty());
+    REQUIRE(!AiAssistant::detail::ShouldRequest(factory));
+    factory.config.enabled = true;
+    REQUIRE(!AiAssistant::detail::ShouldRequest(factory));
+}
+
+TEST_CASE(ai_default_prompt_is_short_and_keeps_the_json_contract)
+{
+    const std::string prompt = AiAssistant::kDefaultPrompt;
+    // 输出约定是解析侧唯一依赖的东西。
+    REQUIRE(prompt.find("{\"candidates\":[{\"text\":") != std::string::npos);
+    REQUIRE(prompt.find("candidate_limit") != std::string::npos);
+    REQUIRE(prompt.find("segmented_pinyin") != std::string::npos);
+    // 短：旧版提示词有 857 字节。输入越短，模型开始作答越快。
+    REQUIRE(prompt.size() < 500);
+    const AiAssistantConfig factory;
+    REQUIRE_EQ(factory.prompt, prompt);
+
+    // 空槽位（或只有空白）用默认提示词，不会发一条空的 system 消息。
+    REQUIRE_EQ(AiAssistant::EffectivePrompt(""), prompt);
+    REQUIRE_EQ(AiAssistant::EffectivePrompt(" \r\n\t"), prompt);
+    REQUIRE_EQ(AiAssistant::EffectivePrompt("my prompt"), std::string("my prompt"));
+    auto empty_slot = MakeRequest();
+    empty_slot.config.prompt.clear();
+    REQUIRE_EQ(Body(empty_slot)["messages"][0]["content"].get<std::string>(), prompt);
+}
+
+// 出厂模板里 [ai_assistant].prompt 是「自定义一」的出厂内容，必须与代码里的默认提示词逐字相同：
+// 否则设置页显示的是一份，空槽位实际发出去的是另一份。
+TEST_CASE(ai_default_prompt_matches_the_shipped_template)
+{
+    std::ifstream input(MSIME_DEFAULT_CONFIG_PATH, std::ios::binary);
+    REQUIRE(static_cast<bool>(input));
+    const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    const auto shipped = toml::parse(text);
+    const auto &ai = shipped["ai_assistant"];
+    REQUIRE_EQ(ai["prompt"].value_or(std::string()), std::string(AiAssistant::kDefaultPrompt));
+
+    // 出厂配置：关闭，openai，所有槽位为空，没有任何内置地址、模型或占位凭据。
+    REQUIRE(!ai["enabled"].value_or(true));
+    REQUIRE_EQ(ai["provider"].value_or(std::string()), std::string("openai"));
+    REQUIRE_EQ(ai["json_mode"].value_or(std::string()), std::string("auto"));
+    REQUIRE_EQ(ai["prompt_id"].value_or(std::string()), std::string("custom_1"));
+    REQUIRE_EQ(ai["candidate_limit"].value_or(0), AiAssistant::kDefaultCandidateLimit);
+    for (const std::string_view provider : AiAssistant::kProviderIds)
+    {
+        for (const char *field : {"endpoint", "model", "token"})
+        {
+            const std::string key = AiAssistant::SlotKey(field, provider);
+            REQUIRE(ai[key].is_string());
+            REQUIRE(ai[key].value_or(std::string("?")).empty());
+        }
+    }
+    // 已删除的键不能留在模板里：留着就会在升级合并时被当成有效配置保留下来。
+    for (const char *removed : {"endpoint", "model", "token", "thinking", "generate_provider", "token_deepseek",
+                                "endpoint_deepseek", "model_deepseek", "token_jev", "endpoint_ollama"})
+        REQUIRE(!ai[removed]);
+}
+
+// 探测请求必须就是真实联想请求：同一个构造器，提示词、输出格式策略和输出上限都跟正式使用一致。
 TEST_CASE(credential_test_probe_is_the_real_assistant_request)
 {
-    for (const char *model : {"gpt-4o-mini", "gpt-5.6-luna", "o3-mini", "deepseek-v4-flash", "Qwen/Qwen3-8B"})
+    for (const char *provider : {"openai", "claude"})
     {
-        const auto config = ProbeConfig("openai", model, "https://api.openai.com/v1/chat/completions");
-        const auto probe = ApiCredentialTest::detail::BuildChatProbeRequestBody(config);
-        const auto real =
-            AiAssistant::detail::BuildRequestBody(ApiCredentialTest::detail::BuildChatProbeRequest(config));
-        REQUIRE_EQ(probe, real);
-        // 真实的 system 提示词要在场，模型才知道要回 candidates JSON。
-        REQUIRE_EQ(probe["messages"][0]["role"].get<std::string>(), "system");
-        REQUIRE_EQ(probe["messages"][0]["content"].get<std::string>(), config.prompt);
-        // 1 token 装不下一个候选，上限必须跟真实请求一致。
-        REQUIRE(probe.contains("max_tokens") ? probe["max_tokens"].get<int>() >= 512
-                                             : probe["max_completion_tokens"].get<int>() >= 512);
+        for (const char *json_mode : {"auto", "force", "off"})
+        {
+            const AiAssistantConfig config = ApiCredentialTest::detail::ChatProbeConfig(
+                provider, "http://192.168.1.10:8000", "some-model", "sk-test", json_mode, "Return JSON.", "5");
+            REQUIRE(config.enabled);
+            REQUIRE_EQ(config.candidate_limit, 5);
+            const auto probe = ApiCredentialTest::detail::BuildChatProbeRequest(config);
+            // 探测发的是固定样例，不是用户的真实输入。
+            REQUIRE_EQ(probe.pinyin_segments, std::vector<std::string>({"shi", "shi"}));
+            REQUIRE(!probe.context.empty());
+            REQUIRE(AiAssistant::detail::ShouldRequest(probe));
+
+            AiAssistant::Request real;
+            real.pinyin_segments = probe.pinyin_segments;
+            real.context = probe.context;
+            real.config.enabled = true;
+            real.config.provider = provider;
+            real.config.endpoint = "http://192.168.1.10:8000";
+            real.config.model = "some-model";
+            real.config.json_mode = json_mode;
+            real.config.prompt = "Return JSON.";
+            real.config.candidate_limit = 5;
+            REQUIRE_EQ(Body(probe), Body(real));
+        }
     }
+    // 探测要比联想宽容：本机服务第一次被调用时要先载入模型。
+    REQUIRE(ApiCredentialTest::detail::kProbeTimeoutMs > AiAssistant::detail::kRequestTimeoutMs);
 }
 
-TEST_CASE(credential_test_probe_follows_json_mode_and_timeout)
+TEST_CASE(credential_test_probe_config_tolerates_missing_and_bad_fields)
 {
-    const std::string endpoint = "https://api.deepseek.com/chat/completions";
-    // 强制档一定带 response_format，兼容档一定不带——「输出格式」下拉现在真的影响探测。
-    const auto force = ProbeConfig("deepseek", "deepseek-v4-flash", endpoint, "force");
-    REQUIRE(ApiCredentialTest::detail::BuildChatProbeRequestBody(force).contains("response_format"));
-    const auto off = ProbeConfig("deepseek", "deepseek-v4-flash", endpoint, "off");
-    REQUIRE(!ApiCredentialTest::detail::BuildChatProbeRequestBody(off).contains("response_format"));
-
-    // 推理模型在正式使用时等 30 秒，探测不能先用 15 秒判它超时。
-    const auto reasoning = ProbeConfig("openai", "o3-mini", "https://api.openai.com/v1/chat/completions");
-    REQUIRE_EQ(ApiCredentialTest::detail::ChatProbeTimeoutMs(reasoning),
-               AiAssistant::detail::RequestTimeoutMs(reasoning));
-    REQUIRE(ApiCredentialTest::detail::ChatProbeTimeoutMs(reasoning) > 15000L);
-}
-
-TEST_CASE(credential_test_probe_input_is_fixed)
-{
-    // 探测发的是固定样例，不是用户的真实输入，也不该受调用顺序影响。
-    AiAssistantConfig config = ProbeConfig("deepseek", "deepseek-chat", "https://api.deepseek.com/chat/completions");
-    const auto request = ApiCredentialTest::detail::BuildChatProbeRequest(config);
-    REQUIRE_EQ(request.pinyin_segments, std::vector<std::string>({"shi", "shi"}));
-    REQUIRE(!request.context.empty());
-    REQUIRE_EQ(request.config.model, config.model);
-}
-
-// 润色探测的形状必须与引擎的 make_polish_request 一致。设置进程不链 Voice 库，
-// 所以形状是复刻的；这条用例对着引擎实现比对，改一边忘了另一边会红。
-TEST_CASE(credential_test_polish_probe_matches_engine_contract)
-{
-    const std::string prompt = "把口语整理成书面语。";
-    const std::string user_text = ApiCredentialTest::detail::kPolishProbeText;
-    const auto engine_body = nlohmann::json::parse(
-        metasequoia::voice::make_polish_request("some-model", prompt, VoiceInput::WrapAsrUserMessage(user_text)));
-    const VoiceInputConfig config;
-    const auto probe_body = ApiCredentialTest::detail::BuildPolishProbeRequestBody(
-        "some-model", prompt, "custom", "https://relay.example.com/v1/chat/completions", config);
-    // 复刻的部分必须逐字段相等；探测在引擎形状之外只额外带 vendor 字段，且这里用的 custom
-    // 地址不属于任何已知厂商，所以两者应当完全一样。
-    REQUIRE_EQ(probe_body, engine_body);
-
-    // 润色回复按纯文本解析，与引擎 parse_polished_text 同口径。
-    const std::string reply = R"({"choices":[{"message":{"content":"整理后的句子。"}}]})";
-    REQUIRE_EQ(ApiCredentialTest::detail::ParsePolishedText("整理后的句子。"),
-               metasequoia::voice::parse_polished_text(reply));
+    // 可选项没传：保持默认值，提示词用默认提示词。
+    const AiAssistantConfig bare =
+        ApiCredentialTest::detail::ChatProbeConfig("", "http://192.168.1.10:8000", "m", "", "", "", "");
+    REQUIRE_EQ(bare.provider, std::string("openai"));
+    REQUIRE_EQ(bare.json_mode, std::string("auto"));
+    REQUIRE_EQ(bare.candidate_limit, AiAssistant::kDefaultCandidateLimit);
+    REQUIRE_EQ(
+        Body(ApiCredentialTest::detail::BuildChatProbeRequest(bare))["messages"][0]["content"].get<std::string>(),
+        std::string(AiAssistant::kDefaultPrompt));
+    // 不认识的服务商、非法的档位和越界的候选数都落回默认值。
+    const AiAssistantConfig odd = ApiCredentialTest::detail::ChatProbeConfig("deepseek", "http://192.168.1.10:8000",
+                                                                             "m", "", "always", "p", "99");
+    REQUIRE_EQ(odd.provider, std::string("openai"));
+    REQUIRE_EQ(odd.json_mode, std::string("auto"));
+    REQUIRE_EQ(odd.candidate_limit, AiAssistant::kDefaultCandidateLimit);
 }
 
 TEST_CASE(credential_test_polish_probe_is_plain_text)
 {
-    const std::string prompt = "把口语整理成书面语，不要改变原意。";
-    const VoiceInputConfig config;
-    const auto body = ApiCredentialTest::detail::BuildPolishProbeRequestBody(
-        "some-model", prompt, "custom", "https://relay.example.com/v1/chat/completions", config);
-    REQUIRE_EQ(body["messages"][0]["role"].get<std::string>(), "system");
-    REQUIRE_EQ(body["messages"][0]["content"].get<std::string>(), prompt);
-    REQUIRE_EQ(body["messages"].size(), 2u);
-    // 真实润色把转录文本包在 <asr_text> 里，探测也要一样，否则内置提示词对不上输入形态。
-    REQUIRE_EQ(body["messages"][1]["content"].get<std::string>(),
-               VoiceInput::WrapAsrUserMessage(ApiCredentialTest::detail::kPolishProbeText));
-    // 润色的真实请求不带 response_format，探测也不能带。
-    REQUIRE(!body.contains("response_format"));
-    REQUIRE(!body.contains("max_tokens"));
-    REQUIRE(!body.contains("max_completion_tokens"));
+    const auto request = ApiCredentialTest::detail::BuildPolishProbeRequest("some-model", "把口语整理成书面语。");
+    REQUIRE_EQ(request.model, std::string("some-model"));
+    REQUIRE_EQ(request.system, std::string("把口语整理成书面语。"));
+    REQUIRE_EQ(request.user, std::string(ApiCredentialTest::detail::kPolishProbeText));
+    // 润色的回复是纯文本，不要求 JSON。
+    REQUIRE(!request.json_object);
+    REQUIRE(request.max_tokens > 0);
+    // 页面没传提示词时用一句通用的整理提示，而不是空的 system。
+    for (const char *blank : {"", "  \n"})
+        REQUIRE_EQ(ApiCredentialTest::detail::BuildPolishProbeRequest("m", blank).system,
+                   std::string(ApiCredentialTest::detail::kPolishProbePrompt));
 
-    // 入参与 FetchContent 的返回值一致，是 choices[0].message.content 的文本本身。
-    REQUIRE_EQ(ApiCredentialTest::detail::ParsePolishedText("整理后的句子。"), std::string("整理后的句子。"));
-    REQUIRE_EQ(ApiCredentialTest::detail::ParsePolishedText("  \n整理后的句子。"), std::string("整理后的句子。"));
-    REQUIRE_EQ(ApiCredentialTest::detail::ParsePolishedText("<think>想一下</think>整理后的句子。"),
-               std::string("整理后的句子。"));
-    REQUIRE(ApiCredentialTest::detail::ParsePolishedText("<think>没闭合的思考").empty());
-    REQUIRE(ApiCredentialTest::detail::ParsePolishedText("   ").empty());
-    // 润色的验收只看「剥掉思考段后是不是有文本」，与引擎 parse_polished_text 同口径。
-    // 引擎也不会因为模型把 JSON 当纯文本回出来就判失败，探测不在这里多造一条规则，
-    // 否则又变成探测与正式使用标准不一致。这条断言钉的正是「两边同口径」。
-    REQUIRE_EQ(ApiCredentialTest::detail::ParsePolishedText(R"({"candidates":[{"text":"实施"}]})"),
-               std::string(R"({"candidates":[{"text":"实施"}]})"));
+    const auto openai = nlohmann::json::parse(ChatProtocol::BuildBody(ChatProtocol::Kind::OpenAi, request));
+    REQUIRE_EQ(openai["messages"].size(), size_t{2});
+    REQUIRE(!openai.contains("response_format"));
+    const auto claude = nlohmann::json::parse(ChatProtocol::BuildBody(ChatProtocol::Kind::Claude, request));
+    REQUIRE_EQ(claude["system"].get<std::string>(), std::string("把口语整理成书面语。"));
+    REQUIRE_EQ(claude["messages"].size(), size_t{1});
+}
+
+TEST_CASE(ai_legacy_endpoint_adoption_rule)
+{
+    using AiAssistant::ShouldAdoptLegacyEndpoint;
+    const char *url = "https://relay.example.test/v1/chat/completions";
+    // 带着真 Token 的地址，或者不是出厂默认值的地址：是用户自己在用的，搬。
+    REQUIRE(ShouldAdoptLegacyEndpoint(url, true, true, false));
+    REQUIRE(ShouldAdoptLegacyEndpoint(url, true, false, true));
+    REQUIRE(ShouldAdoptLegacyEndpoint("http://192.168.1.5:11434", true, false, true));
+    // 没填过 Token、地址也没动过的出厂配置：不搬，免得把用户从没填过的公网地址带进新配置。
+    REQUIRE(!ShouldAdoptLegacyEndpoint(url, true, false, false));
+    // openai 槽位里已经有东西：不覆盖。
+    REQUIRE(!ShouldAdoptLegacyEndpoint(url, false, true, true));
+    // 旧 endpoint 为空表示「服务商默认地址」，新版没有默认地址；不是 http(s) 的也不搬。
+    for (const char *bad : {"", "  ", "relay.example.test/v1", "wss://relay.example.test/v1"})
+        REQUIRE(!ShouldAdoptLegacyEndpoint(bad, true, true, true));
 }

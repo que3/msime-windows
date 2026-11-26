@@ -1062,5 +1062,180 @@
     "direction": "server",
     "surface": "settings",
     "valid": true
+  },
+  {
+    "name": "credential test for the assistant",
+    "message": {
+      "type": "apiCredentialTest",
+      "protocolVersion": 1,
+      "data": {
+        "requestId": "credential-1",
+        "service": "ai.assistant",
+        "config": {
+          "provider": "claude",
+          "endpoint": "http://192.168.1.10:8000",
+          "model": "some-model",
+          "token": ""
+        }
+      }
+    },
+    "direction": "client",
+    "surface": "settings",
+    "valid": true
+  },
+  {
+    "name": "credential test for voice polish",
+    "message": {
+      "type": "apiCredentialTest",
+      "protocolVersion": 1,
+      "data": {
+        "requestId": "credential-1",
+        "service": "voice.polish",
+        "config": {
+          "provider": "claude",
+          "endpoint": "http://192.168.1.10:8000",
+          "model": "some-model",
+          "token": ""
+        }
+      }
+    },
+    "direction": "client",
+    "surface": "settings",
+    "valid": true
+  },
+  {
+    "name": "credential test for the removed cloud speech service",
+    "message": {
+      "type": "apiCredentialTest",
+      "protocolVersion": 1,
+      "data": {
+        "requestId": "credential-1",
+        "service": "voice.asr",
+        "config": {
+          "provider": "claude",
+          "endpoint": "http://192.168.1.10:8000",
+          "model": "some-model",
+          "token": ""
+        }
+      }
+    },
+    "direction": "client",
+    "surface": "settings",
+    "valid": false
+  },
+  {
+    "name": "credential test for a removed translation service",
+    "message": {
+      "type": "apiCredentialTest",
+      "protocolVersion": 1,
+      "data": {
+        "requestId": "credential-1",
+        "service": "translation.ai",
+        "config": {
+          "provider": "claude",
+          "endpoint": "http://192.168.1.10:8000",
+          "model": "some-model",
+          "token": ""
+        }
+      }
+    },
+    "direction": "client",
+    "surface": "settings",
+    "valid": false
+  },
+  {
+    "name": "model list request",
+    "message": {
+      "type": "apiModelList",
+      "protocolVersion": 1,
+      "data": {
+        "requestId": "credential-1",
+        "service": "voice.polish",
+        "config": {
+          "provider": "claude",
+          "endpoint": "http://192.168.1.10:8000",
+          "model": "some-model",
+          "token": ""
+        }
+      }
+    },
+    "direction": "client",
+    "surface": "settings",
+    "valid": true
+  },
+  {
+    "name": "model list for the removed cloud speech service",
+    "message": {
+      "type": "apiModelList",
+      "protocolVersion": 1,
+      "data": {
+        "requestId": "credential-1",
+        "service": "voice.asr",
+        "config": {
+          "provider": "claude",
+          "endpoint": "http://192.168.1.10:8000",
+          "model": "some-model",
+          "token": ""
+        }
+      }
+    },
+    "direction": "client",
+    "surface": "settings",
+    "valid": false
+  },
+  {
+    "name": "removed provider registry sync",
+    "message": {
+      "type": "aiProviderSync",
+      "data": {
+        "requestId": "providers-1",
+        "entries": []
+      }
+    },
+    "direction": "client",
+    "surface": "settings",
+    "valid": false
+  },
+  {
+    "name": "credential test result",
+    "message": {
+      "type": "apiCredentialTestResult",
+      "protocolVersion": 1,
+      "requestId": "credential-1",
+      "ok": true,
+      "message": "连接成功"
+    },
+    "direction": "server",
+    "surface": "settings",
+    "valid": true
+  },
+  {
+    "name": "model list result",
+    "message": {
+      "type": "apiModelListResult",
+      "protocolVersion": 1,
+      "requestId": "models-1",
+      "ok": true,
+      "message": "",
+      "models": [
+        "model-a",
+        "model-b"
+      ]
+    },
+    "direction": "server",
+    "surface": "settings",
+    "valid": true
+  },
+  {
+    "name": "removed provider registry sync result",
+    "message": {
+      "type": "aiProviderSyncResult",
+      "requestId": "providers-1",
+      "ok": true,
+      "message": ""
+    },
+    "direction": "server",
+    "surface": "settings",
+    "valid": false
   }
 ]

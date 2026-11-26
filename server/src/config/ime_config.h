@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ai/ai_provider_store.h"
+#include "ai/ai_assistant_settings.h"
 #include "engine/core/fuzzy_pinyin_options.h"
 #include "engine/core/prefix_completion_options.h"
 #include "engine/core/scheme_type.h"
@@ -71,84 +71,28 @@ struct VoiceInputConfig
 struct AiAssistantConfig
 {
     bool enabled = false;
-    // Active provider id. The legacy set is deepseek | openai | siliconflow | groq | custom; ids
-    // beyond that come from the provider registry in the data directory.
-    std::string provider = "deepseek";
-    // 生成式模式下最后选过的服务商。provider 切到 jev 时它保持不变，切回生成式时用它恢复。
-    std::string generate_provider = "deepseek";
+    // 当前服务商：openai（OpenAI 兼容的 Chat Completions）| claude（Anthropic Messages API）。
+    std::string provider = "openai";
+    // 按服务商分槽保存的接口地址、模型和 Token，键是服务商 id。全部由用户填写，没有内置的默认地址
+    // 或默认模型；地址空着就不发请求。
+    std::map<std::string, std::string> endpoints{{"openai", ""}, {"claude", ""}};
+    std::map<std::string, std::string> models{{"openai", ""}, {"claude", ""}};
+    std::map<std::string, std::string> tokens{{"openai", ""}, {"claude", ""}};
+    // 当前服务商槽位里的值，加载和写入时从上面三张表解析出来，不单独落盘。
+    std::string endpoint;
+    std::string model;
     std::string token;
-    std::map<std::string, std::string> tokens;
-    std::string endpoint = "https://api.deepseek.com/chat/completions";
-    std::string model = "deepseek-v4-flash";
-    // The provider registry (ai_providers.json in the data dir): any number of user-defined
-    // OpenAI-compatible services, HanaAgent-style. The legacy maps below keep the config.toml
-    // slots alive for rollback; requests resolve through `active`.
-    std::vector<AiAssistant::AiProvider> providers;
-    AiAssistant::AiProvider active;
-    // 这两份默认值的唯一权威在 ai_provider_store.cpp 的 BuiltinDefaults()，设置页也从那里取。
-    // 结构体默认成员初始化器没法调用函数，只能在这里再写一遍；tests/src/test_ai_provider_store.cpp
-    // 的 ai_provider_store_defaults_match_the_config_struct 用例钉住两份一致。
-    std::map<std::string, std::string> endpoints{
-        {"deepseek", "https://api.deepseek.com/chat/completions"},
-        {"openai", "https://api.openai.com/v1/chat/completions"},
-        {"siliconflow", "https://api.siliconflow.cn/v1/chat/completions"},
-        {"groq", "https://api.groq.com/openai/v1/chat/completions"},
-        {"minimax", "https://api.minimax.cn/v1/chat/completions"},
-        {"moonshot", "https://api.moonshot.cn/v1/chat/completions"},
-        {"zhipu", "https://open.bigmodel.cn/api/paas/v4/chat/completions"},
-        {"dashscope", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"},
-        {"volcengine", "https://ark.cn-beijing.volces.com/api/v3/chat/completions"},
-        {"openrouter", "https://openrouter.ai/api/v1/chat/completions"},
-        {"jev", "https://api.typesafe.ai/v1/systemone"},
-        {"ollama", "http://localhost:11434/v1/chat/completions"},
-        {"custom", ""}};
-    // Groq 已弃用 llama-3.3-70b-versatile，默认模型改用 qwen/qwen3.8-27b。
-    // custom 槽位不预设接口地址和模型，全部由用户填写并单独保存。ollama 不预设模型：本机装了哪些模型因人而异。
-    std::map<std::string, std::string> models{{"deepseek", "deepseek-v4-flash"},
-                                              {"openai", "gpt-4o-mini"},
-                                              {"siliconflow", "Qwen/Qwen3-8B"},
-                                              {"groq", "qwen/qwen3.8-27b"},
-                                              {"minimax", "MiniMax-M3.1-Flash-Preview"},
-                                              {"moonshot", "kimi-k2-0905-preview"},
-                                              {"zhipu", "glm-4-flash"},
-                                              {"dashscope", "qwen-plus"},
-                                              {"volcengine", "doubao-seed-1.6-flash"},
-                                              {"openrouter", "openrouter/auto"},
-                                              {"jev", "jev-1.13.0"},
-                                              {"ollama", ""},
-                                              {"custom", ""}};
-    int candidate_limit = 3;
-    // DeepSeek reasoning effort: disabled | low | high | max. Other providers ignore it.
-    std::string thinking = "disabled";
-    // response_format 策略：auto | force | off，见 ChatCompletions::JsonMode。AI 联想与候选词
-    // 翻译共用这一项，两边对同一个端点的请求形状保持一致。
+    int candidate_limit = AiAssistant::kDefaultCandidateLimit;
+    // response_format 策略：auto | force | off，见 AiAssistant::UsesJsonObject。只对 openai 生效。
     std::string json_mode = "auto";
     // custom_1 | custom_2 | custom_3
     std::string prompt_id = "custom_1";
     std::string prompt_custom_1;
     std::string prompt_custom_2;
     std::string prompt_custom_3;
-    // Resolved active prompt. `prompt` is also retained as the legacy slot-one key.
-    std::string prompt =
-        R"PROMPT(你是一个中文全拼输入法联想引擎。输入为已经切分好的拼音数组、前文上下文和候选数量。
-
-优先生成与拼音严格对应的中文候选：若有 N 段拼音，首选必须尽量为 N 个汉字，每段拼音对应一个汉字，不得随意增删或改变读音。结合上下文、常用程度、语义完整性和固定搭配排序。
-
-若去掉分词后能明显组成更合理的英文单词、缩写、产品名或技术术语，如 `deep + seek → DeepSeek`、`git + hub → GitHub`，可优先返回英文；不要生造英文或做牵强匹配。
-
-只输出合法 JSON，不要解释或输出 Markdown：
-
-{
-"candidates": [
-{
-"text": "候选内容",
-"type": "chinese或english",
-"confidence": 0.98
-}
-]
-}
-
-候选按推荐程度降序排列，数量不超过指定上限；没有合理结果时返回空数组。)PROMPT";
+    // 当前生效的提示词：prompt_id 指向的槽位，空槽位用默认提示词。config.toml 里的 prompt 键是
+    // 「自定义一」的出厂内容，prompt_custom_1 为空时沿用它。
+    std::string prompt = AiAssistant::kDefaultPrompt;
 };
 
 struct TencentTmtConfig
@@ -195,26 +139,17 @@ struct BilibiliTranslateConfig
 
 // 候选词翻译读取的整份配置快照。provider 来自 [translation].provider，旧配置没有这个键时由
 // [tencent_tmt]/[aliyun_mt]/[custom_translation]/[niutrans] 的 enabled 布尔在加载时推导；其余字段是各提供方
-// 配置的副本，ai 复用 AI 辅助当前服务商。配置加载和相关设置写入后整份替换，翻译 worker 与
+// 配置的副本。配置加载和相关设置写入后整份替换，翻译 worker 与
 // 候选线程只读快照，不直接读会被重载改写的各段全局字符串。
 struct TranslationConfig
 {
-    // tencent | aliyun | niutrans | custom | ai | bilibili
+    // tencent | aliyun | niutrans | custom | bilibili
     std::string provider = "tencent";
     TencentTmtConfig tencent;
     AliyunMtConfig aliyun;
     CustomTranslationConfig custom;
     NiuTransConfig niutrans;
     BilibiliTranslateConfig bilibili;
-    struct Ai
-    {
-        std::string provider;
-        std::string endpoint;
-        std::string token;
-        std::string model;
-        // 从 [ai_assistant].json_mode 带过来，翻译请求与 AI 联想用同一条策略。
-        std::string json_mode = "auto";
-    } ai;
 };
 
 // [network] 段：云输入、模型下载、AI、翻译、语音等所有出站请求共用的代理设置。
@@ -796,10 +731,6 @@ VoiceInputConfig GetConfiguredVoiceInput();
 bool SetConfiguredVoiceInputString(const std::string &key, const std::string &value);
 bool SetConfiguredVoiceInputBool(const std::string &key, bool value);
 const AiAssistantConfig &GetConfiguredAiAssistant();
-// Replaces the whole provider registry (settings page "save providers"). Persists the store,
-// keeps the active provider valid (falls back to the first entry when it disappeared) and
-// re-resolves the active endpoint/model/token.
-bool SetAiAssistantProviders(const std::vector<AiAssistant::AiProvider> &entries);
 const TencentTmtConfig &GetConfiguredTencentTmt();
 bool SetConfiguredTencentTmtString(const std::string &key, const std::string &value);
 const CustomTranslationConfig &GetConfiguredCustomTranslation();
@@ -830,9 +761,11 @@ SyncConfig GetConfiguredSync();
 bool SetConfiguredSyncBool(const std::string &key, bool value);
 bool SetConfiguredSyncInt(const std::string &key, int value);
 bool SetConfiguredSyncString(const std::string &key, const std::string &value);
+// key 可以是 provider、json_mode、prompt_id、prompt、prompt_custom_<n>，以及带服务商后缀的槽位键
+// endpoint_<id> / model_<id> / token_<id>；不带后缀的 endpoint / model / token 写当前服务商的槽位。
 bool SetConfiguredAiAssistantString(const std::string &key, const std::string &value);
-// 按服务商写 endpoint / model：落槽位键 endpoint_<id> / model_<id>，单值键只在目标就是活动服务商时改写。
-// 设置页在多提供商之间切换时用它，免得"写单值键"被当成写给后端此刻的活动服务商。
+// 按服务商写槽位：field 是 endpoint / model / token，provider 是 openai / claude。设置页在两个服务商
+// 之间切换时用它指明目标，免得一次写入被当成写给后端此刻的活动服务商。
 bool SetConfiguredAiAssistantProviderValue(std::string_view provider, std::string_view field, const std::string &value);
 bool SetConfiguredAiAssistantBool(const std::string &key, bool value);
 bool SetConfiguredAiAssistantInt(const std::string &key, int value);
