@@ -144,7 +144,6 @@ bool g_floating_toolbar_shadow = true;
 bool g_english_candidates_enabled = false;
 int g_english_mixed_input_min_chars = kEnglishMixedInputMinCharsDefault;
 int g_english_mixed_input_first_page_count = kEnglishMixedInputFirstPageCountDefault;
-bool g_cloud_candidates_enabled = true;
 // 整句候选来源与去重补位开关：词格、Google 和神经速度档默认开，神经效果档与去重补位默认关。
 bool g_assoc_sentence_wordlattice = false;
 bool g_assoc_sentence_google = true;
@@ -641,7 +640,6 @@ bool LoadImeConfig()
                     ? count
                     : kEnglishMixedInputFirstPageCountDefault;
         }
-        g_cloud_candidates_enabled = tbl["general"]["cloud_candidates"].value_or(true);
         g_assoc_sentence_wordlattice = tbl["association"]["sentence_wordlattice"].value_or(false);
         g_assoc_sentence_google = tbl["association"]["sentence_google"].value_or(true);
         g_assoc_sentence_neural_desktop = tbl["association"]["sentence_neural_desktop"].value_or(false);

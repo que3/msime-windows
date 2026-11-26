@@ -372,7 +372,6 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
             {
                 EnqueueLearnDateTimeOrderTask(curWordItem.pinyin, client_id, activation_epoch);
             }
-            UpdateCloudInput("");
             UpdateEnglishInput("");
             UpdateMixedInput({});
             g_inputSession->reset_state();
@@ -384,33 +383,8 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
             }
             return;
         }
-        std::string cloudCommittedPinyin;
-        bool cloudCommittedPinyinIsCanonical = false;
         std::string aiCommittedPinyin;
         bool aiCommittedPinyinIsCanonical = false;
-        if (curWordItem.source == CandidateSource::CloudSuggestion)
-        {
-            if (!curWordItem.canonical_pinyin.empty())
-            {
-                cloudCommittedPinyin = curWordItem.canonical_pinyin;
-                cloudCommittedPinyinIsCanonical = true;
-            }
-            else if (g_inputSession->is_all_complete_pure_pinyin())
-            {
-                // 与 AI 联想同一个坑：committed_pinyin 走的是 normalized_input，丢掉了音节
-                // 边界，create_word 会用贪心的 "correction" 切分重新断句，qi'e'huan 落成
-                // qie'huan，音节数与字数对不上、do_validate 静默失败而不入库。整串是完整
-                // 拼音时改用带撇号的 normalized_segmentation 作 canonical 键，按用户实际断句
-                // 落库。简拼 / 带 helpcode 等非完整拼音的云候选仍走原来的 committed_pinyin
-                // 路径（见下面的 else），避免回归。
-                cloudCommittedPinyin = g_inputSession->get_pinyin_segmentation();
-                cloudCommittedPinyinIsCanonical = true;
-            }
-            else
-            {
-                cloudCommittedPinyin = g_inputSession->get_cloud_query_state().committed_pinyin;
-            }
-        }
         if (curWordItem.source == CandidateSource::AiSuggestion)
         {
             if (g_inputSession->is_all_complete_pure_pinyin())
@@ -443,7 +417,7 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
         // 后缀。必须在 advance 之前判定（advance 会缩短 raw）；结算把会话光标复位为
         // 「后缀整串转换」（nullopt），组合态光标归后缀首，之后由编辑键按新光标重新
         // 接管前缀语义。该状态只可能由门控内的编辑键产生（未协商/UILess 的光标从不
-        // 进会话），因此无需重复门控。云/英文/表情等特殊候选在上方提前返回，不会进入
+        // 进会话），因此无需重复门控。英文/表情等特殊候选在上方提前返回，不会进入
         // 这里。
         // 用户眼前这一页的身份也取在 advance 之前：撤销重建的页面只有前缀一致时才
         // 装着同一批候选，记录的位置才有意义。
@@ -463,14 +437,7 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
         {
             GlobalIme::composition.caret_position = g_inputSession->get_pinyin_sequence_with_cases().size();
         }
-        // A cloud suggestion is an already-composed result returned for the
-        // current query.  It must commit as one candidate even when the
-        // returned query spelling is shorter than the raw input (for example
-        // with an abbreviation or an active help-code suffix).  Treating it
-        // like an ordinary partial candidate enters word-creation mode, while
-        // the cloud branch below still persists the selected word.
-        const bool isNeedCreateWord =
-            FanyImeIpc::ShouldEnterCreatingWord(curWordItem.source, selection_transition.continues_composition);
+        const bool isNeedCreateWord = selection_transition.continues_composition;
         if (isNeedCreateWord)
         { /* 候选只消耗了输入的一部分，继续使用剩余输入造词。完整拼音和简拼均可进入。 */
             // Snapshot the state the user is leaving before this selection
@@ -564,15 +531,6 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
             EnqueueStoreUserPhraseTask(curWordItem.canonical_pinyin, curWord, /*pinyin_is_canonical=*/true);
         }
 
-        // 看看云联想出来的词是否需要被插入到数据库
-        if (curWordItem.source == CandidateSource::CloudSuggestion && !cloudCommittedPinyin.empty())
-        {
-            EnqueueStoreUserPhraseTask(cloudCommittedPinyin, curWord, cloudCommittedPinyinIsCanonical);
-            // 清理云联想变量状态
-            Global::cloud_candidate.added = false;
-            Global::cloud_candidate.word.clear();
-            Global::cloud_candidate.pinyin.clear();
-        }
         // AI 候选可能是繁体原文；落库和 AI 上下文共用 SimplifiedAiCandidateText 的结果，
         // 其余候选的 curWord 本来就是简体底词。
         const std::string learnedWord =

@@ -9,7 +9,7 @@ struct CandidateViewItem
 {
     std::string text;
     std::string annotation;
-    // 来源/状态徽标（☁️/🤖、固定排位 📎）。纯展示字段：D2D 候选窗把 text+badge 拼起来画。
+    // 来源/状态徽标（🤖、固定排位 📎）。纯展示字段：D2D 候选窗把 text+badge 拼起来画。
     // page_words 与上屏内容不含徽标。
     std::string badge;
     bool fixed_position = false;

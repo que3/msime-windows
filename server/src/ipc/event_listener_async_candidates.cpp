@@ -1,4 +1,4 @@
-// 异步候选结果回到任务线程后的合并：云联想、AI 联想、神经重排、专用英文，以及混输
+// 异步候选结果回到任务线程后的合并：AI 联想、神经重排、专用英文，以及混输
 // （英文、emoji、颜文字、日期时间）。
 #include "ipc/event_listener_internal.h"
 #include <Windows.h>
@@ -82,66 +82,6 @@ void RefreshJevSelection()
 
 namespace FanyNamedPipe
 {
-void ApplyCloudCandidate(const std::string &candidate, const std::string &pinyin, uint64_t generation,
-                         const std::optional<metasequoia::OnlineQuery> &query)
-{
-    if (!GetConfiguredCloudCandidatesEnabled())
-        return;
-    // A callback can become stale after enqueueing, while earlier key tasks run.
-    // 日期页占用着同一份 items，异步候选必须等它退出再合并，否则会把那一页冲掉。
-    if (FindCloudRequestOrigin(pinyin, generation).client_id == 0 || !g_inputSession || !CanMergeAsyncCandidates())
-        return;
-
-    if (candidate.empty())
-        return;
-
-    if (GlobalIme::composition.creating_word.active)
-        return;
-
-    const auto cloud_query_state = g_inputSession->get_cloud_query_state();
-    if (cloud_query_state.query_text.empty() || cloud_query_state.query_text != pinyin)
-        return;
-
-    if (Global::candidate_ui.items.empty())
-        return;
-
-    if (!query)
-        return;
-
-    auto &items = Global::candidate_ui.items;
-    // 同一底词或同一种写法已经显示（词库、上一条云候选）：不动页面，也不让引擎再缓存一次。
-    if (!FanyImeIpc::ShouldInsertAsyncCandidate(items, pinyin, candidate, CandidateSource::CloudSuggestion,
-                                                CandidateListSpellingSettings()))
-        return;
-
-    // The engine checks the original session and composition before caching the result.
-    if (!g_inputSession->apply_online_candidate(*query, candidate, CandidateSource::CloudSuggestion))
-        return;
-    const auto &engine_candidates = g_inputSession->get_candidates();
-    const auto accepted = std::find_if(engine_candidates.begin(), engine_candidates.end(), [&](const WordItem &item) {
-        return item.word == candidate && item.source == CandidateSource::CloudSuggestion;
-    });
-    if (accepted == engine_candidates.end())
-        return;
-
-    // Replace any previous cloud suggestion with the new unique text.
-    items.erase(std::remove_if(items.begin(), items.end(),
-                               [](const WordItem &item) { return item.source == CandidateSource::CloudSuggestion; }),
-                items.end());
-
-    size_t insert_index = items.size() >= 1 ? 1 : 0;
-    items.insert(items.begin() + insert_index, WithFirstTraditionalSpelling(*accepted));
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, CurrentEnglishPlacement(items));
-    Global::cloud_candidate = {true, candidate, cloud_query_state.committed_pinyin};
-
-    Global::candidate_ui.item_total_count = static_cast<int>(items.size());
-    Global::candidate_ui.page_index = 0;
-    Global::candidate_ui.select_first_on_page();
-    Global::candidate_ui.clear_page();
-    RefreshCandidatePageUiAsync();
-    PushUiLessCandidatesToOwner();
-}
-
 bool RequeryCandidatesPreservingOnline(const FanyImeIpc::CandidateUiOwner &owner)
 {
     const std::vector<WordItem> before = g_inputSession->get_candidates();
@@ -153,13 +93,12 @@ bool RequeryCandidatesPreservingOnline(const FanyImeIpc::CandidateUiOwner &owner
         return std::vector<WordItem>(items.begin(), items.begin() + static_cast<std::ptrdiff_t>(count));
     };
     const std::vector<WordItem> before_page = first_page(Global::candidate_ui.items);
-    // 云/AI 候选只活在 series cache 里，reset_cache 会把它们一起清掉，而它们的请求早已回来、不会
-    // 再发一次——不补回来，重查一落地它们就从列表里消失了。重查不推进在线请求的 generation，
+    // AI 候选只活在 series cache 里，reset_cache 会把它一起清掉，而它的请求早已回来、不会
+    // 再发一次——不补回来，重查一落地它就从列表里消失了。重查不推进在线请求的 generation，
     // 所以用当前的 online_query 原样回填即可；回填时若同一句已被整句候选占了，引擎自己会拒绝。
     std::vector<WordItem> online_items;
-    std::copy_if(before.begin(), before.end(), std::back_inserter(online_items), [](const WordItem &item) {
-        return item.source == CandidateSource::CloudSuggestion || item.source == CandidateSource::AiSuggestion;
-    });
+    std::copy_if(before.begin(), before.end(), std::back_inserter(online_items),
+                 [](const WordItem &item) { return item.source == CandidateSource::AiSuggestion; });
     // 只失效整句那层：逐前缀的词库查询和切分与重排无关，保持热缓存，下一键也不会变冷。
     // 不用 reset_cache——它自己会先冷算一遍候选，这里紧接着又算一遍。
     g_inputSession->reset_sentence_cache();
@@ -255,7 +194,7 @@ void ApplyAiCandidate(const std::string &candidate, const std::string &identity,
         PushUiLessCandidatesToOwner();
         return;
     }
-    // 与云候选一致：同一底词或同一种写法已经显示时，不删、不重插、不重置页码、不让引擎再缓存一次；
+    // 同一底词或同一种写法已经显示时，不删、不重插、不重置页码、不让引擎再缓存一次；
     // 缓存命中后再次应用时才不会把翻页打乱。
     if (!FanyImeIpc::ShouldInsertAsyncCandidate(items, identity, candidate, CandidateSource::AiSuggestion,
                                                 CandidateListSpellingSettings()))

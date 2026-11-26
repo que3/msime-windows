@@ -165,10 +165,6 @@ std::vector<WordItem> CandidateQueries::mixed(std::vector<WordItem> candidates, 
         return std::any_of(candidates.begin(), candidates.end(),
                            [source](const WordItem &candidate) { return candidate.source == source; });
     };
-    if (has_source(CandidateSource::CloudSuggestion))
-    {
-        priority_slot = std::min<std::size_t>(2, candidates.size());
-    }
     if (has_source(CandidateSource::AiSuggestion))
     {
         priority_slot = std::min<std::size_t>(3, candidates.size());

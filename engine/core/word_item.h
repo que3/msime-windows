@@ -9,7 +9,6 @@ enum class CandidateSource
 {
     Database,
     UserDatabase,
-    CloudSuggestion,
     AiSuggestion,
     EnglishDictionary,
     QuickPhrase,
@@ -50,7 +49,7 @@ struct WordItem
     CandidateSource source = CandidateSource::Database;
     // 产出该候选的输入方案。五笔拼音混输时同一个组合里既有五笔码表候选又有拼音候选，
     // 调频、删除、固定位置和上屏后的组合推进都必须按候选自己的方案走，不能按会话方案
-    // 一刀切。默认 Quanpin：拼音、英文、云、本地模式候选共用拼音侧的读写路径，只有
+    // 一刀切。默认 Quanpin：拼音、英文、AI、本地模式候选共用拼音侧的读写路径，只有
     // 五笔候选需要显式标成自己的方案。
     SchemeType scheme = SchemeType::Quanpin;
     int fixed_position = 0;

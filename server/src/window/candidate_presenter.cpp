@@ -1059,7 +1059,7 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
         impl_->root->InvalidateArrange();
         impl_->root->ArrangeInLayout({0.0f, 0.0f, widthDip, heightDip});
     };
-    // Late additions to the page (cloud/AI/English merges) change
+    // Late additions to the page (AI/English merges) change
     // the card's size between two frames of the same input, and the eye reads
     // that as flicker even though every frame is complete. For one input
     // (preedit + caret + page) the card therefore only grows; it shrinks back

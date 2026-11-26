@@ -701,7 +701,6 @@ std::optional<OnlineQuery> InputSession::online_query() const
     }
     query.pinyin_segments = quanpin::split_segments(
         request.normalized_segmentation.empty() ? query.query_text : request.normalized_segmentation);
-    query.cloud_eligible = true;
     query.ai_eligible =
         !query.pinyin_segments.empty() &&
         std::all_of(query.pinyin_segments.begin(), query.pinyin_segments.end(),
@@ -711,14 +710,12 @@ std::optional<OnlineQuery> InputSession::online_query() const
 
 bool InputSession::apply_online_candidate(const OnlineQuery &query, std::string candidate, CandidateSource source)
 {
-    if (candidate.empty() || (source != CandidateSource::CloudSuggestion && source != CandidateSource::AiSuggestion))
+    if (candidate.empty() || source != CandidateSource::AiSuggestion)
     {
         return false;
     }
     const auto current = online_query();
-    if (!current.has_value() || !online_requests_.matches(*current, query) ||
-        (source == CandidateSource::CloudSuggestion && !current->cloud_eligible) ||
-        (source == CandidateSource::AiSuggestion && !current->ai_eligible) ||
+    if (!current.has_value() || !online_requests_.matches(*current, query) || !current->ai_eligible ||
         std::any_of(candidates().begin(), candidates().end(),
                     [&](const WordItem &item) { return item.word == candidate; }))
     {

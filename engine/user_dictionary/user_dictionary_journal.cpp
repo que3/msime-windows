@@ -1795,8 +1795,7 @@ void apply_fixed_positions(
     {
         candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
                                         [&](const WordItem &item) {
-                                            if (item.source != CandidateSource::CloudSuggestion &&
-                                                item.source != CandidateSource::AiSuggestion)
+                                            if (item.source != CandidateSource::AiSuggestion)
                                                 return false;
                                             dynamic_candidates.push_back(item);
                                             return true;
@@ -1844,8 +1843,7 @@ void apply_fixed_positions(
     }
     for (const auto &item : dynamic_candidates)
     {
-        const size_t preferred_index = item.source == CandidateSource::CloudSuggestion ? 1 : 2;
-        const size_t index = (std::min)(preferred_index, candidates.size());
+        const size_t index = (std::min)(size_t{2}, candidates.size());
         candidates.insert(candidates.begin() + index, item);
     }
 }

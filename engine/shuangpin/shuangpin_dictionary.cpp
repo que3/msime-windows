@@ -1439,8 +1439,7 @@ void ShuangpinDictionary::filter_by_syllable_helpcodes(std::vector<WordItem> &ca
         case CandidateSource::Fallback:
         case CandidateSource::NeuralDesktop:
         case CandidateSource::NeuralKeyboard:
-        // 云和 AI 拿到的是去掉反引号段的拼音，不知道约束，结果同样要核。
-        case CandidateSource::CloudSuggestion:
+        // AI 拿到的是去掉反引号段的拼音，不知道约束，结果同样要核。
         case CandidateSource::AiSuggestion:
             return HelpcodeUtils::count_han_chars(item.word) == HelpcodeUtils::count_utf8_chars(item.word);
         default:
@@ -1527,8 +1526,8 @@ int ShuangpinDictionary::insert_word_to_cached_buffer_series(const std::string &
     const std::string cache_key = pinyin + syllable_helpcodes_signature_;
     auto list = _cached_buffer_series.get(cache_key).value_or(std::vector<WordItem>{});
 
-    // Keep at most one cloud/AI suggestion in the series cache for this key.
-    if (source == CandidateSource::AiSuggestion || source == CandidateSource::CloudSuggestion)
+    // Keep at most one AI suggestion in the series cache for this key.
+    if (source == CandidateSource::AiSuggestion)
     {
         list.erase(
             std::remove_if(list.begin(), list.end(), [source](const WordItem &item) { return item.source == source; }),
@@ -1549,18 +1548,6 @@ int ShuangpinDictionary::insert_word_to_cached_buffer_series(const std::string &
         }
     }
 
-    if (source == CandidateSource::CloudSuggestion)
-    {
-        const auto ai = std::find_if(list.begin(), list.end(),
-                                     [](const WordItem &item) { return item.source == CandidateSource::AiSuggestion; });
-        if (ai != list.end())
-        {
-            WordItem ai_item = std::move(*ai);
-            list.erase(ai);
-            list.insert(list.begin() + std::min<size_t>(2, list.size()), std::move(ai_item));
-        }
-    }
-
     _cached_buffer_series.insert(cache_key, list);
     return 0;
 }
@@ -1573,7 +1560,7 @@ int ShuangpinDictionary::insert_word_to_active_helpcode_cache(const std::string 
         if (auto opt = cache.get(cache_key))
         {
             auto list = opt.value();
-            if (source == CandidateSource::AiSuggestion || source == CandidateSource::CloudSuggestion)
+            if (source == CandidateSource::AiSuggestion)
             {
                 list.erase(std::remove_if(list.begin(), list.end(),
                                           [source](const WordItem &item) { return item.source == source; }),

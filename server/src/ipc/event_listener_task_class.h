@@ -17,7 +17,6 @@ enum class TaskType
     IMESwitch,
     PuncSwitch,
     DoubleSingleByteSwitch,
-    ApplyCloudCandidate,
     ApplyAiCandidate,
     ApplyEnglishCandidates,
     ApplyMixedCandidates,

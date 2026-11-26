@@ -7,7 +7,7 @@
 // 一整套凭证链、CMake 集成和平台依赖；仓库的 CONTRIBUTING 明确要求功能性 PR 不轻易加
 // 依赖。哈希与 HMAC 用 BCrypt。
 //
-// 所有实现都走 utils/network_proxy.cpp 的代理配置，和云输入、模型下载共用同一套开关。
+// 所有实现都走 utils/network_proxy.cpp 的代理配置，和模型下载共用同一套开关。
 // TLS 校验始终开启，不提供"跳过校验"开关：自签证书的服务端应当把证书导入系统信任库。
 
 #include <cstdint>

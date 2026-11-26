@@ -563,7 +563,7 @@ struct AiPage : std::enable_shared_from_this<AiPage>
 
     VisualPtr Build()
     {
-        PageBuilder page(L"AI 与云联想");
+        PageBuilder page(L"AI 联想");
 
         // 状态区：总开关、当前配置摘要、数据去向。
         {

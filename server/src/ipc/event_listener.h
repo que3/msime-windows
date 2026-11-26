@@ -16,8 +16,8 @@ inline std::condition_variable pipe_queueCv;
 inline std::atomic_bool pipe_running = true;
 inline std::shared_ptr<IInputSession> g_inputSession;
 // Collapse bursty TSF show/move packets so the UI thread lays out once against
-// the latest Global::Point / CandidateString instead of on every cloud refresh
-// or layout notification.
+// the latest Global::Point / CandidateString instead of on every asynchronous
+// refresh or layout notification.
 inline std::atomic<bool> g_candidate_show_msg_pending{false};
 inline std::atomic<bool> g_candidate_move_msg_pending{false};
 
@@ -48,11 +48,9 @@ void ReplayDeferredClientActivation();
 void PrepareCandidateList(uint64_t client_id, uint64_t activation_epoch);
 void ClearState();
 void RegisterStatusSnapshotWindow(HWND toolbar_window);
-void EnqueueCloudCandidate(const std::string &candidate, const std::string &pinyin, uint64_t generation);
 void EnqueueAiCandidate(const std::string &candidate, const std::string &identity, uint64_t generation);
 // 神经整句重排的后台线程算完一批后调这个；见 event_listener_async_candidates.cpp 的 ApplyRescoredOrder。
 void EnqueueRescoredCandidates();
-void CancelCloudCandidateRequest();
 void EnqueueEnglishCandidates(std::vector<WordItem> candidates, const std::string &input, uint64_t generation);
 void EnqueueMixedCandidates(MixedCandidates::Result result, const std::string &input, uint64_t generation);
 void EnqueueCandidateUiAction(CandidateUiAction action, int one_based_index, int fixed_position = 0);

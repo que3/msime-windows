@@ -72,7 +72,7 @@ bool IsCandidateSubPageActive();
 // 把界面线程记下的鼠标操作落到 candidate_ui.selection_started。工作线程每取一个任务先调一次，
 // 这样排在鼠标操作之前入队的异步结果也看得到它。
 void LatchCandidateUiInteraction();
-// 异步候选（云、AI、英文、混输、重排）能否改动当前列表：子页占着或用户已开始选词时都不行。
+// 异步候选（AI、英文、混输、重排）能否改动当前列表：子页占着或用户已开始选词时都不行。
 bool CanMergeAsyncCandidates();
 bool IsUiLessMode();
 void ApplyUiLessFromPacket(const FanyImeNamedpipeData &pipe_data);
@@ -107,13 +107,11 @@ void ForgetClientStatusSnapshot(uint64_t client_id);
 int RecallClientStatusSnapshot(uint64_t client_id);
 void PostCaretStateBadge(FanyImeUi::CaretStateBadge badge, int x, int y);
 
-void UpdateCloudInput(const std::string &input, uint64_t client_id = 0, uint64_t activation_epoch = 0);
 void UpdateEnglishInput(const std::string &input, uint64_t client_id = 0, uint64_t activation_epoch = 0,
                         bool dedicated_mode = false);
 // 混输（英文、emoji、颜文字、日期时间）的查询请求；request.input 为空表示取消。
 void UpdateMixedInput(MixedCandidates::Request request, uint64_t client_id = 0, uint64_t activation_epoch = 0);
 void UpdateAiInput(const std::string &identity, uint64_t client_id = 0, uint64_t activation_epoch = 0);
-AsyncRequestOrigin FindCloudRequestOrigin(const std::string &input, uint64_t generation);
 AsyncRequestOrigin FindEnglishRequestOrigin(const std::string &input, uint64_t generation);
 AsyncRequestOrigin FindMixedRequestOrigin(const std::string &input, uint64_t generation);
 AsyncRequestOrigin FindAiRequestOrigin(const std::string &input, uint64_t generation);
@@ -145,7 +143,7 @@ void ReorderCandidatesAsOneItemPerWord(std::vector<WordItem> &items,
 // 当前候选列表组页时的字形、方案、U 模式拆字列表状态与繁体写法地区，交给 FanyImeIpc 里填写法与判定
 // 异步插入的纯函数。
 FanyImeIpc::CandidateSpellingSettings CandidateListSpellingSettings();
-// 当前候选列表是按繁体组的页时，给一条要插进列表的云或 AI 候选填上排序后的第一写法；否则原样返回
+// 当前候选列表是按繁体组的页时，给一条要插进列表的 AI 候选填上排序后的第一写法；否则原样返回
 // （规则见 FanyImeIpc::WithFirstTraditionalSpellingOf）。
 WordItem WithFirstTraditionalSpelling(WordItem item);
 // 一段简体文字整串的第一写法：ShownCandidateCharacterSet 是繁体时取排序后的第一种写法，
@@ -173,7 +171,7 @@ void SyncShuangpinPreeditForms();
 void EnsureCandidatePageReady();
 std::wstring BuildUiLessCandidatePageW();
 void RefreshCandidatePageUi(bool show_window);
-// 异步来源（混输、重排、云/AI、专用英文）的结果：重新组页并立即请求显示。不设合并窗口、不限帧数，
+// 异步来源（混输、重排、AI、专用英文）的结果：重新组页并立即请求显示。不设合并窗口、不限帧数，
 // 调用方只在可见内容真的变了时才来，内容没变的回包在调用方就返回了。
 void RefreshCandidatePageUiAsync();
 // 已经静默发布过重建页（PrepareCandidateList）时，异步来源用它请求把那一页画出来。
@@ -309,10 +307,8 @@ void ClearState();
 void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_epoch, int forced_index_in_page = -1,
                          bool count_first_word = true, bool resolve_live_page = false);
 void WaitForCandidateRenderSync(UINT keycode);
-void ApplyCloudCandidate(const std::string &candidate, const std::string &pinyin, uint64_t generation,
-                         const std::optional<metasequoia::OnlineQuery> &query);
 void ApplyRescoredOrder();
-// 用当前会话状态重查一次候选，保留只活在 series cache 里的云/AI 候选；首屏没变就不请求重画，
+// 用当前会话状态重查一次候选，保留只活在 series cache 里的 AI 候选；首屏没变就不请求重画，
 // 但内部列表仍会更新（翻页要读到新结果）。调用方负责前置守卫（选词中/造词/子页、owner 有效性）。
 // 返回是否请求了新的首屏帧。
 bool RequeryCandidatesPreservingOnline(const FanyImeIpc::CandidateUiOwner &owner);

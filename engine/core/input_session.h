@@ -160,7 +160,7 @@ class InputSession
         // a selected segment must replay this spelling, not the pre-selection
         // raw: the pre-selection raw also contains suffix characters the user
         // may have deleted since the selection. Sources that consume no input
-        // (cloud, associative, whole-word commits) leave it empty.
+        // (AI suggestions, associative, whole-word commits) leave it empty.
         std::string consumed_raw_input_with_cases;
         // A terminal helpcode consumed separately from the prefix. Retraction
         // appends this exact spelling after the current (possibly edited) suffix.

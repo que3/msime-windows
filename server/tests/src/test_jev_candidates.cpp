@@ -91,7 +91,7 @@ TEST_CASE(jev_promotion_moves_the_pool_entry_and_keeps_async_rows_in_place)
     std::vector<WordItem> items{{"shi'shi", "事实", 10},
                                 {"shi'shi", "实施", 9, CandidateSource::QuickPhrase},
                                 {"shi'shi", "实时", 8},
-                                {"shi'shi", "云", 7, CandidateSource::CloudSuggestion},
+                                {"shi'shi", "😀", 7, CandidateSource::Emoji},
                                 {"shi'shi", "史诗", 6},
                                 {"shishi", "shishi", 5, CandidateSource::EnglishDictionary},
                                 {"shi'shi", "实施", 4, CandidateSource::UserDatabase}};
@@ -99,7 +99,7 @@ TEST_CASE(jev_promotion_moves_the_pool_entry_and_keeps_async_rows_in_place)
     REQUIRE_EQ(items[0].word, "事实");
     REQUIRE(items[1].source == CandidateSource::QuickPhrase);
     REQUIRE_EQ(items[2].word, "实时");
-    REQUIRE(items[3].source == CandidateSource::CloudSuggestion);
+    REQUIRE(items[3].source == CandidateSource::Emoji);
     REQUIRE_EQ(items[4].word, "实施");
     REQUIRE(items[4].source == CandidateSource::UserDatabase);
     REQUIRE(items[5].source == CandidateSource::EnglishDictionary);
@@ -178,19 +178,19 @@ TEST_CASE(jev_promotion_moves_the_whole_spelling_group_behind_the_first_two_grou
     REQUIRE_EQ(DisplayTexts(items), DisplayTexts(promoted));
 }
 
-// 不参与挪动的行（云、英文）留在它们在各组之间的原有次序上，组不被它们切开。
+// 不参与挪动的行（emoji、英文）留在它们在各组之间的原有次序上，组不被它们切开。
 TEST_CASE(jev_promotion_moves_spelling_groups_around_async_rows)
 {
     std::vector<WordItem> items;
     Append(items, SpellingGroup("甲", 10, {"甲一", "甲二"}));
-    items.emplace_back("shi'shi", "云", 9, CandidateSource::CloudSuggestion);
+    items.emplace_back("shi'shi", "😀", 9, CandidateSource::Emoji);
     Append(items, SpellingGroup("乙", 8, {"乙一"}));
     Append(items, SpellingGroup("丙", 7, {"丙一", "丙二"}));
     items.emplace_back("shishi", "shishi", 6, CandidateSource::EnglishDictionary);
     Append(items, SpellingGroup("丁", 5, {"丁一", "丁二"}));
     REQUIRE(Jev::Promote(items, "丁"));
     REQUIRE_EQ(DisplayTexts(items),
-               (std::vector<std::string>{"甲一", "甲二", "云", "乙一", "丁一", "丁二", "shishi", "丙一", "丙二"}));
+               (std::vector<std::string>{"甲一", "甲二", "😀", "乙一", "丁一", "丁二", "shishi", "丙一", "丙二"}));
     REQUIRE_EQ(Ranks(items), (std::vector<int>{0, 1, 0, 0, 0, 1, 0, 0, 1}));
 }
 

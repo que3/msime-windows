@@ -65,13 +65,13 @@ TEST_CASE(DynamicCandidateUpdatesOnlyTheActiveDoubleHelpcodeCache)
     session.replace_shuangpin_raw_input("gcwk", "gcWk");
     session.reset();
     session.replace_shuangpin_raw_input("gcwk", "gcwK");
-    REQUIRE_EQ(session.cache_dynamic_candidate_for_current_request("缓存回归词", CandidateSource::CloudSuggestion), 0);
+    REQUIRE_EQ(session.cache_dynamic_candidate_for_current_request("缓存回归词", CandidateSource::AiSuggestion), 0);
 
     session.reset();
     session.replace_shuangpin_raw_input("gcwk", "gcwK");
     const auto &candidates = session.get_candidates();
     REQUIRE(std::any_of(candidates.begin(), candidates.end(), [](const auto &item) {
-        return item.word == "缓存回归词" && item.pinyin == "gcwk" && item.source == CandidateSource::CloudSuggestion;
+        return item.word == "缓存回归词" && item.pinyin == "gcwk" && item.source == CandidateSource::AiSuggestion;
     }));
 
     session.reset();

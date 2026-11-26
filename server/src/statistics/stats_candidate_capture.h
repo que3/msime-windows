@@ -36,7 +36,6 @@ inline constexpr bool CountsTowardFirstWordSelection(const WordItem &item)
     {
     case CandidateSource::Database:
     case CandidateSource::UserDatabase:
-    case CandidateSource::CloudSuggestion:
     case CandidateSource::AiSuggestion:
     case CandidateSource::QuickPhrase:
     case CandidateSource::Generated:

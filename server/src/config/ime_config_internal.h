@@ -179,7 +179,6 @@ extern bool g_floating_toolbar_shadow;
 extern bool g_english_candidates_enabled;
 extern int g_english_mixed_input_min_chars;
 extern int g_english_mixed_input_first_page_count;
-extern bool g_cloud_candidates_enabled;
 extern bool g_assoc_sentence_wordlattice;
 extern bool g_assoc_sentence_google;
 extern bool g_assoc_sentence_neural_desktop;

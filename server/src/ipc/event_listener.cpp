@@ -28,7 +28,6 @@
 #include "window/caret_state_indicator.h"
 #include "window/caret_state_indicator_policy.h"
 #include "utils/ime_utils.h"
-#include "cloud/cloud_ime.h"
 #include "ai/ai_assistant.h"
 #include "english/english_ime.h"
 #include "config/ime_config.h"
@@ -484,11 +483,9 @@ bool IsWubiLiteralComposition(const std::string &raw)
 namespace
 {
 std::mutex g_async_request_mutex;
-uint64_t g_cloud_generation = 0;
 uint64_t g_english_generation = 0;
 uint64_t g_mixed_generation = 0;
 uint64_t g_ai_generation = 0;
-AsyncRequestOrigin g_cloud_request_origin;
 AsyncRequestOrigin g_english_request_origin;
 AsyncRequestOrigin g_mixed_request_origin;
 AsyncRequestOrigin g_ai_request_origin;
@@ -630,19 +627,6 @@ void PostCaretStateBadge(FanyImeUi::CaretStateBadge badge, int x, int y)
         delete request;
 }
 
-void UpdateCloudInput(const std::string &input, uint64_t client_id, uint64_t activation_epoch)
-{
-    std::lock_guard lock(g_async_request_mutex);
-    const std::string effective_input = GetConfiguredCloudCandidatesEnabled() ? input : std::string{};
-    CloudIme::OnInputChanged(effective_input, /*japanese=*/false);
-    ++g_cloud_generation;
-    g_cloud_request_origin = effective_input.empty()
-                                 ? AsyncRequestOrigin{}
-                                 : AsyncRequestOrigin{client_id, activation_epoch, g_cloud_generation, effective_input};
-    if (!effective_input.empty() && g_inputSession)
-        g_cloud_request_origin.engine_query = g_inputSession->online_query();
-}
-
 void UpdateEnglishInput(const std::string &input, uint64_t client_id, uint64_t activation_epoch, bool dedicated_mode)
 {
     std::lock_guard lock(g_async_request_mutex);
@@ -707,16 +691,6 @@ void UpdateAiInput(const std::string &identity, uint64_t client_id, uint64_t act
         usable ? AsyncRequestOrigin{client_id, activation_epoch, g_ai_generation, identity} : AsyncRequestOrigin{};
     if (usable)
         g_ai_request_origin.engine_query = g_inputSession->online_query();
-}
-
-AsyncRequestOrigin FindCloudRequestOrigin(const std::string &input, uint64_t generation)
-{
-    std::lock_guard lock(g_async_request_mutex);
-    if (g_cloud_request_origin.matches(input, generation))
-    {
-        return g_cloud_request_origin;
-    }
-    return {};
 }
 
 AsyncRequestOrigin FindEnglishRequestOrigin(const std::string &input, uint64_t generation)
@@ -957,11 +931,6 @@ void NoteCandidatePageVisibility(bool visible)
     event_listener_detail::NoteCandidatePageVisibility(visible);
 }
 
-void CancelCloudCandidateRequest()
-{
-    UpdateCloudInput("");
-}
-
 void RegisterStatusSnapshotWindow(HWND toolbar_window)
 {
     std::lock_guard lock(g_status_snapshot_mutex);
@@ -1049,7 +1018,6 @@ void ClearState()
     ResetRescoreRequeryBudget();
     ClearSpecialModeTriggers();
     ClearCandidateUiOwner();
-    UpdateCloudInput("");
     UpdateEnglishInput("");
     g_dedicated_english_answer_pending = false;
     g_date_time_page_active = false;

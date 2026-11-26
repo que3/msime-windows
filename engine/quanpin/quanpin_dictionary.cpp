@@ -2301,7 +2301,7 @@ int QuanpinDictionary::create_word_from_canonical_pinyin(std::string pinyin, std
     // 不再走 do_validate：这里的音节边界由调用方（canonical 键）显式给定，上面已按
     // split_segments 校验过段数、逐段完整性，jp 也是每段一字母、长度必然等于字数。
     // do_validate 会先 remove_delimiters 再用贪心 correction 重切，把 qi'e'huan 断成
-    // qie'huan（段数 3→2），从而误杀这条合法整句——正是 AI / 云联想选中却入不了库的根因。
+    // qie'huan（段数 3→2），从而误杀这条合法整句——正是 AI 联想选中却入不了库的根因。
     if (check_data(build_sql_for_checking_word(pinyin, word)))
     {
         return OK;
@@ -2394,8 +2394,8 @@ int QuanpinDictionary::insert_word_to_series_cache_key(const std::string &cache_
 {
     auto list = series_cache_.get(cache_key).value_or(std::vector<WordItem>{});
 
-    // Keep at most one cloud/AI suggestion in the series cache for this key.
-    if (source == CandidateSource::AiSuggestion || source == CandidateSource::CloudSuggestion)
+    // Keep at most one AI suggestion in the series cache for this key.
+    if (source == CandidateSource::AiSuggestion)
     {
         list.erase(
             std::remove_if(list.begin(), list.end(), [source](const WordItem &item) { return item.source == source; }),
@@ -2413,18 +2413,6 @@ int QuanpinDictionary::insert_word_to_series_cache_key(const std::string &cache_
         {
             const size_t index = source == CandidateSource::AiSuggestion ? std::min<size_t>(2, list.size()) : 1;
             list.insert(list.begin() + index, WordItem(pinyin, word, 1, source));
-        }
-    }
-
-    if (source == CandidateSource::CloudSuggestion)
-    {
-        const auto ai = std::find_if(list.begin(), list.end(),
-                                     [](const WordItem &item) { return item.source == CandidateSource::AiSuggestion; });
-        if (ai != list.end())
-        {
-            WordItem ai_item = std::move(*ai);
-            list.erase(ai);
-            list.insert(list.begin() + std::min<size_t>(2, list.size()), std::move(ai_item));
         }
     }
 

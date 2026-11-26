@@ -119,10 +119,9 @@ TEST_CASE(MixedEnglishFirstPageCountHonorsSmallPagesAndExplicitFixedPositions)
         REQUIRE_EQ(items[index].word, normalized[index].word);
 }
 
-TEST_CASE(MixedEnglishFirstPageCountSharesThePageWithCloudAiAndEmoji)
+TEST_CASE(MixedEnglishFirstPageCountSharesThePageWithAiAndEmoji)
 {
     auto items = MixedEnglishItems();
-    items.emplace_back("work", "云", 0, CandidateSource::CloudSuggestion);
     items.emplace_back("work", "AI", 0, CandidateSource::AiSuggestion);
     items.emplace_back("work", "😀", 0, CandidateSource::Emoji);
     FanyImeIpc::EnglishPlacement placement;
@@ -130,9 +129,9 @@ TEST_CASE(MixedEnglishFirstPageCountSharesThePageWithCloudAiAndEmoji)
     placement.first_page_count = 3;
     FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
     REQUIRE_EQ(items.front().word, std::string("中文0"));
-    REQUIRE_EQ(items[1].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(EnglishOnFirstPage(items, 6), size_t{2});
-    REQUIRE_EQ(items[2].source, CandidateSource::AiSuggestion);
+    REQUIRE_EQ(items[1].word, std::string("work"));
+    REQUIRE_EQ(EnglishOnFirstPage(items, 6), size_t{3});
+    REQUIRE_EQ(items[4].source, CandidateSource::AiSuggestion);
     REQUIRE_EQ(items[5].source, CandidateSource::Emoji);
     REQUIRE_EQ(std::count_if(items.begin(), items.end(),
                              [](const WordItem &item) { return item.source == CandidateSource::AiSuggestion; }),
@@ -196,7 +195,6 @@ TEST_CASE(MixedEnglishSingleCompletionStillMovesAheadOfAsyncCandidates)
 {
     auto items = MixedEnglishItems();
     items.emplace_back("work", "日期", 0, CandidateSource::DateTime);
-    items.emplace_back("work", "云", 0, CandidateSource::CloudSuggestion);
     items.emplace_back("work", "AI", 0, CandidateSource::AiSuggestion);
     items.emplace_back("work", "😀", 0, CandidateSource::Emoji);
     FanyImeIpc::EnglishPlacement placement;
@@ -208,10 +206,9 @@ TEST_CASE(MixedEnglishSingleCompletionStillMovesAheadOfAsyncCandidates)
     REQUIRE_EQ(items[4].source, CandidateSource::Emoji);
 }
 
-TEST_CASE(MixedEnglishLearnedSlotDoesNotPushCloudOrAiOffTheFirstPage)
+TEST_CASE(MixedEnglishLearnedSlotDoesNotPushAiOffTheFirstPage)
 {
     auto items = MixedEnglishItems();
-    items.emplace_back("work", "云", 0, CandidateSource::CloudSuggestion);
     items.emplace_back("work", "AI", 0, CandidateSource::AiSuggestion);
     items.emplace_back("work", "😀", 0, CandidateSource::Emoji);
     FanyImeIpc::EnglishPlacement placement;
@@ -225,7 +222,6 @@ TEST_CASE(MixedEnglishLearnedSlotDoesNotPushCloudOrAiOffTheFirstPage)
         return std::any_of(items.begin(), items.begin() + 6,
                            [&](const WordItem &item) { return item.source == source; });
     };
-    REQUIRE(on_first_page(CandidateSource::CloudSuggestion));
     REQUIRE(on_first_page(CandidateSource::AiSuggestion));
     REQUIRE_EQ(items[5].source, CandidateSource::Emoji);
 }
@@ -245,7 +241,7 @@ TEST_CASE(MixedEnglishFirstPageCountUsesDifferentWordsRatherThanCaseVariants)
 }
 
 // 字母词（WordItem::latin_word）与混输符号的默认位置：只占普通候选的位置。第一条占首页里除中文首选外
-// 最后一个普通候选的位置，其余接在它后面的普通位置上；首选、英文、emoji、日期、云、AI、快捷短语和固定
+// 最后一个普通候选的位置，其余接在它后面的普通位置上；首选、英文、emoji、日期、AI、快捷短语和固定
 // 位置的候选都停在没有字母词与符号时的位置。
 namespace
 {
@@ -659,9 +655,8 @@ TEST_CASE(AsyncCandidateInsideALatinSpellingGroupKeepsItWhole)
     RequireWords(items, {"中文0", "AI", "中文1", "T恤", "T恤", "中文2", "中文3"});
     REQUIRE_EQ(items[4].variant_rank, 1);
 
-    // 只有字母词：云、英文回来插在下标 1。
-    for (const auto &async : {MixedSource("云", CandidateSource::CloudSuggestion),
-                              WordItem("tshirt", "tshirt", 0, CandidateSource::EnglishDictionary)})
+    // 只有字母词：AI、英文回来插在下标 1。
+    for (const auto &async : {ai, WordItem("tshirt", "tshirt", 0, CandidateSource::EnglishDictionary)})
     {
         items = PlacedThenArrived({tee, tee_variant}, async, 1, 6);
         RequireWords(items, {async.word, "T恤", "T恤"});
@@ -794,7 +789,7 @@ TEST_CASE(GeneratedSentenceWithLettersStaysAnOrdinaryCandidate)
 
 TEST_CASE(QueriedThenAsyncNormalizationEqualsOneNormalization)
 {
-    // 组页先放一次字母词，异步英文、emoji、符号、云回来再归一化一次，结果等于一次归一化全部候选。
+    // 组页先放一次字母词，异步英文、emoji、符号、AI 回来再归一化一次，结果等于一次归一化全部候选。
     std::vector<WordItem> engine = ChineseItems(10);
     engine.insert(engine.begin() + 1, Latin("T恤", 10));
     engine.insert(engine.begin() + 2, Latin("T恤衫", 9));
@@ -802,7 +797,7 @@ TEST_CASE(QueriedThenAsyncNormalizationEqualsOneNormalization)
     const std::vector<WordItem> async = {WordItem("work", "work", 0, CandidateSource::EnglishDictionary),
                                          MixedSource("\xF0\x9F\x98\x80", CandidateSource::Emoji),
                                          MixedSource("→", CandidateSource::Symbol),
-                                         MixedSource("云", CandidateSource::CloudSuggestion)};
+                                         MixedSource("AI", CandidateSource::AiSuggestion)};
     FanyImeIpc::EnglishPlacement placement = PageOf(6);
     placement.require_exact = true;
     placement.input = "wor";
@@ -824,10 +819,9 @@ TEST_CASE(MixedOrderWithoutLatinWordsOrSymbolsIsUnchanged)
     // 没有字母词、没有符号的列表：期望值按改动前的规则手排。
     auto items = ChineseItems(3);
     items.push_back(MixedSource("\xF0\x9F\x98\x80", CandidateSource::Emoji));
-    items.push_back(MixedSource("云", CandidateSource::CloudSuggestion));
     items.push_back(MixedSource("AI", CandidateSource::AiSuggestion));
     FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, PageOf(6));
-    RequireWords(items, {"中文0", "云", "AI", "中文1", "中文2", "\xF0\x9F\x98\x80"});
+    RequireWords(items, {"中文0", "AI", "中文1", "中文2", "\xF0\x9F\x98\x80"});
 
     items = MixedEnglishItems();
     items.push_back(MixedSource("\xF0\x9F\x98\x80", CandidateSource::Emoji));
@@ -843,16 +837,16 @@ TEST_CASE(MixedOrderWithoutLatinWordsOrSymbolsIsUnchanged)
 
     items = ChineseItems(4);
     items.push_back(MixedSource("2026年11月2日", CandidateSource::DateTime));
-    items.push_back(MixedSource("云", CandidateSource::CloudSuggestion));
+    items.push_back(MixedSource("AI", CandidateSource::AiSuggestion));
     FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, PageOf(6));
-    RequireWords(items, {"中文0", "2026年11月2日", "云", "中文1", "中文2", "中文3"});
+    RequireWords(items, {"中文0", "2026年11月2日", "AI", "中文1", "中文2", "中文3"});
 }
 
-TEST_CASE(QueriedLatinWordsMoveAloneAndLeaveCachedCloudAndAiInPlace)
+TEST_CASE(QueriedLatinWordsMoveAloneAndLeaveCachedAiInPlace)
 {
-    // 组页只挪字母词：没有字母词时列表不动；有字母词时缓存的云、AI 也留在引擎给的位置。
-    std::vector<WordItem> items = {Chinese(0), Chinese(1), MixedSource("云", CandidateSource::CloudSuggestion),
-                                   Chinese(2), MixedSource("AI", CandidateSource::AiSuggestion)};
+    // 组页只挪字母词：没有字母词时列表不动；有字母词时缓存的 AI 也留在引擎给的位置。
+    std::vector<WordItem> items = {Chinese(0), Chinese(1), MixedSource("AI", CandidateSource::AiSuggestion),
+                                   Chinese(2)};
     const auto before = WordsOf(items);
     FanyImeIpc::PlaceQueriedLatinWords(items, 6);
     RequireWords(items, before);
@@ -1035,7 +1029,6 @@ bool IsOrdinarySourceForTest(CandidateSource source)
 {
     switch (source)
     {
-    case CandidateSource::CloudSuggestion:
     case CandidateSource::AiSuggestion:
     case CandidateSource::EnglishDictionary:
     case CandidateSource::QuickPhrase:
@@ -1217,7 +1210,6 @@ struct DifferentialCase
 {
     // 组页时引擎给的候选（快捷短语、中文与它们的写法，固定位置的中文停在 fixed_position - 1）。
     std::vector<WordItem> engine;
-    std::vector<WordItem> cloud;
     std::vector<WordItem> ai;
     // 一次混输结果：日期时间、英文、emoji、颜文字（符号另放 symbols）。
     std::vector<WordItem> mixed;
@@ -1225,10 +1217,10 @@ struct DifferentialCase
     std::vector<WordItem> symbols; // 第一个是首个符号
     FanyImeIpc::EnglishPlacement placement;
     size_t insert_at = 0;
-    // 为真时照产品的顺序走：组页放字母词，云、AI、混输结果按 arrival 的先后回来，各自插进列表再归一化；
+    // 为真时照产品的顺序走：组页放字母词，AI、混输结果按 arrival 的先后回来，各自插进列表再归一化；
     // 为假时全部候选一起归一化一次。
     bool product_flow = false;
-    std::vector<int> arrival{0, 1, 2};
+    std::vector<int> arrival{0, 1};
 };
 
 class CaseGenerator
@@ -1256,8 +1248,6 @@ class CaseGenerator
             if (spellings && Chance(25))
                 engine.push_back(SpellingOf(engine.back(), "写法" + std::to_string(index)));
         }
-        if (Chance(30))
-            result.cloud.push_back(MixedSource("云", CandidateSource::CloudSuggestion));
         if (Chance(30))
             result.ai.push_back(MixedSource("AI", CandidateSource::AiSuggestion));
         if (Chance(20))
@@ -1352,7 +1342,7 @@ void Append(std::vector<WordItem> &items, const std::vector<WordItem> &more)
     items.insert(items.end(), more.begin(), more.end());
 }
 
-// 照 event_listener_async_candidates.cpp 的插法：云插在下标 1，AI 插在下标 2（列表更短时插在末尾），混输
+// 照 event_listener_async_candidates.cpp 的插法：AI 插在下标 2（列表更短时插在末尾），混输
 // 结果里日期时间与英文的第一条插在下标 1、其余与 emoji、颜文字、符号追加在末尾；每次回来都归一化一次。
 void Arrive(std::vector<WordItem> &items, const DifferentialCase &test_case, int arrival,
             const std::vector<WordItem> &symbols)
@@ -1364,12 +1354,6 @@ void Arrive(std::vector<WordItem> &items, const DifferentialCase &test_case, int
         items.insert(items.end(), candidates.begin() + 1, candidates.end());
     };
     if (arrival == 0)
-    {
-        if (test_case.cloud.empty())
-            return;
-        insert_first_and_append_rest(test_case.cloud, 1);
-    }
-    else if (arrival == 1)
     {
         if (test_case.ai.empty())
             return;
@@ -1423,7 +1407,6 @@ std::optional<DifferentialRun> RunCase(const DifferentialCase &test_case)
     if (!test_case.product_flow)
     {
         auto control_input = test_case.engine;
-        Append(control_input, test_case.cloud);
         Append(control_input, test_case.ai);
         Append(control_input, test_case.mixed);
         auto input = WithLatinWords(control_input, test_case);
@@ -1455,7 +1438,7 @@ std::optional<DifferentialRun> RunCase(const DifferentialCase &test_case)
     {
         Arrive(run.control, test_case, arrival, {});
         Arrive(run.actual, test_case, arrival, test_case.symbols);
-        symbols_arrived = symbols_arrived || arrival == 2;
+        symbols_arrived = symbols_arrived || arrival == 1;
         check_step();
     }
     return run;

@@ -2663,8 +2663,8 @@ int run_test()
             const auto progress = session.update_creating_word_progress("", "", "西", first);
             require(!progress.completed && progress.pinyin == "xi" && progress.preedit == "西te'le",
                     "Partial selection produced the wrong phrase progress.");
-            require(query_before_selection && !session.apply_online_candidate(*query_before_selection, "旧",
-                                                                              CandidateSource::CloudSuggestion),
+            require(query_before_selection &&
+                        !session.apply_online_candidate(*query_before_selection, "旧", CandidateSource::AiSuggestion),
                     "Partial selection accepted a result for the previous composition.");
             const auto modern_query = session.online_query();
             const auto host_query = session.get_cloud_query_state();

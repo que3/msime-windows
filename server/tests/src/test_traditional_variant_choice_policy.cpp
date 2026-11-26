@@ -426,8 +426,8 @@ TEST_CASE(variant_choice_expansion_looks_up_each_expanded_candidate_that_has_a_k
                           {"tai'wan", "台湾"}, {"tai", "太"}, {"tai'wan'ren", "台湾人"}}));
 }
 
-// 云、AI 候选带全拼键也不查记录，同样带键的词库候选照查。
-TEST_CASE(variant_choice_expansion_does_not_look_up_cloud_and_ai_candidates)
+// AI 候选带全拼键也不查记录，同样带键的词库候选照查。
+TEST_CASE(variant_choice_expansion_does_not_look_up_ai_candidates)
 {
     const test::TableTraditionalSpellingIndex spellings({{"台湾", {"臺灣", "臺灣", "台灣"}}});
     const auto expand_counting_lookups = [&](CandidateSource source) {
@@ -441,8 +441,7 @@ TEST_CASE(variant_choice_expansion_does_not_look_up_cloud_and_ai_candidates)
         REQUIRE(!expanded.empty());
         return std::make_pair(lookups, expanded.front().output_text);
     };
-    for (const auto source : {CandidateSource::CloudSuggestion, CandidateSource::AiSuggestion})
-        REQUIRE(expand_counting_lookups(source) == std::make_pair(0, std::string("臺灣")));
+    REQUIRE(expand_counting_lookups(CandidateSource::AiSuggestion) == std::make_pair(0, std::string("臺灣")));
     REQUIRE(expand_counting_lookups(CandidateSource::Database) == std::make_pair(1, std::string("台灣")));
 }
 

@@ -48,7 +48,7 @@ inline std::vector<std::string> CandidatePool(const std::vector<WordItem> &items
     return result;
 }
 
-// Only the slots held by unpinned pool candidates are reordered, so cloud, English, date, emoji, symbols,
+// Only the slots held by unpinned pool candidates are reordered, so English, date, emoji, symbols,
 // latin words and user-pinned rows keep their place in the sequence of candidates NormalizeMixedCandidateOrder gave
 // them. Within those slots the local first/second choice stay first and the choice becomes the third.
 // In the traditional character set a candidate is a spelling group as FanyImeIpc::SpellingGroupStart

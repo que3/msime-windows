@@ -474,7 +474,6 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"emoji_mixed_input", GetConfiguredEmojiMixedInputEnabled()},
             {"kaomoji_mixed_input", GetConfiguredKaomojiMixedInputEnabled()},
             {"symbol_mixed_input", GetConfiguredSymbolMixedInputEnabled()},
-            {"cloud_candidates", GetConfiguredCloudCandidatesEnabled()},
             {"paging_minus_equal", GetConfiguredPagingMinusEqualEnabled()},
             {"paging_comma_period", GetConfiguredPagingCommaPeriodEnabled()},
             {"paging_brackets", GetConfiguredPagingBracketsEnabled()},
@@ -955,8 +954,6 @@ bool ApplyConfigUpdate(const json::object &data)
         return SetConfiguredKaomojiMixedInputEnabled(json::value_to<bool>(data.at("value")));
     if (path == "general.symbol_mixed_input")
         return SetConfiguredSymbolMixedInputEnabled(json::value_to<bool>(data.at("value")));
-    if (path == "general.cloud_candidates")
-        return SetConfiguredCloudCandidatesEnabled(json::value_to<bool>(data.at("value")));
     if (path == "association.sentence_wordlattice")
         return SetConfiguredAssocSentenceWordLattice(json::value_to<bool>(data.at("value")));
     if (path == "association.sentence_google")

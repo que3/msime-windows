@@ -1130,18 +1130,9 @@ VisualPtr BuildInputPage(PageContext &context)
                           L"本地生成，下载模型后可用：一并接入该模型的全部能力——解码时按字级搭配分选出更准的首选，"
                           L"并把搭配紧密的整句提到前面，以所选模型自己的来源行显示（万象〔万象〕、八股文〔"
                           L"八股〕、白霜〔墨奇〕）"),
-                 s->collocationToggle),
-             // 这一节里唯一联网的一项。它跟 AI 联想无关：不要 Token，也不用选服务商，
-             // 默认还开着，所以必须留一个能点得到的地方。
-             FrequencyRow(
-                 SubBlock(L"云候选",
-                          L"联网，把当前的全拼（双拼会先还原成全拼，日文输入时是罗马字）发送到 Google 的 inputtools "
-                          L"服务换取一个候选。对方会收到拼音、你的 IP 地址和请求元数据，不会收到已上屏的文字、"
-                          L"词库或设置。默认开启，无需账号；需要走代理时在「高级」页设置，详见 PRIVACY.md"),
-                 Toggle(context, "general.cloud_candidates"))});
+                 s->collocationToggle)});
         content->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
-        page.AddSection(
-            Col({MakeTitleBlock(L"整句与云候选", L"输入多个拼音音节时，额外提供整句或云端给出的候选"), content}));
+        page.AddSection(Col({MakeTitleBlock(L"整句候选", L"输入多个拼音音节时，额外提供整句候选"), content}));
     }
 
     // ---- 拼音方案调频 ----

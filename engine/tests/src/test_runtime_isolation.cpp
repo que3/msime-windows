@@ -204,7 +204,7 @@ void test_runtime_isolation()
         session.command(Command::MoveEnd);
         require(session.snapshot().candidates.front().word == "你",
                 "Moving back to the end did not restore the full-string decode");
-        require(!session.apply_online_candidate(*query, "旧响应", CandidateSource::CloudSuggestion),
+        require(!session.apply_online_candidate(*query, "旧响应", CandidateSource::AiSuggestion),
                 "Editing back to the same text accepted an old online response");
         session.command(Command::MoveLeft);
         session.character('\'');
@@ -327,9 +327,9 @@ void test_runtime_isolation()
         require(b.snapshot().candidates.front().word == "妮", "Session B used another resource directory");
         const auto query_a = a.online_query();
         require(query_a.has_value(), "No online request for complete pinyin");
-        require(!b.apply_online_candidate(*query_a, "跨会话建议", CandidateSource::CloudSuggestion),
+        require(!b.apply_online_candidate(*query_a, "跨会话建议", CandidateSource::AiSuggestion),
                 "Another session's online response was accepted");
-        require(a.apply_online_candidate(*query_a, "本会话建议", CandidateSource::CloudSuggestion),
+        require(a.apply_online_candidate(*query_a, "本会话建议", CandidateSource::AiSuggestion),
                 "Own online response was rejected");
         a.command(Command::Cancel);
         b.command(Command::Cancel);

@@ -267,7 +267,7 @@ TEST_CASE(config_merge_keeps_customized_values_and_adds_new_keys)
     const std::string template_text = "[general]\n"
                                       "# 悬浮工具栏\n"
                                       "floating_toolbar = true\n"
-                                      "cloud_candidates = true\n"
+                                      "cn_en_mixed_input = true\n"
                                       "\n"
                                       "[input]\n"
                                       "schema = \"shuangpin\" # 可选：quanpin/shuangpin\n";
@@ -285,7 +285,7 @@ TEST_CASE(config_merge_keeps_customized_values_and_adds_new_keys)
     const std::string expected = "[general]\n"
                                  "# 悬浮工具栏\n"
                                  "floating_toolbar = false\n"
-                                 "cloud_candidates = true\n"
+                                 "cn_en_mixed_input = true\n"
                                  "\n"
                                  "[input]\n"
                                  "schema = \"quanpin\" # 可选：quanpin/shuangpin\n";

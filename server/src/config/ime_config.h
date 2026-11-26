@@ -151,7 +151,7 @@ struct AiAssistantConfig
 候选按推荐程度降序排列，数量不超过指定上限；没有合理结果时返回空数组。)PROMPT";
 };
 
-// [network] 段：云输入、模型下载、AI、语音等所有出站请求共用的代理设置。
+// [network] 段：模型下载、AI、语音等所有出站请求共用的代理设置。
 struct NetworkProxyConfig
 {
     std::string mode = "system"; // system（跟随系统）| none（直连）| custom（自定义 HTTP 代理）
@@ -503,8 +503,6 @@ bool SetConfiguredKaomojiMixedInputEnabled(bool enabled);
 // 全拼/双拼里输入恰好等于某个符号编码（alpha、szq、xl）时，把符号混进候选。
 bool GetConfiguredSymbolMixedInputEnabled();
 bool SetConfiguredSymbolMixedInputEnabled(bool enabled);
-bool GetConfiguredCloudCandidatesEnabled();
-bool SetConfiguredCloudCandidatesEnabled(bool enabled);
 // 整句候选来源与去重补位开关（[association] 段），默认全关。
 bool GetConfiguredAssocSentenceWordLattice();
 bool SetConfiguredAssocSentenceWordLattice(bool enabled);
@@ -722,7 +720,7 @@ const AiAssistantConfig &GetConfiguredAiAssistant();
 // keeps the active provider valid (falls back to the first entry when it disappeared) and
 // re-resolves the active endpoint/model/token.
 bool SetAiAssistantProviders(const std::vector<AiAssistant::AiProvider> &entries);
-// Snapshot by value: download threads and the cloud worker read it while the settings host rewrites it.
+// Snapshot by value: download threads and network workers read it while the settings host rewrites it.
 NetworkProxyConfig GetConfiguredNetworkProxy();
 bool SetConfiguredNetworkString(const std::string &key, const std::string &value);
 // Accepts "host:port" or "http://host:port[/]"; returns the normalized "host:port", or an empty string when the

@@ -248,8 +248,6 @@ set(SRC_FILES
     "./src/ai/chat_request_params.h"
     "./src/clipboard/clipboard_history.cpp"
     "./src/clipboard/clipboard_history.h"
-    "./src/cloud/cloud_ime.cpp"
-    "./src/cloud/cloud_ime.h"
     "./src/config/credential_protection.cpp"
     "./src/config/credential_protection.h"
     "./src/config/ime_config.cpp"

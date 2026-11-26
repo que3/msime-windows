@@ -4,7 +4,7 @@
 The old Shuangpin session implementation is removed; stored `legacy` backend values resolve to the same
 shared engine. Scheme profiles remain explicit constructor inputs.
 
-The shared session owns composition advancement, canonical phrase progress, cloud query preparation,
+The shared session owns composition advancement, canonical phrase progress, online query preparation,
 candidate storage and engine cache state. Radical (U), date/time, quick phrases, emoji, kaomoji and super-jianpin
 queries all delegate to Engine local-mode APIs. Windows keeps focus epochs, key swallowing, TSF insertion,
 worker scheduling and UI ownership. In particular, delayed insertion/learning runs on the existing Windows

@@ -129,19 +129,19 @@ TEST_CASE(EngineSessionRejectsOnlineResponsesFromOtherSessionsAndPriorCompositio
     InputLetters(second, "nihao");
     const auto query = first.online_query();
     REQUIRE(query.has_value());
-    REQUIRE(!second.apply_online_candidate(*query, "跨会话测试候选", CandidateSource::CloudSuggestion));
+    REQUIRE(!second.apply_online_candidate(*query, "跨会话测试候选", CandidateSource::AiSuggestion));
     first.reset_state();
     InputLetters(first, "nihao");
-    REQUIRE(!first.apply_online_candidate(*query, "旧组合测试候选", CandidateSource::CloudSuggestion));
+    REQUIRE(!first.apply_online_candidate(*query, "旧组合测试候选", CandidateSource::AiSuggestion));
     const auto current = first.online_query();
     REQUIRE(current.has_value());
-    REQUIRE(first.apply_online_candidate(*current, "本次测试候选", CandidateSource::CloudSuggestion));
+    REQUIRE(first.apply_online_candidate(*current, "本次测试候选", CandidateSource::AiSuggestion));
     const auto &candidates = first.get_candidates();
     const auto accepted = std::find_if(candidates.begin(), candidates.end(), [](const auto &item) {
-        return item.word == "本次测试候选" && item.source == CandidateSource::CloudSuggestion;
+        return item.word == "本次测试候选" && item.source == CandidateSource::AiSuggestion;
     });
     REQUIRE(accepted != candidates.end());
-    REQUIRE(!first.apply_online_candidate(*current, "本次测试候选", CandidateSource::CloudSuggestion));
+    REQUIRE(!first.apply_online_candidate(*current, "本次测试候选", CandidateSource::AiSuggestion));
 }
 
 TEST_CASE(EngineShuangpinSessionYoFindsDictionaryCandidate)
@@ -396,14 +396,6 @@ TEST_CASE(EngineSessionQuanpinAutocorrectSwitchesRoundTripIndependently)
     REQUIRE(!GetConfiguredQuanpinAutocorrectNeighbor());
 }
 
-TEST_CASE(CloudCandidateNeverEntersCreatingWordMode)
-{
-    REQUIRE(!FanyImeIpc::ShouldEnterCreatingWord(CandidateSource::CloudSuggestion, true));
-    REQUIRE(!FanyImeIpc::ShouldEnterCreatingWord(CandidateSource::CloudSuggestion, false));
-    REQUIRE(FanyImeIpc::ShouldEnterCreatingWord(CandidateSource::Database, true));
-    REQUIRE(!FanyImeIpc::ShouldEnterCreatingWord(CandidateSource::Database, false));
-}
-
 TEST_CASE(OnlyGeneratedSentencesWithBothCanonicalHalvesStoreAtTheEarlyReturn)
 {
     // Generated is the only special source that can end a creating-word session
@@ -433,7 +425,7 @@ TEST_CASE(StandaloneWholeSentenceCandidatesAreLearnedWithinThePhraseLengthCap)
     // 词库里本来就有的候选不用落库，调频改得到它自己那一行。
     REQUIRE(!FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::Database, "na'yi'tiao"));
     REQUIRE(!FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::UserDatabase, "na'yi'tiao"));
-    REQUIRE(!FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::CloudSuggestion, "na'yi'tiao"));
+    REQUIRE(!FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::AiSuggestion, "na'yi'tiao"));
     // 没有读音就拼不出词条。
     REQUIRE(!FanyImeIpc::ShouldStoreStandaloneSentence(CandidateSource::Generated, ""));
     // 长度上限：7 音节落库，8 音节不落。
@@ -447,25 +439,24 @@ TEST_CASE(MixedAsyncCandidatesKeepReservedSlotsForEveryArrivalOrder)
     const auto local = [](std::string word) { return WordItem("ni", std::move(word), 100); };
     const auto english = [] { return WordItem("ni", "nice", 1, CandidateSource::EnglishDictionary); };
     const auto emoji = [] { return WordItem("ni", "\xF0\x9F\x98\x80", 1, CandidateSource::Emoji); };
-    const auto cloud = [] { return WordItem("ni", "云候选", 1, CandidateSource::CloudSuggestion); };
     const auto ai = [] { return WordItem("ni", "AI联想", 1, CandidateSource::AiSuggestion); };
 
-    std::vector<WordItem> items = {local("你"), english(), local("呢"), ai(), cloud()};
+    std::vector<WordItem> items = {local("你"), english(), local("呢"), ai()};
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
     REQUIRE_EQ(items[0].word, std::string("你"));
-    REQUIRE_EQ(items[1].source, CandidateSource::CloudSuggestion);
+    REQUIRE_EQ(items[1].source, CandidateSource::EnglishDictionary);
     REQUIRE_EQ(items[2].source, CandidateSource::AiSuggestion);
-    REQUIRE_EQ(items[3].source, CandidateSource::EnglishDictionary);
+    REQUIRE_EQ(items[3].word, std::string("呢"));
 
     items = {local("你"), ai(), local("呢"), english()};
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
     REQUIRE_EQ(items[1].source, CandidateSource::EnglishDictionary);
     REQUIRE_EQ(items[2].source, CandidateSource::AiSuggestion);
 
-    items = {local("你"), cloud(), local("呢"), english()};
+    items = {local("你"), local("呢"), ai()};
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[1].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[2].source, CandidateSource::EnglishDictionary);
+    REQUIRE_EQ(items[1].source, CandidateSource::AiSuggestion);
+    REQUIRE_EQ(items[2].word, std::string("呢"));
 }
 
 TEST_CASE(EnglishWeightNeverOutranksChineseAcrossDictionaries)
@@ -485,11 +476,13 @@ TEST_CASE(EnglishWeightNeverOutranksChineseAcrossDictionaries)
 TEST_CASE(LearnedEnglishSlotCanMakeEnglishTheFirstMixedCandidate)
 {
     const auto local = [](std::string word) { return WordItem("github", std::move(word), 100); };
-    const auto cloud = [] { return WordItem("github", "云候选", 1, CandidateSource::CloudSuggestion); };
     const auto ai = [] { return WordItem("github", "AI联想", 1, CandidateSource::AiSuggestion); };
 
     std::vector<WordItem> items = {
-        local("个"), cloud(), ai(), WordItem("github", "GitHub", 1, CandidateSource::EnglishDictionary), local("给"),
+        local("个"),
+        ai(),
+        WordItem("github", "GitHub", 1, CandidateSource::EnglishDictionary),
+        local("给"),
     };
     FanyImeIpc::EnglishPlacement placement;
     placement.slot = 0;
@@ -498,8 +491,8 @@ TEST_CASE(LearnedEnglishSlotCanMakeEnglishTheFirstMixedCandidate)
 
     REQUIRE_EQ(items[0].word, std::string("GitHub"));
     REQUIRE_EQ(items[1].word, std::string("个"));
-    REQUIRE_EQ(items[2].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[3].source, CandidateSource::AiSuggestion);
+    REQUIRE_EQ(items[2].source, CandidateSource::AiSuggestion);
+    REQUIRE_EQ(items[3].word, std::string("给"));
     REQUIRE_EQ(*FanyImeIpc::SlottedEnglishIndex(items), size_t{0});
 }
 
@@ -581,7 +574,6 @@ TEST_CASE(PinyinInputPrefersExactEnglishAndParksCompletionsOnTheFirstPage)
 TEST_CASE(FixedEnglishCandidateKeepsItsMixedCandidatePosition)
 {
     const auto local = [](std::string word) { return WordItem("github", std::move(word), 100); };
-    const auto cloud = [] { return WordItem("github", "云候选", 1, CandidateSource::CloudSuggestion); };
     const auto ai = [] { return WordItem("github", "AI联想", 1, CandidateSource::AiSuggestion); };
     WordItem english("github", "GitHub", 1100, CandidateSource::EnglishDictionary);
     english.fixed_position = 1;
@@ -590,26 +582,22 @@ TEST_CASE(FixedEnglishCandidateKeepsItsMixedCandidatePosition)
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
     REQUIRE_EQ(items[0].word, std::string("GitHub"));
 
-    items.push_back(cloud());
-    FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[0].word, std::string("GitHub"));
-
     items.push_back(ai());
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
     REQUIRE_EQ(items[0].word, std::string("GitHub"));
 
     english.fixed_position = 3;
-    items = {local("个"), english, ai(), cloud(), local("给")};
+    items = {local("个"), english, ai(), local("给")};
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
+    REQUIRE_EQ(items[1].source, CandidateSource::AiSuggestion);
     REQUIRE_EQ(items[2].word, std::string("GitHub"));
 }
 
-TEST_CASE(EmojiMixedCandidatesStayAtTheEndWithCloudAndAi)
+TEST_CASE(EmojiMixedCandidatesStayAtTheEndWithAi)
 {
     const auto local = [](std::string word) { return WordItem("ni", std::move(word), 100); };
     const auto english = [] { return WordItem("ni", "nice", 1, CandidateSource::EnglishDictionary); };
     const auto emoji = [] { return WordItem("ni", "\xF0\x9F\x98\x80", 1, CandidateSource::Emoji); };
-    const auto cloud = [] { return WordItem("ni", "云候选", 1, CandidateSource::CloudSuggestion); };
     const auto ai = [] { return WordItem("ni", "AI联想", 1, CandidateSource::AiSuggestion); };
 
     // 基础情况：英文在第 2 位，中文候选正常排列，emoji 始终追加在末尾。
@@ -628,19 +616,18 @@ TEST_CASE(EmojiMixedCandidatesStayAtTheEndWithCloudAndAi)
     REQUIRE_EQ(items[2].word, std::string("泥"));
     REQUIRE_EQ(items[3].source, CandidateSource::Emoji);
 
-    // 云候选 + AI 联想占第 2/3 位，英文占第 4 位，emoji 落在末尾。
-    items = {local("你"), emoji(), english(), ai(), cloud()};
+    // 英文占第 2 位，AI 联想紧跟在第 3 位，emoji 落在末尾。
+    items = {local("你"), emoji(), english(), ai()};
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[1].source, CandidateSource::CloudSuggestion);
+    REQUIRE_EQ(items[1].source, CandidateSource::EnglishDictionary);
     REQUIRE_EQ(items[2].source, CandidateSource::AiSuggestion);
-    REQUIRE_EQ(items[3].source, CandidateSource::EnglishDictionary);
-    REQUIRE_EQ(items[4].source, CandidateSource::Emoji);
+    REQUIRE_EQ(items[3].source, CandidateSource::Emoji);
 
-    // 仅云候选：云占第 2 位，英文占第 3 位，后续中文候选不被挤占，emoji 落在末尾。
-    items = {local("你"), emoji(), local("呢"), english(), cloud()};
+    // 后续中文候选排在英文、AI 之后，emoji 仍落在末尾。
+    items = {local("你"), emoji(), local("呢"), english(), ai()};
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[1].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[2].source, CandidateSource::EnglishDictionary);
+    REQUIRE_EQ(items[1].source, CandidateSource::EnglishDictionary);
+    REQUIRE_EQ(items[2].source, CandidateSource::AiSuggestion);
     REQUIRE_EQ(items[3].word, std::string("呢"));
     REQUIRE_EQ(items[4].source, CandidateSource::Emoji);
 }
@@ -713,7 +700,6 @@ TEST_CASE(KaomojiMixedCandidatesFollowEmojiAtTheEnd)
     const auto english = [] { return WordItem("ni", "nice", 1, CandidateSource::EnglishDictionary); };
     const auto emoji = [] { return WordItem("ni", "\xF0\x9F\x98\x80", 1, CandidateSource::Emoji); };
     const auto kaomoji = [] { return WordItem("ni", "(^_^)", 1, CandidateSource::Kaomoji); };
-    const auto cloud = [] { return WordItem("ni", "云候选", 1, CandidateSource::CloudSuggestion); };
     const auto ai = [] { return WordItem("ni", "AI联想", 1, CandidateSource::AiSuggestion); };
 
     // 基础情况：英文在第 2 位，中文候选正常排列，emoji 和颜文字追加在末尾且颜文字紧随 emoji。
@@ -724,14 +710,13 @@ TEST_CASE(KaomojiMixedCandidatesFollowEmojiAtTheEnd)
     REQUIRE_EQ(items[3].source, CandidateSource::Emoji);
     REQUIRE_EQ(items[4].source, CandidateSource::Kaomoji);
 
-    // 云候选 + AI 联想占第 2/3 位，英文占第 4 位，emoji 和颜文字排在末尾。
-    items = {local("你"), kaomoji(), emoji(), english(), ai(), cloud()};
+    // 英文占第 2 位，AI 联想紧跟在第 3 位，emoji 和颜文字排在末尾。
+    items = {local("你"), kaomoji(), emoji(), english(), ai()};
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
-    REQUIRE_EQ(items[1].source, CandidateSource::CloudSuggestion);
+    REQUIRE_EQ(items[1].source, CandidateSource::EnglishDictionary);
     REQUIRE_EQ(items[2].source, CandidateSource::AiSuggestion);
-    REQUIRE_EQ(items[3].source, CandidateSource::EnglishDictionary);
-    REQUIRE_EQ(items[4].source, CandidateSource::Emoji);
-    REQUIRE_EQ(items[5].source, CandidateSource::Kaomoji);
+    REQUIRE_EQ(items[3].source, CandidateSource::Emoji);
+    REQUIRE_EQ(items[4].source, CandidateSource::Kaomoji);
 }
 
 TEST_CASE(FirstSymbolMixedCandidateTakesTheLastSlotOfTheFirstPage)
@@ -740,7 +725,7 @@ TEST_CASE(FirstSymbolMixedCandidateTakesTheLastSlotOfTheFirstPage)
     const auto emoji = [] { return WordItem("yi", "\xF0\x9F\x98\x80", 1, CandidateSource::Emoji); };
     const auto kaomoji = [] { return WordItem("yi", "(^_^)", 1, CandidateSource::Kaomoji); };
     const auto symbol = [](std::string word) { return WordItem("yi", std::move(word), 1, CandidateSource::Symbol); };
-    const auto cloud = [] { return WordItem("yi", "云候选", 1, CandidateSource::CloudSuggestion); };
+    const auto ai = [] { return WordItem("yi", "AI联想", 1, CandidateSource::AiSuggestion); };
     FanyImeIpc::EnglishPlacement placement;
     placement.page_size = 5;
 
@@ -755,10 +740,10 @@ TEST_CASE(FirstSymbolMixedCandidateTakesTheLastSlotOfTheFirstPage)
     REQUIRE_EQ(items[5].word, std::string("义"));
     REQUIRE_EQ(items.back().word, std::string("⑴"));
 
-    // 有 emoji 和云候选时：云候选仍紧跟首个中文候选；首页末位归 emoji，符号在它前一位；其余符号排在颜文字之后。
-    items = {local("一"), symbol("①"), symbol("⑴"), kaomoji(), emoji(), cloud(), local("以"), local("已"), local("意")};
+    // 有 emoji 和 AI 联想时：AI 联想仍紧跟首个中文候选；首页末位归 emoji，符号在它前一位；其余符号排在颜文字之后。
+    items = {local("一"), symbol("①"), symbol("⑴"), kaomoji(), emoji(), ai(), local("以"), local("已"), local("意")};
     FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, placement);
-    REQUIRE_EQ(items[1].source, CandidateSource::CloudSuggestion);
+    REQUIRE_EQ(items[1].source, CandidateSource::AiSuggestion);
     REQUIRE_EQ(items[3].word, std::string("①"));
     REQUIRE_EQ(items[4].source, CandidateSource::Emoji);
     REQUIRE_EQ(items[items.size() - 2].source, CandidateSource::Kaomoji);
@@ -777,16 +762,16 @@ TEST_CASE(DateTimeMixedCandidateLeadsAsyncCandidates)
     const auto date = [](std::string word) { return WordItem("", std::move(word), 1, CandidateSource::DateTime); };
     const auto english = [] { return WordItem("rq", "rq", 1, CandidateSource::EnglishDictionary); };
     const auto emoji = [] { return WordItem("rq", "\xF0\x9F\x98\x80", 1, CandidateSource::Emoji); };
-    const auto cloud = [] { return WordItem("rq", "云候选", 1, CandidateSource::CloudSuggestion); };
+    const auto ai = [] { return WordItem("rq", "AI联想", 1, CandidateSource::AiSuggestion); };
 
-    // 日期紧跟首个中文候选，排在云、英文前面；中文候选不被 emoji 挤占；emoji 与其余日期格式在末尾。
+    // 日期紧跟首个中文候选，排在英文、AI 前面；中文候选不被 emoji 挤占；emoji 与其余日期格式在末尾。
     std::vector<WordItem> items = {local("人群"), emoji(),       english(),         date("2026年10月2日"),
-                                   cloud(),       local("日期"), date("2026-10-02")};
+                                   ai(),          local("日期"), date("2026-10-02")};
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
     REQUIRE_EQ(items[0].word, std::string("人群"));
     REQUIRE_EQ(items[1].word, std::string("2026年10月2日"));
-    REQUIRE_EQ(items[2].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[3].source, CandidateSource::EnglishDictionary);
+    REQUIRE_EQ(items[2].source, CandidateSource::EnglishDictionary);
+    REQUIRE_EQ(items[3].source, CandidateSource::AiSuggestion);
     REQUIRE_EQ(items[4].word, std::string("日期"));
     REQUIRE_EQ(items[5].source, CandidateSource::Emoji);
     REQUIRE_EQ(items.back().word, std::string("2026-10-02"));
@@ -797,18 +782,18 @@ TEST_CASE(DateTimeMixedCandidateLeadsAsyncCandidates)
     REQUIRE_EQ(items[1].source, CandidateSource::QuickPhrase);
     REQUIRE_EQ(items[2].source, CandidateSource::DateTime);
 
-    // 展开全部格式的入口紧跟日期，落在第三位，云、英文在它后面。
+    // 展开全部格式的入口紧跟日期，落在第三位，英文、AI 在它后面。
     const WordItem menu = metasequoia::local_modes::date_time_menu_item("rq");
     REQUIRE(metasequoia::local_modes::is_date_time_menu_item(menu));
     REQUIRE_EQ(metasequoia::local_modes::date_time_menu_keyword(menu), std::string("rq"));
     REQUIRE(!metasequoia::local_modes::is_date_time_menu_item(date("2026年10月2日")));
-    items = {local("日期"), english(), cloud(), date("2026年10月2日"), date("2026-10-02"), menu, local("日起")};
+    items = {local("日期"), english(), ai(), date("2026年10月2日"), date("2026-10-02"), menu, local("日起")};
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
     REQUIRE_EQ(items[0].word, std::string("日期"));
     REQUIRE_EQ(items[1].word, std::string("2026年10月2日"));
     REQUIRE(metasequoia::local_modes::is_date_time_menu_item(items[2]));
-    REQUIRE_EQ(items[3].source, CandidateSource::CloudSuggestion);
-    REQUIRE_EQ(items[4].source, CandidateSource::EnglishDictionary);
+    REQUIRE_EQ(items[3].source, CandidateSource::EnglishDictionary);
+    REQUIRE_EQ(items[4].source, CandidateSource::AiSuggestion);
     REQUIRE_EQ(items[5].word, std::string("日起"));
     REQUIRE_EQ(items.back().word, std::string("2026-10-02"));
 }
@@ -820,21 +805,21 @@ TEST_CASE(QuickPhraseGroupStaysWholeAndAheadOfAsyncCandidates)
         return WordItem("ni", std::move(word), 100000, CandidateSource::QuickPhrase);
     };
     const auto english = [](int weight) { return WordItem("ni", "nice", weight, CandidateSource::EnglishDictionary); };
-    const auto cloud = [] { return WordItem("ni", "云候选", 1, CandidateSource::CloudSuggestion); };
+    const auto ai = [] { return WordItem("ni", "AI联想", 1, CandidateSource::AiSuggestion); };
 
     // 组在首位：异步候选排在第一个普通候选之后，不插进组里。
-    std::vector<WordItem> items = {phrase("快捷一"), phrase("快捷二"), local("你"), local("呢"), cloud()};
+    std::vector<WordItem> items = {phrase("快捷一"), phrase("快捷二"), local("你"), local("呢"), ai()};
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
     REQUIRE_EQ(items[0].word, std::string("快捷一"));
     REQUIRE_EQ(items[1].word, std::string("快捷二"));
     REQUIRE_EQ(items[2].word, std::string("你"));
-    REQUIRE_EQ(items[3].source, CandidateSource::CloudSuggestion);
+    REQUIRE_EQ(items[3].source, CandidateSource::AiSuggestion);
 
     // 组退到第一个普通候选之后：同一位置上组在异步候选前面。
-    items = {local("你"), phrase("快捷一"), local("呢"), cloud()};
+    items = {local("你"), phrase("快捷一"), local("呢"), ai()};
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
     REQUIRE_EQ(items[1].word, std::string("快捷一"));
-    REQUIRE_EQ(items[2].source, CandidateSource::CloudSuggestion);
+    REQUIRE_EQ(items[2].source, CandidateSource::AiSuggestion);
 
     // 槽位学到最前的英文也排在首位的组后面。
     items = {phrase("快捷一"), local("你"), english(1)};
@@ -991,9 +976,9 @@ TEST_CASE(EngineShuangpinSessionCloudQueryUsesGoogleSpellingForU)
 {
     EngineInputSession session(SchemeType::Shuangpin);
 
-    // 小鹤的 nt 转成词库那侧的 canonical 写法是 nve，但云输入和本地 Google 解码器
-    // 的音节表里只有 nue：nve'dai'dong'wu 会被它们拆成 nv + e，「虐待动物」变成
-    // 「女蛾黛动物」。送出去的那一份必须是 nue'dai'dong'wu，撇号照旧带上。
+    // 小鹤的 nt 转成词库那侧的 canonical 写法是 nve，但本地 Google 解码器的音节表里
+    // 只有 nue：nve'dai'dong'wu 会被它拆成 nv + e，「虐待动物」变成「女蛾黛动物」。
+    // 在线查询串沿用同一种写法，必须是 nue'dai'dong'wu，撇号照旧带上。
     InputLetters(session, "ntdddswu");
     const auto state = session.get_cloud_query_state();
 
@@ -1006,7 +991,7 @@ TEST_CASE(EngineShuangpinSessionStoresMultiSyllableDynamicPhrase)
 {
     EngineInputSession session(SchemeType::Shuangpin);
 
-    // Cloud and AI candidates are committed with their raw shuangpin sequence.
+    // AI candidates are committed with their raw shuangpin sequence.
     // "vsgo" must retain the converted boundary "zhong'guo" before entering
     // the strict canonical-pinyin storage path. "中国" already exists in the
     // shipped dictionary, so this verifies the route without mutating user data.
@@ -1337,7 +1322,7 @@ TEST_CASE(EngineQuanpinSessionContinuesCompositionWithoutRetainingHelpcodes)
     REQUIRE_EQ(progress.preedit, std::string("你说ne"));
 }
 
-TEST_CASE(EngineShuangpinSessionDynamicCloudCandidateParticipatesInHelpcodesQuery)
+TEST_CASE(EngineShuangpinSessionDynamicAiCandidateParticipatesInHelpcodesQuery)
 {
     ScopedHelpcodesEnabled helpcodes;
     EngineInputSession session(SchemeType::Shuangpin);
@@ -1346,14 +1331,14 @@ TEST_CASE(EngineShuangpinSessionDynamicCloudCandidateParticipatesInHelpcodesQuer
     const auto state = session.get_cloud_query_state();
     REQUIRE(state.should_query);
 
-    session.cache_dynamic_candidate(state.cache_key, "云词", CandidateSource::CloudSuggestion);
+    session.cache_dynamic_candidate(state.cache_key, "联想词", CandidateSource::AiSuggestion);
     InputLetters(session, "a");
 
     const auto &candidates = session.get_candidates();
     const auto found = std::find_if(candidates.begin(), candidates.end(),
-                                    [](const IInputSession::WordItem &item) { return item.word == "云词"; });
+                                    [](const IInputSession::WordItem &item) { return item.word == "联想词"; });
     REQUIRE(found != candidates.end());
-    REQUIRE(found->source == CandidateSource::CloudSuggestion);
+    REQUIRE(found->source == CandidateSource::AiSuggestion);
 }
 
 TEST_CASE(EngineShuangpinSessionDynamicCandidateCacheDedupesRepeatedInserts)
@@ -1364,8 +1349,6 @@ TEST_CASE(EngineShuangpinSessionDynamicCandidateCacheDedupesRepeatedInserts)
     const auto state = session.get_cloud_query_state();
     REQUIRE(state.should_query);
 
-    session.cache_dynamic_candidate(state.cache_key, "云词", CandidateSource::CloudSuggestion);
-    session.cache_dynamic_candidate(state.cache_key, "云词", CandidateSource::CloudSuggestion);
     session.cache_dynamic_candidate(state.cache_key, "AI词", CandidateSource::AiSuggestion);
     session.cache_dynamic_candidate(state.cache_key, "AI词", CandidateSource::AiSuggestion);
     session.cache_dynamic_candidate(state.cache_key, "AI词2", CandidateSource::AiSuggestion);
@@ -1375,10 +1358,6 @@ TEST_CASE(EngineShuangpinSessionDynamicCandidateCacheDedupesRepeatedInserts)
     InputLetters(session, "e");
 
     const auto &candidates = session.get_candidates();
-    const auto cloud_count =
-        std::count_if(candidates.begin(), candidates.end(), [](const IInputSession::WordItem &item) {
-            return item.source == CandidateSource::CloudSuggestion && item.word == "云词";
-        });
     const auto ai_count = std::count_if(candidates.begin(), candidates.end(), [](const IInputSession::WordItem &item) {
         return item.source == CandidateSource::AiSuggestion;
     });
@@ -1389,13 +1368,12 @@ TEST_CASE(EngineShuangpinSessionDynamicCandidateCacheDedupesRepeatedInserts)
         return item.source == CandidateSource::AiSuggestion && item.word == "AI词";
     });
 
-    REQUIRE_EQ(cloud_count, 1);
     REQUIRE_EQ(ai_count, 1);
     REQUIRE_EQ(ai_latest, 1);
     REQUIRE_EQ(ai_stale, 0);
 }
 
-TEST_CASE(EngineQuanpinSessionDynamicCloudCandidateParticipatesInHelpcodesQuery)
+TEST_CASE(EngineQuanpinSessionDynamicAiCandidateParticipatesInHelpcodesQuery)
 {
     EngineInputSession session(SchemeType::Quanpin);
     InputLetters(session, "xitele");
@@ -1403,14 +1381,14 @@ TEST_CASE(EngineQuanpinSessionDynamicCloudCandidateParticipatesInHelpcodesQuery)
     const auto state = session.get_cloud_query_state();
     REQUIRE(state.should_query);
 
-    session.cache_dynamic_candidate(state.cache_key, "云词", CandidateSource::CloudSuggestion);
+    session.cache_dynamic_candidate(state.cache_key, "联想词", CandidateSource::AiSuggestion);
     InputLetters(session, "A");
 
     const auto &candidates = session.get_candidates();
     const auto found = std::find_if(candidates.begin(), candidates.end(),
-                                    [](const IInputSession::WordItem &item) { return item.word == "云词"; });
+                                    [](const IInputSession::WordItem &item) { return item.word == "联想词"; });
     REQUIRE(found != candidates.end());
-    REQUIRE(found->source == CandidateSource::CloudSuggestion);
+    REQUIRE(found->source == CandidateSource::AiSuggestion);
 }
 
 TEST_CASE(EngineShuangpinSessionHasActiveHelpcodeTracksCloudQueryGate)

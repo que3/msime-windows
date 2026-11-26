@@ -37,7 +37,6 @@ TEST_CASE(async_request_keeps_the_original_engine_identity_when_queued)
     query.query_text = "ni";
     query.cache_key = "ni";
     query.pinyin_segments = {"ni"};
-    query.cloud_eligible = true;
     query.ai_eligible = true;
     active.engine_query = query;
     const auto queued = active;
@@ -49,5 +48,5 @@ TEST_CASE(async_request_keeps_the_original_engine_identity_when_queued)
     REQUIRE(queued.engine_query->query_text == query.query_text);
     REQUIRE(queued.engine_query->cache_key == query.cache_key);
     REQUIRE(queued.engine_query->pinyin_segments == query.pinyin_segments);
-    REQUIRE(queued.engine_query->cloud_eligible && queued.engine_query->ai_eligible);
+    REQUIRE(queued.engine_query->ai_eligible);
 }

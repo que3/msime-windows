@@ -953,8 +953,6 @@ TEST_CASE(stats_capture_policy_counts_toward_first_word_selection)
     REQUIRE(CountsTowardFirstWordSelection(item));
     item.source = CandidateSource::UserDatabase;
     REQUIRE(CountsTowardFirstWordSelection(item));
-    item.source = CandidateSource::CloudSuggestion;
-    REQUIRE(CountsTowardFirstWordSelection(item));
     item.source = CandidateSource::AiSuggestion;
     REQUIRE(CountsTowardFirstWordSelection(item));
     item.source = CandidateSource::QuickPhrase;

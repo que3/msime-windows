@@ -67,8 +67,6 @@ emoji_mixed_input = false
 kaomoji_mixed_input = false
 # 中文输入状态下输入恰好等于符号编码（alpha、infinity、szq、xl，数字读音 yi → ① ⑴ ⒈，标点读音 dian → · 、、shuminghao → 《》 〈〉）时显示符号候选，首个紧跟首选，其余排在颜文字之后
 symbol_mixed_input = true
-# 云候选
-cloud_candidates = true
 # TODO: 极简模式。极简模式下，候选窗口使用 d2d 绘制，界面只作展示候选项，无其他功能。
 clean_mode = false
 
@@ -124,7 +122,7 @@ sentence_collocation_weak_penalty = -100.0
 sentence_collocation_rear_penalty = -18.0
 
 #
-# 网络代理：云输入、模型下载、AI 联想、语音识别等需要联网的功能共用。
+# 网络代理：模型下载、AI 联想、语音识别等需要联网的功能共用。
 # proxy_mode：system 跟随系统代理设置 / none 不使用代理（直连）/ custom 使用下面的 HTTP 代理。
 # proxy_server：custom 模式的 HTTP 代理地址，形如 127.0.0.1:7890；留空时按 system 处理。
 #

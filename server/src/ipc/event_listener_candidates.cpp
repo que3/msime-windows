@@ -291,8 +291,6 @@ std::string BuildCurrentCandidatePage()
         if (!IsCandidateSubPageActive() && item.word == JevSelectionWord() && Jev::IsPoolSource(item) &&
             item.fixed_position == 0)
             view.badge = " 〔Jev〕";
-        else if (item.source == CandidateSource::CloudSuggestion)
-            view.badge = " ☁️";
         else if (item.source == CandidateSource::AiSuggestion)
             view.badge = ai_badge;
         // 整句来源标签与设置页名称保持一致，方便同时比较四个来源。两家选中同一句时只剩一行，
@@ -926,7 +924,7 @@ void PrepareCandidateList(uint64_t client_id, uint64_t activation_epoch)
 
 namespace
 {
-// 只换当前列表的写法，不重新组页：翻页扩展出的候选、已插入的云和 AI 候选、混输结果按原来的先后顺序留着。
+// 只换当前列表的写法，不重新组页：翻页扩展出的候选、已插入的 AI 候选、混输结果按原来的先后顺序留着。
 // 写法全归列表里别的底词的候选（「余」「馀」同在列表时的「馀」）切到繁体时不出现，切回简体也找不回来，
 // 要到下一次组页。高亮回到切换前那个底词的写法组组首，新列表里没有它时落在第一页第一项。
 void RespellCandidateListKeepingHighlight(const std::string &character_set)

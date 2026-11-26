@@ -163,7 +163,7 @@ TEST_CASE(QuanpinCandidateCacheKeepsManualSegmentationBoundariesDistinct)
     QuanpinDictionary dictionary;
     const std::string automatic_only_candidate = "__automatic_fan_gan__";
     REQUIRE_EQ(
-        dictionary.insert_word_to_series_cache("fangan", automatic_only_candidate, CandidateSource::CloudSuggestion),
+        dictionary.insert_word_to_series_cache("fangan", automatic_only_candidate, CandidateSource::AiSuggestion),
         QuanpinDictionary::OK);
 
     const auto automatic_candidates = dictionary.query("fangan", "fan'gan");
@@ -1603,9 +1603,9 @@ TEST_CASE(QuanpinDictionaryUmlautAliasNormalisesQueryAndMarksNonStandardSpelling
 
 TEST_CASE(QuanpinGoogleSpellingRewritesUmlautForDecoders)
 {
-    // 词库那侧的 canonical 是 nve/lve，Google 的两个解码器（本地
-    // googlepinyinime-rev 与 inputtools 云输入）只认 nue/lue：送出去之前必须换过来，
-    // 否则 nve 会被它们拆成 nv + e。撇号是它们认的音节分隔符，要原样留住。
+    // 词库那侧的 canonical 是 nve/lve，本地 Google 解码器（googlepinyinime-rev）
+    // 只认 nue/lue：送出去之前必须换过来，否则 nve 会被它拆成 nv + e。
+    // 撇号是它认的音节分隔符，要原样留住。
     REQUIRE_EQ(quanpin::to_google_spelling("nve'dai'dong'wu"), std::string("nue'dai'dong'wu"));
     REQUIRE_EQ(quanpin::to_google_spelling("wo'men'lve'de"), std::string("wo'men'lue'de"));
     REQUIRE_EQ(quanpin::to_google_spelling("jve'qve'xve'yve"), std::string("jue'que'xue'yue"));
@@ -1687,7 +1687,7 @@ TEST_CASE(SingleHelpcodeReorderKeepsAiSuggestionAheadOfLaterCandidates)
     REQUIRE_EQ(result[2].word, sample.unmatched);
 }
 
-TEST_CASE(DoubleHelpcodeFilterPreservesCloudAndAiRelativeOrder)
+TEST_CASE(DoubleHelpcodeFilterPreservesUserAndAiRelativeOrder)
 {
     const auto &keymap = HelpcodeUtils::helpcode_keymap();
     std::unordered_map<std::string, std::vector<std::string>> words_by_helpcode;
@@ -1716,7 +1716,7 @@ TEST_CASE(DoubleHelpcodeFilterPreservesCloudAndAiRelativeOrder)
 
     const std::vector<WordItem> base{
         WordItem("py", words[0], 10, CandidateSource::Database),
-        WordItem("py", words[1], 1, CandidateSource::CloudSuggestion),
+        WordItem("py", words[1], 1, CandidateSource::UserDatabase),
         WordItem("py", words[2], 1, CandidateSource::AiSuggestion),
     };
 
@@ -1724,6 +1724,6 @@ TEST_CASE(DoubleHelpcodeFilterPreservesCloudAndAiRelativeOrder)
 
     REQUIRE_EQ(result.size(), base.size());
     REQUIRE_EQ(result[0].word, words[0]);
-    REQUIRE(result[1].source == CandidateSource::CloudSuggestion);
+    REQUIRE(result[1].source == CandidateSource::UserDatabase);
     REQUIRE(result[2].source == CandidateSource::AiSuggestion);
 }

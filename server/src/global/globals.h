@@ -526,15 +526,8 @@ inline void ClearCandidatePageSnapshot()
 }
 
 //
-// 云候选
+// AI 联想候选
 //
-struct CloudCandidate
-{
-    bool added = false;
-    std::string word;
-    std::string pinyin;
-};
-inline CloudCandidate cloud_candidate;
 struct AiCandidate
 {
     bool added = false;

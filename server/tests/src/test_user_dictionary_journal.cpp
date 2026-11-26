@@ -481,24 +481,21 @@ TEST_CASE(UserDictionarySupportsFixedPositionsAndDeferredSafeRanking)
 
     REQUIRE(user_dictionary::set_fixed_position(test::Utf8(user_path), "ni", "ni", "己", 2));
     REQUIRE(!user_dictionary::set_fixed_position(test::Utf8(user_path), "ni", "ni", "己", 6));
-    candidates.insert(candidates.begin() + 1, {"ni", "云", 1, CandidateSource::CloudSuggestion});
     candidates.insert(candidates.begin() + 2, {"ni", "AI", 1, CandidateSource::AiSuggestion});
     user_dictionary::apply_fixed_positions(test::Utf8(user_path), "ni", candidates, false);
-    REQUIRE_EQ(candidates[1].word, std::string("云"));
+    REQUIRE_EQ(candidates[1].word, std::string("己"));
+    REQUIRE_EQ(candidates[1].fixed_position, 2);
     REQUIRE_EQ(candidates[2].word, std::string("AI"));
-    REQUIRE_EQ(candidates[3].word, std::string("己"));
-    REQUIRE_EQ(candidates[3].fixed_position, 2);
 
     REQUIRE(user_dictionary::clear_fixed_position(test::Utf8(user_path), "ni", "ni", "己"));
 
-    // With a helpcode active the caller already ordered the suggestions, so they
-    // must not be hoisted back to slots 1 and 2.
+    // With a helpcode active the caller already ordered the suggestion, so it
+    // must not be hoisted back to its default slot.
     candidates = {{"ni", "甲", 100}, {"ni", "乙", 90}, {"ni", "丙", 80}};
     candidates.insert(candidates.begin(), {"ni", "AI", 1, CandidateSource::AiSuggestion});
-    candidates.insert(candidates.begin() + 3, {"ni", "云", 1, CandidateSource::CloudSuggestion});
     user_dictionary::apply_fixed_positions(test::Utf8(user_path), "ni", candidates, false, {}, true);
     REQUIRE_EQ(candidates[0].word, std::string("AI"));
-    REQUIRE_EQ(candidates[3].word, std::string("云"));
+    REQUIRE_EQ(candidates[1].word, std::string("甲"));
 
     candidates = {{"ni", "甲", 100}, {"ni", "乙", 90}, {"ni", "丙", 80},
                   {"ni", "丁", 70},  {"ni", "戊", 60}, {"ni", "己", 50}};

@@ -1131,10 +1131,9 @@ InputSession::CloudQueryState InputSession::get_cloud_query_state() const
 
         if (state.should_query)
         {
-            // 云输入拿的是带撇号的全拼，但 ü 要换成 inputtools 认的写法：它和本地的
-            // Google 解码器一样只认 nue/lue，nve'dai'dong'wu 会被它拆成 nv + e，
-            // 「虐待动物」于是变成「女蛾黛动物」。committed_pinyin / cache_key 不受
-            // 影响，仍是双拼原串。
+            // 在线查询串是带撇号的全拼，ü 用本地 Google 解码器认的写法（nue/lue），
+            // 不用词库那一侧的 nve/lve。committed_pinyin / cache_key 不受影响，仍是
+            // 双拼原串。
             const std::string quanpin_segmentation =
                 shuangpin::normalize_input_with_delimiters(state.cache_key, shuangpin_profile_);
             state.query_text = quanpin::to_google_spelling(quanpin_segmentation);
@@ -1151,10 +1150,10 @@ InputSession::CloudQueryState InputSession::get_cloud_query_state() const
     }
 
     state.should_query = !request().normalized_input.empty();
-    // 云端要按用户看到的分词来查：手动把 qi'e'huan 分成三段，就该带着音节边界发给云接口，
-    // 否则云端自行贪心断句会当成 qie'huan（切换）。normalized_segmentation 保留了用户的手动
+    // 在线查询要按用户看到的分词来查：手动把 qi'e'huan 分成三段，查询串就该带着音节边界，
+    // 否则对端自行贪心断句会当成 qie'huan（切换）。normalized_segmentation 保留了用户的手动
     // 撇号（cut_pinyin_with_corrections 先按撇号切分），既定住了分词，也让 to_google_spelling
-    // 能逐音节把 nve / lve 换成云端认的 nue / lue 写法。分词缺失时退回裸串。
+    // 能逐音节把 nve / lve 换成 nue / lue 写法。分词缺失时退回裸串。
     const std::string &segmentation =
         request().normalized_segmentation.empty() ? request().normalized_input : request().normalized_segmentation;
     state.query_text = quanpin::to_google_spelling(segmentation);

@@ -17,7 +17,6 @@ inline bool IsUiOnlyCandidateSource(CandidateSource source)
 {
     switch (source)
     {
-    case CandidateSource::CloudSuggestion:
     case CandidateSource::AiSuggestion:
     case CandidateSource::EnglishDictionary:
     case CandidateSource::Emoji:

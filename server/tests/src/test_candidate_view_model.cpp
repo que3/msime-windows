@@ -109,13 +109,12 @@ TEST_CASE(fixed_position_candidates_get_pin_badge_visible_in_both_backends)
 {
     CandidateViewItem item;
     item.text = "你好";
-    item.badge = " cloud";
+    item.badge = " AI";
     item.fixed_position = true;
     ApplyFixedPositionBadge(item, true, "paperclip");
     // 追加而非覆盖：徽标并存时顺序稳定；候选串里固定词条整体落在蓝色 span 内。
-    REQUIRE_EQ(item.badge, std::string(" cloud \xF0\x9F\x93\x8E"));
-    REQUIRE_EQ(CandidateViewHtml(item),
-               std::string("<span style=\"color:#379AD3\">你好 cloud \xF0\x9F\x93\x8E</span>"));
+    REQUIRE_EQ(item.badge, std::string(" AI \xF0\x9F\x93\x8E"));
+    REQUIRE_EQ(CandidateViewHtml(item), std::string("<span style=\"color:#379AD3\">你好 AI \xF0\x9F\x93\x8E</span>"));
 
     // 样式枚举逐个映射，存储的是名字而不是字面 emoji
     CandidateViewItem pinned;
