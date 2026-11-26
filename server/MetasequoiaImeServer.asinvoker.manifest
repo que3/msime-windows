@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Default manifest: no UI access.
+
+  Windows only starts a UI-access executable when it carries a trusted Authenticode signature and
+  is installed in a secure location; otherwise CreateProcess fails with ERROR_ELEVATION_REQUIRED
+  (740) and ShellExecute is refused as well. This fork's Server has no trusted signature, so it
+  ships with this manifest.
+
+  Cost: the candidate window, floating toolbar and tray menu cannot enter the UI-access z-order
+  band, so they may not show above windows of elevated (high integrity, UIPI protected) hosts.
+  A build signed with a publicly trusted certificate embeds MetasequoiaImeServer.manifest instead
+  (the UiAccess switch of lcompile-release.ps1 and embed-server-manifest.ps1). Keep this file ASCII.
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+    <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+        <security>
+            <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
+                <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+            </requestedPrivileges>
+        </security>
+    </trustInfo>
+</assembly>

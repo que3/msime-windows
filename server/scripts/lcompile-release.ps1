@@ -12,7 +12,12 @@ param(
     # The Visual Studio generator wires ZERO_CHECK into every target, so a build regenerates itself
     # whenever CMakeLists.txt changes. Re-running configure up front only costs ~10s without
     # changing the result, so do it once and let ZERO_CHECK handle the rest.
-    [switch]$Reconfigure
+    [switch]$Reconfigure,
+    # Embed MetasequoiaImeServer.manifest (uiAccess="true") instead of the default
+    # MetasequoiaImeServer.asinvoker.manifest. Windows refuses to start a uiAccess executable that
+    # has no trusted Authenticode signature, so only pass this for a build that will be signed with
+    # a publicly trusted certificate; an unsigned Server built with it does not start at all.
+    [switch]$UiAccess
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -28,7 +33,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Server build failed ($LASTEXITCODE)" }
     # Keep the local SDK selection; the complete resource argument must reach mt.exe as one value.
     $binary = Join-Path $buildDirectory 'bin/Release/MetasequoiaImeServer.exe'
+    $manifestName = if ($UiAccess) { 'MetasequoiaImeServer.manifest' } else { 'MetasequoiaImeServer.asinvoker.manifest' }
     & $ManifestTool `
-        -manifest (Join-Path $projectRoot 'MetasequoiaImeServer.manifest') "-outputresource:$binary;1"
+        -manifest (Join-Path $projectRoot $manifestName) "-outputresource:$binary;1"
     if ($LASTEXITCODE -ne 0) { throw "Server manifest embedding failed ($LASTEXITCODE)" }
 } finally { Pop-Location }

@@ -125,9 +125,12 @@ HANDLE FindRunningServer(const std::wstring &expected_path)
 
 HANDLE StartServer(const std::wstring &server_path, const std::wstring &working_directory)
 {
-    // Server manifest has uiAccess=true; CreateProcess fails with ERROR_ELEVATION_REQUIRED
-    // (740). ShellExecuteEx matches Explorer double-click and succeeds when signed + under
-    // Program Files.
+    // ShellExecuteEx starts the Server whichever manifest it embeds. The default build embeds
+    // MetasequoiaImeServer.asinvoker.manifest (no uiAccess), which CreateProcess could start
+    // just as well. A build signed with a trusted certificate embeds the uiAccess manifest
+    // instead, and for that one CreateProcess fails with ERROR_ELEVATION_REQUIRED (740) while
+    // ShellExecuteEx matches an Explorer double-click and succeeds when signed + under Program
+    // Files. Keep the one path that covers both.
     SHELLEXECUTEINFOW execute_info{sizeof(execute_info)};
     execute_info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
     execute_info.lpVerb = L"open";

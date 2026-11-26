@@ -39,7 +39,14 @@ ctest --test-dir build-release -C Release --output-on-failure
 
 ## uiAccess 与 Topmost 时序
 
-`MetasequoiaImeServer.manifest` 用 `requestedExecutionLevel level="asInvoker" uiAccess="true"`，浮层才能盖在高完整性宿主之上。`uiAccess` 真正生效还依赖正确签名和安装在 Windows 认可的位置，清单、签名、安装路径是同一套发布约定。
+清单有两份，嵌哪一份由有没有受信任的签名决定：
+
+- **默认：`MetasequoiaImeServer.asinvoker.manifest`（`uiAccess="false"`）。** 本 fork 的 Server 没有公网受信任的 Authenticode 签名，而 Windows 拒绝启动没有受信任签名的 `uiAccess="true"` 程序（`CreateProcess` 报 `ERROR_ELEVATION_REQUIRED` 740，`ShellExecute` 同样被拒），所以默认构建不能带它。`scripts/lcompile-release.ps1` 和 `../scripts/ci/embed-server-manifest.ps1` 不加开关时嵌的就是这一份，后者还会读回验证。
+- **`-UiAccess`：`MetasequoiaImeServer.manifest`（`uiAccess="true"`）。** 只给用受信任证书签名、并装在 Windows 认可位置的构建用。清单、签名、安装路径是同一套发布约定，缺一样 Server 就起不来。
+
+没有 `uiAccess` 的代价：浮层进不了 uiAccess 才有的置顶层，在以管理员身份运行的窗口（高完整性、受 UIPI 保护的宿主）之上候选窗、悬浮工具栏和托盘菜单可能不显示；Server 向这类窗口发的窗口消息和模拟输入也会被 UIPI 拦下。Server 与 DLL、设置进程之间走命名管道（低完整性标签，见 `src/ipc/ipc.h`），不受影响。
+
+Watchdog、TSF DLL 和安装器都用 `ShellExecute` 拉起 Server，两份清单都能启动；不要改成 `CreateProcess`，那会让带 `uiAccess` 的签名构建起不来。
 
 进程在 `src/main.cpp:90` 设 `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`。
 

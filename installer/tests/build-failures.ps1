@@ -39,6 +39,15 @@ try {
     if ($global:MsimeManifestArguments.Count -ne 3 -or $global:MsimeManifestArguments[2] -ne "-outputresource:$binary;1") {
         throw 'Manifest resource id or path with spaces was split into separate commands'
     }
+    # The unsigned default must not request uiAccess: Windows refuses to start an unsigned uiAccess
+    # executable, so embedding the original manifest by default would ship a Server that never runs.
+    if ((Split-Path -Leaf $global:MsimeManifestArguments[1]) -ne 'MetasequoiaImeServer.asinvoker.manifest') {
+        throw "Default build embedded $($global:MsimeManifestArguments[1]) instead of the asInvoker manifest"
+    }
+    & (Join-Path $fixture 'server/scripts/lcompile-release.ps1') -ManifestTool Invoke-MsimeManifestProbe -UiAccess
+    if ((Split-Path -Leaf $global:MsimeManifestArguments[1]) -ne 'MetasequoiaImeServer.manifest') {
+        throw "-UiAccess embedded $($global:MsimeManifestArguments[1]) instead of the uiAccess manifest"
+    }
     $global:MsimeManifestExit = 31
     $rejected = $false
     try { & (Join-Path $fixture 'server/scripts/lcompile-release.ps1') -ManifestTool Invoke-MsimeManifestProbe }
@@ -49,26 +58,53 @@ try {
     # exercise the standalone CI embedding step too. This keeps the manifest-before-signing
     # contract covered without requiring a Windows SDK in this orchestration test.
     $releaseBinary = Join-Path $fixture 'server/build-release/bin/Release/MetasequoiaImeServer.exe'
-    $releaseManifest = Join-Path $fixture 'server/MetasequoiaImeServer.manifest'
     New-Item -ItemType Directory -Force (Split-Path $releaseBinary) | Out-Null
-    New-Item -ItemType Directory -Force (Split-Path $releaseManifest) | Out-Null
     [IO.File]::WriteAllText($releaseBinary, 'binary')
-    [IO.File]::WriteAllText($releaseManifest, '<assembly><trustInfo><requestedPrivileges><requestedExecutionLevel uiAccess="true" /></requestedPrivileges></trustInfo></assembly>')
+    # 两份清单：默认的不带 uiAccess（未签名的 Server 带了它就起不来），-UiAccess 才用原来那份。
+    foreach ($variant in @(
+        @{ File = 'MetasequoiaImeServer.asinvoker.manifest'; UiAccess = 'false' },
+        @{ File = 'MetasequoiaImeServer.manifest'; UiAccess = 'true' }
+    )) {
+        [IO.File]::WriteAllText((Join-Path $fixture "server/$($variant.File)"),
+            "<assembly><trustInfo><requestedPrivileges><requestedExecutionLevel uiAccess=`"$($variant.UiAccess)`" /></requestedPrivileges></trustInfo></assembly>")
+    }
     $global:MsimeManifestArguments = @()
     $global:MsimeManifestExit = 0
+    $global:MsimeEmbeddedManifest = ''
     $expectedInputResource = '-inputresource:' + $releaseBinary + ';#1'
+    # The probe stands in for mt.exe: embedding remembers which manifest was written, reading it
+    # back returns that same text, so the script's own verification runs against what it embedded.
     function global:Invoke-MsimeManifestProbe {
         $global:MsimeManifestArguments = @($args)
         $global:LASTEXITCODE = 0
+        if ($args.Count -eq 3 -and $args[0] -eq '-manifest') {
+            $global:MsimeEmbeddedManifest = [IO.File]::ReadAllText($args[1])
+        }
         if ($args.Count -eq 2 -and $args[0] -like '-inputresource:*;#1') {
             $outPath = ($args[1] -replace '^-out:', '')
-            [IO.File]::WriteAllText($outPath, '<assembly><requestedExecutionLevel uiAccess="true" /></assembly>')
+            [IO.File]::WriteAllText($outPath, $global:MsimeEmbeddedManifest)
         }
     }
     & (Join-Path $ciScripts 'embed-server-manifest.ps1') -BuildDir 'server/build-release/bin/Release' -ManifestTool Invoke-MsimeManifestProbe
     if ($global:MsimeManifestArguments.Count -ne 2 -or $global:MsimeManifestArguments[0] -ne $expectedInputResource) {
         throw 'CI manifest embedding did not verify resource 1'
     }
+    if ($global:MsimeEmbeddedManifest -notmatch 'uiAccess="false"') {
+        throw 'CI manifest embedding requested uiAccess by default; an unsigned Server would not start'
+    }
+    # 构建目录在仓库之外（短路径的 out-of-tree 构建）时传绝对路径。
+    & (Join-Path $ciScripts 'embed-server-manifest.ps1') -BuildDir (Split-Path $releaseBinary) -ManifestTool Invoke-MsimeManifestProbe -UiAccess
+    if ($global:MsimeEmbeddedManifest -notmatch 'uiAccess="true"') {
+        throw '-UiAccess did not embed the uiAccess manifest'
+    }
+    # 嵌进去的清单和开关对不上时必须失败，而不是带着错的清单去打包。
+    $rejected = $false
+    try {
+        & (Join-Path $ciScripts 'embed-server-manifest.ps1') -BuildDir 'server/build-release/bin/Release' `
+            -ManifestPath 'server/MetasequoiaImeServer.manifest' -ManifestTool Invoke-MsimeManifestProbe
+    }
+    catch { $rejected = $_.Exception.Message -match 'uiAccess=true, expected uiAccess=false' }
+    if (-not $rejected) { throw 'A uiAccess manifest was accepted for the default (unsigned) build' }
     Remove-Item Function:/cmake
     # Each installer entry must stop before staging/signing when the Server build fails.
     [IO.File]::WriteAllText((Join-Path $fixture 'windows/scripts/lcompile-release-both.ps1'), '# successful synthetic component build')
@@ -91,6 +127,6 @@ try {
 } finally {
     Set-Location $originalLocation
     Remove-Item Function:/cmake, Function:/Invoke-MsimeManifestProbe -ErrorAction SilentlyContinue
-    Remove-Variable MsimeBuildCalls, MsimeFailAt, MsimeManifestExit, MsimeManifestArguments -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable MsimeBuildCalls, MsimeFailAt, MsimeManifestExit, MsimeManifestArguments, MsimeEmbeddedManifest -Scope Global -ErrorAction SilentlyContinue
     if (Test-Path $fixture) { Remove-Item $fixture -Recurse -Force }
 }

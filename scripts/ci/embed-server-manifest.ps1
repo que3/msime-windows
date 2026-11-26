@@ -1,19 +1,39 @@
-# Embed the Server's uiAccess manifest before the binary is uploaded or signed.
-# Authenticode signs the exact PE bytes, so this must run before sign-binaries.ps1.
+# Embed the Server's application manifest before the binary is packaged or signed.
+# Authenticode signs the exact PE bytes, so this must run before any signing step.
+#
+# Default: MetasequoiaImeServer.asinvoker.manifest (uiAccess="false"). Windows refuses to start a
+# uiAccess="true" executable that does not carry a trusted signature, and this fork's Server has none,
+# so the unsigned build has to ship without it or it never starts.
+# -UiAccess: the original MetasequoiaImeServer.manifest (uiAccess="true"), for builds that are signed
+# with a publicly trusted certificate and installed under Program Files.
 [CmdletBinding()]
 param(
+    # Relative to the repository root, or absolute (an out-of-tree build directory).
     [string]$BuildDir = 'server/build-release/bin/Release',
-    [string]$ManifestPath = 'server/MetasequoiaImeServer.manifest',
-    [string]$ManifestTool
+    # Defaults to the manifest selected by -UiAccess; relative to the repository root, or absolute.
+    [string]$ManifestPath,
+    [string]$ManifestTool,
+    [switch]$UiAccess
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$buildRoot = (Resolve-Path (Join-Path $repoRoot $BuildDir)).Path
+function Resolve-RepoPath([string]$Path) {
+    if ([IO.Path]::IsPathRooted($Path)) { return (Resolve-Path -LiteralPath $Path).Path }
+    return (Resolve-Path (Join-Path $repoRoot $Path)).Path
+}
+
+if ([string]::IsNullOrWhiteSpace($ManifestPath)) {
+    $ManifestPath = if ($UiAccess) { 'server/MetasequoiaImeServer.manifest' }
+                    else { 'server/MetasequoiaImeServer.asinvoker.manifest' }
+}
+$expectedUiAccess = if ($UiAccess) { 'true' } else { 'false' }
+
+$buildRoot = Resolve-RepoPath $BuildDir
 $binary = Join-Path $buildRoot 'MetasequoiaImeServer.exe'
-$manifest = (Resolve-Path (Join-Path $repoRoot $ManifestPath)).Path
+$manifest = Resolve-RepoPath $ManifestPath
 
 if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
     throw "Server binary not found: $binary"
@@ -51,10 +71,14 @@ try {
         throw "Server manifest verification failed ($LASTEXITCODE)"
     }
     $embedded = Get-Content -LiteralPath $probe -Raw
-    if ($embedded -notmatch 'uiAccess\s*=\s*["'']true["'']') {
-        throw 'Embedded Server manifest does not enable uiAccess.'
+    $found = [regex]::Match($embedded, '<requestedExecutionLevel\b[^>]*\buiAccess\s*=\s*["''](\w+)["'']')
+    if (-not $found.Success) {
+        throw 'Embedded Server manifest has no requestedExecutionLevel with a uiAccess attribute.'
     }
-    Write-Host 'Verified embedded Server manifest: uiAccess=true.'
+    if ($found.Groups[1].Value -ne $expectedUiAccess) {
+        throw "Embedded Server manifest has uiAccess=$($found.Groups[1].Value), expected uiAccess=$expectedUiAccess."
+    }
+    Write-Host "Verified embedded Server manifest: uiAccess=$expectedUiAccess."
 }
 finally {
     Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
