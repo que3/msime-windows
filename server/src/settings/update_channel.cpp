@@ -2,6 +2,8 @@
 
 #include "utils/common_utils.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -15,7 +17,73 @@ namespace
 // 主版本只接受数字段；预发布标签是第一个 '-' 之后的全部内容，'+' 之后视为构建元数据和
 // 版本比较无关，直接丢掉。允许前导的 v/V，因为标签和安装包名都这么写。
 constexpr char kVersionPattern[] = R"(^\s*[vV]?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$)";
-constexpr char kTagPattern[] = R"(^https://github\.com/metasequoiaime/[\w.-]+/releases/tag/([\w.+-]+)$)";
+constexpr char kInstallerNamePattern[] = R"(^MetasequoiaIME_Setup_v[\w.-]+\.exe$)";
+constexpr char kTagCharacters[] = R"([\w.+-]+)";
+
+// 把一段字面文本转成正则里的字面量：仓库名里有 '.' 和 '-'。
+std::string EscapeRegex(const std::string &literal)
+{
+    std::string escaped;
+    escaped.reserve(literal.size() * 2);
+    for (const char ch : literal)
+    {
+        if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_')
+            escaped.push_back('\\');
+        escaped.push_back(ch);
+    }
+    return escaped;
+}
+
+// https://github.com/<owner>/<repo> 的正则前缀。GitHub 不区分 owner/repo 的大小写，而 API
+// 返回的是仓库当前的规范写法，所以匹配时用 icase，不把锁死大小写当成安全措施。
+std::string RepositoryUrlPattern()
+{
+    return R"(https://github\.com/)" + EscapeRegex(kReleaseRepositorySlug);
+}
+
+bool JsonString(const nlohmann::json &object, const char *key, std::string &value)
+{
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_string())
+        return false;
+    value = it->get<std::string>();
+    return true;
+}
+
+// 可选的布尔字段：缺失按 fallback，类型不对返回 false 让调用方判整条数据无效。
+bool JsonOptionalBool(const nlohmann::json &object, const char *key, bool fallback, bool &value)
+{
+    const auto it = object.find(key);
+    if (it == object.end() || it->is_null())
+    {
+        value = fallback;
+        return true;
+    }
+    if (!it->is_boolean())
+        return false;
+    value = it->get<bool>();
+    return true;
+}
+
+// "sha256:<64 位十六进制>" → 小写十六进制；别的算法、别的形状返回空串。
+std::string Sha256FromDigest(const std::string &digest)
+{
+    static const std::regex pattern(R"(^sha256:([0-9A-Fa-f]{64})$)");
+    std::smatch match;
+    if (!std::regex_match(digest, match, pattern))
+        return {};
+    std::string hex = match[1].str();
+    std::transform(hex.begin(), hex.end(), hex.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return hex;
+}
+
+bool EqualsIgnoreCase(const std::string &left, const std::string &right)
+{
+    return left.size() == right.size() &&
+           std::equal(left.begin(), left.end(), right.begin(),
+                      [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); });
+}
 
 bool SplitPrerelease(const std::string &prerelease, std::vector<std::string> &identifiers)
 {
@@ -200,13 +268,134 @@ const char *ChannelNameOf(const std::string &version)
     return parsed.kind == Kind::Nightly ? "nightly" : "release";
 }
 
+std::string RepositoryUrl()
+{
+    return std::string("https://github.com/") + kReleaseRepositorySlug;
+}
+
+std::string ReleasesPageUrl()
+{
+    return RepositoryUrl() + "/releases";
+}
+
+std::string LatestReleaseApiUrl()
+{
+    return std::string("https://api.github.com/repos/") + kReleaseRepositorySlug + "/releases/latest";
+}
+
 std::string TagFromReleaseUrl(const std::string &url)
 {
-    static const std::regex pattern(kTagPattern);
+    static const std::regex pattern("^" + RepositoryUrlPattern() + "/releases/tag/(" + kTagCharacters + ")$",
+                                    std::regex::icase);
     std::smatch match;
     if (!std::regex_match(url, match, pattern))
         return {};
     return match[1].str();
+}
+
+bool IsInstallerName(const std::string &name)
+{
+    static const std::regex pattern(kInstallerNamePattern, std::regex::icase);
+    return name.size() <= 120 && std::regex_match(name, pattern);
+}
+
+bool IsReleaseAssetUrl(const std::string &url, const std::string &tag, const std::string &asset_name)
+{
+    static const std::regex pattern(
+        "^" + RepositoryUrlPattern() + "/releases/download/(" + kTagCharacters + R"()/([^/?#]+)$)", std::regex::icase);
+    std::smatch match;
+    // 仓库部分大小写不敏感，tag 与文件名必须逐字一致。
+    return !tag.empty() && !asset_name.empty() && std::regex_match(url, match, pattern) && match[1].str() == tag &&
+           match[2].str() == asset_name;
+}
+
+ReleaseStatus ResolveLatestRelease(const std::string &body, const Version &current, ReleaseCandidate &candidate)
+{
+    candidate = ReleaseCandidate{};
+    if (!current.valid)
+        return ReleaseStatus::Invalid;
+    const nlohmann::json release = nlohmann::json::parse(body, nullptr, false);
+    if (!release.is_object())
+        return ReleaseStatus::Invalid;
+
+    // latest 接口本来就不返回草稿和预发布；哪天有人把地址换成 releases 列表的第一项，
+    // 这两个标志就是唯一的防线。
+    bool draft = false;
+    bool prerelease = false;
+    if (!JsonOptionalBool(release, "draft", false, draft) ||
+        !JsonOptionalBool(release, "prerelease", false, prerelease) || draft || prerelease)
+    {
+        return ReleaseStatus::Invalid;
+    }
+
+    std::string tag;
+    std::string release_url;
+    if (!JsonString(release, "tag_name", tag) || !JsonString(release, "html_url", release_url))
+        return ReleaseStatus::Invalid;
+    Version latest;
+    // Parse 会拒绝 -beta 这类不属于任何通道的标签；nightly / dev 的 tag 也不是正式发布。
+    if (!Parse(tag, latest) || !latest.valid || latest.kind != Kind::Release)
+        return ReleaseStatus::Invalid;
+    // 发布页必须是本仓库的、且就是这个 tag 的页面，避免响应里塞一个任意地址让用户去点。
+    if (TagFromReleaseUrl(release_url) != tag)
+        return ReleaseStatus::Invalid;
+
+    // 正式版与正式版按完整规则比；dev / nightly 只比数字段，同号的正式版不算「更新」。
+    Version baseline = current;
+    if (baseline.kind != Kind::Release)
+    {
+        baseline.prerelease.clear();
+        baseline.label.clear();
+    }
+    if (Compare(latest, baseline) <= 0)
+        return ReleaseStatus::UpToDate;
+
+    candidate.version = latest.text;
+    candidate.tag = tag;
+    candidate.release_url = release_url;
+
+    const auto assets = release.find("assets");
+    if (assets == release.end() || !assets->is_array())
+        return ReleaseStatus::Available;
+    // 同一个 Release 上可能还挂着轻量包、带符号的包；自动更新只要完整包，它的名字是确定的。
+    const std::string expected_name = "MetasequoiaIME_Setup_v" + latest.text + ".exe";
+    const nlohmann::json *chosen = nullptr;
+    for (const nlohmann::json &asset : *assets)
+    {
+        std::string name;
+        if (!asset.is_object() || !JsonString(asset, "name", name) || !IsInstallerName(name))
+            continue;
+        if (EqualsIgnoreCase(name, expected_name))
+        {
+            chosen = &asset;
+            break;
+        }
+        if (chosen == nullptr)
+            chosen = &asset;
+    }
+    if (chosen == nullptr)
+        return ReleaseStatus::Available;
+
+    std::string name;
+    std::string url;
+    JsonString(*chosen, "name", name);
+    if (!JsonString(*chosen, "browser_download_url", url) || !IsReleaseAssetUrl(url, tag, name))
+        return ReleaseStatus::Available;
+    candidate.installer_name = name;
+    candidate.installer_url = url;
+    std::string digest;
+    if (JsonString(*chosen, "digest", digest))
+        candidate.installer_sha256 = Sha256FromDigest(digest);
+    const auto size = chosen->find("size");
+    if (size != chosen->end() && size->is_number_unsigned())
+        candidate.installer_size = size->get<std::uint64_t>();
+    return ReleaseStatus::Available;
+}
+
+bool CanAutoDownload(const ReleaseCandidate &candidate)
+{
+    return !candidate.installer_name.empty() && !candidate.installer_url.empty() &&
+           candidate.installer_sha256.size() == 64;
 }
 
 std::filesystem::path InstallerDirectory(const std::string &version)

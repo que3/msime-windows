@@ -213,6 +213,8 @@ set(TEST_SOURCE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_lattice_model.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_network_proxy.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_update_download.cpp"
+    # 版本通道判定与「GitHub Release JSON → 更新候选」的映射，纯函数，不联网。
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_update_channel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_dictionary_replay_non_ascii_path.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_skin_catalog_non_ascii_path.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_skin_catalog_colors.cpp"

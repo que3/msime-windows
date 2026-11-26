@@ -9,9 +9,6 @@
 #include "utils/network_proxy.h"
 
 #include <Windows.h>
-#include <winhttp.h>
-
-#include <nlohmann/json.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -25,8 +22,6 @@ namespace update_check
 {
 namespace
 {
-constexpr char kManifestUrl[] = "https://msime.app/update.json";
-
 std::mutex &Mutex()
 {
     static std::mutex mutex;
@@ -128,118 +123,15 @@ std::wstring Widen(const std::string &text)
     return wide;
 }
 
-// GET 一个文本地址。成功返回 true。与其它联网路径一致地走用户配置的代理。
-bool HttpGetText(const std::string &url, std::string &body)
-{
-    const std::wstring wide = Widen(url);
-    URL_COMPONENTS parts{sizeof(parts)};
-    wchar_t host[256]{};
-    wchar_t path[2048]{};
-    parts.lpszHostName = host;
-    parts.dwHostNameLength = static_cast<DWORD>(std::size(host));
-    parts.lpszUrlPath = path;
-    parts.dwUrlPathLength = static_cast<DWORD>(std::size(path));
-    if (!WinHttpCrackUrl(wide.c_str(), 0, 0, &parts))
-        return false;
-
-    HINTERNET session = NetworkProxy::OpenWinHttpSession(L"MetasequoiaImeServer/1.0");
-    if (!session)
-        return false;
-    WinHttpSetTimeouts(session, 10000, 10000, 10000, 10000);
-    HINTERNET connection = WinHttpConnect(session, host, parts.nPort, 0);
-    HINTERNET request =
-        connection
-            ? WinHttpOpenRequest(connection, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                 parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
-            : nullptr;
-    if (request)
-    {
-        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-        WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
-    }
-    DWORD status = 0;
-    DWORD status_size = sizeof(status);
-    const bool ok = request &&
-                    WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-                    WinHttpReceiveResponse(request, nullptr) &&
-                    WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size, WINHTTP_NO_HEADER_INDEX) &&
-                    status == HTTP_STATUS_OK;
-    if (ok)
-    {
-        DWORD available = 0;
-        while (WinHttpQueryDataAvailable(request, &available) && available > 0 && body.size() < 1024 * 1024)
-        {
-            std::string chunk(available, '\0');
-            DWORD read = 0;
-            if (!WinHttpReadData(request, chunk.data(), available, &read) || read == 0)
-                break;
-            body.append(chunk.data(), read);
-        }
-    }
-    if (request)
-        WinHttpCloseHandle(request);
-    if (connection)
-        WinHttpCloseHandle(connection);
-    WinHttpCloseHandle(session);
-    return ok;
-}
-
 struct Candidate
 {
     std::string version; // 规范化后的版本号，用来命名目录
     std::string release_url;
     std::string installer;
+    std::string installer_url;
     std::string sha256;
     bool signed_installer = false;
 };
-
-// 解析清单并与当前版本比对。任何一处不合法都判为「没有更新」，不让一条坏数据变成下载。
-bool ResolveCandidate(const std::string &body, const update_channel::Version &current, Candidate &candidate)
-{
-    const nlohmann::json manifest = nlohmann::json::parse(body, nullptr, false);
-    if (!manifest.is_object() || !manifest.contains("version") || !manifest["version"].is_string() ||
-        !manifest.contains("releaseUrl") || !manifest["releaseUrl"].is_string())
-    {
-        return false;
-    }
-    const std::string raw_version = manifest["version"].get<std::string>();
-    const std::string release_url = manifest["releaseUrl"].get<std::string>();
-
-    update_channel::Version latest;
-    if (!update_channel::Parse(raw_version, latest) || !latest.valid)
-        return false;
-    // 通道必须一致：正式版只跟正式版比。dev 与 nightly 在调用前就已被挡掉。
-    if (latest.kind != update_channel::Kind::Release || current.kind != update_channel::Kind::Release)
-        return false;
-    if (update_channel::Compare(latest, current) <= 0)
-        return false;
-
-    // 发布页地址必须指向本仓库，且 tag 与版本号对得上，避免清单里塞一个任意地址。
-    const std::string tag = update_channel::TagFromReleaseUrl(release_url);
-    if (tag.empty())
-        return false;
-    update_channel::Version from_tag;
-    if (!update_channel::Parse(tag, from_tag) || update_channel::Compare(from_tag, latest) != 0)
-        return false;
-
-    candidate.version = latest.text;
-    candidate.release_url = release_url;
-    // value() 在键存在但类型不对时会抛 type_error，轮询线程没有捕获就会
-    // std::terminate。先把可选字段的类型挡掉，坏清单当成「没有更新」。
-    if ((manifest.contains("installerName") && !manifest["installerName"].is_string()) ||
-        (manifest.contains("installerSha256") && !manifest["installerSha256"].is_string()) ||
-        (manifest.contains("signed") && !manifest["signed"].is_boolean()))
-    {
-        return false;
-    }
-    candidate.installer = manifest.value("installerName", std::string());
-    candidate.sha256 = manifest.value("installerSha256", std::string());
-    // 清单写明 signed=true 时还要过 Authenticode。缺省按未声明处理，
-    // 不因为字段缺失就把没签名的包拦下来。
-    candidate.signed_installer = manifest.value("signed", false);
-    return true;
-}
 
 bool IsNewerThan(const std::string &version, const update_channel::Version &current)
 {
@@ -290,7 +182,7 @@ void PollLoop()
         }
         catch (...)
         {
-            // 清单或文件系统里出现没预料到的异常时，别让轮询线程整个死掉，
+            // 发布信息或文件系统里出现没预料到的异常时，别让轮询线程整个死掉，
             // 也别把 Running 永远留在 true。
             std::lock_guard lock(Mutex());
             Running() = false;
@@ -323,7 +215,7 @@ void CheckOnce()
         Running() = false;
     };
 
-    // 只有正式版参与。dev 与 nightly 的清单不由官网提供，版本比较也没有意义。
+    // 只有正式版参与。GitHub 的 latest 只指向正式发布，dev 与 nightly 没有可比的版本。
     update_channel::Version current;
     if (!update_channel::Parse(CurrentVersion(), current) || !current.valid ||
         !update_channel::SupportsAutoUpdate(current) || current.kind != update_channel::Kind::Release)
@@ -341,31 +233,41 @@ void CheckOnce()
         return;
     }
 
-    // 缓存穿透：加一个时间戳，免得 CDN 一直返回旧清单。
-    const long long stamp = std::chrono::system_clock::now().time_since_epoch().count();
     std::string body;
-    if (!HttpGetText(std::string(kManifestUrl) + "?t=" + std::to_string(stamp), body))
+    if (!native_settings::update_download::FetchLatestRelease(body))
     {
-        DIAG_LOGF(L"[update] manifest request failed current={}", Widen(CurrentVersion()));
+        DIAG_LOGF(L"[update] release request failed current={}", Widen(CurrentVersion()));
         done();
         return;
     }
 
+    update_channel::ReleaseCandidate release;
+    const update_channel::ReleaseStatus status = update_channel::ResolveLatestRelease(body, current, release);
+    if (status != update_channel::ReleaseStatus::Available)
+    {
+        DIAG_LOGF(L"[update] no update current={} reason={}", Widen(CurrentVersion()),
+                  status == update_channel::ReleaseStatus::UpToDate ? L"up_to_date" : L"release_rejected");
+        done();
+        return;
+    }
+    DIAG_LOGF(L"[update] release latest={} current={}", Widen(release.version), Widen(CurrentVersion()));
+    // 没有安装包资产或资产没有 SHA256 digest：后台不下载也不弹窗，用户在关于页点
+    // 「检查更新」时会看到新版本并被引到发布页。
+    if (!update_channel::CanAutoDownload(release) ||
+        !native_settings::update_download::IsSha256Hex(release.installer_sha256))
+    {
+        DIAG_LOGF(L"[update] release not downloadable latest={} reason={}", Widen(release.version),
+                  release.installer_name.empty() ? L"no_installer_asset" : L"no_sha256_digest");
+        done();
+        return;
+    }
     Candidate candidate;
-    if (!ResolveCandidate(body, current, candidate))
-    {
-        DIAG_LOGF(L"[update] manifest rejected current={}", Widen(CurrentVersion()));
-        done();
-        return;
-    }
-    DIAG_LOGF(L"[update] manifest latest={} current={}", Widen(candidate.version), Widen(CurrentVersion()));
-    if (!native_settings::update_download::IsInstallerName(candidate.installer) ||
-        !native_settings::update_download::IsSha256Hex(candidate.sha256))
-    {
-        DIAG_LOGF(L"[update] manifest rejected latest={} reason=installer_fields", Widen(candidate.version));
-        done();
-        return;
-    }
+    candidate.version = release.version;
+    candidate.release_url = release.release_url;
+    candidate.installer = release.installer_name;
+    candidate.installer_url = release.installer_url;
+    candidate.sha256 = release.installer_sha256;
+    candidate.signed_installer = release.signed_installer;
     if (ReadFailedVersion() == candidate.version && ReadFailedDigest() == candidate.sha256)
     {
         // 这一版的签名校验失败过。再下一遍同样会失败，保留 Failed 进度让设置页
@@ -388,6 +290,7 @@ void CheckOnce()
         native_settings::update_download::Request request;
         request.current_version = CurrentVersion();
         request.release_url = candidate.release_url;
+        request.installer_url = candidate.installer_url;
         request.installer_name = candidate.installer;
         request.installer_sha256 = candidate.sha256;
         request.directory = directory;

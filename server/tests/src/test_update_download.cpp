@@ -2,6 +2,7 @@
 #include "tests/includes/test_utf8_path.h"
 
 #include "settings/native/native_settings_update_download.h"
+#include "settings/update_channel.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -9,12 +10,26 @@
 #include <string>
 #include <vector>
 
+namespace
+{
+// 地址从仓库常量拼，换仓库时这些用例不用改。
+std::string ReleasePage(const std::string &tag)
+{
+    return update_channel::RepositoryUrl() + "/releases/tag/" + tag;
+}
+
+std::string AssetUrl(const std::string &tag, const std::string &name)
+{
+    return update_channel::RepositoryUrl() + "/releases/download/" + tag + "/" + name;
+}
+} // namespace
+
 TEST_CASE(update_download_rejects_installer_names_it_would_never_write)
 {
     using native_settings::update_download::IsInstallerName;
     REQUIRE(IsInstallerName("MetasequoiaIME_Setup_v0.11.1.exe"));
     REQUIRE(IsInstallerName("MetasequoiaIME_Setup_v0.11.1-dev.20261010.d1adf7df7682.exe"));
-    // 只要不是这个名字形状，就说明清单不可信，不下载。
+    // 只要不是这个名字形状，就说明发布信息不可信，不下载。
     REQUIRE(!IsInstallerName("setup.exe"));
     REQUIRE(!IsInstallerName("MetasequoiaIME_Setup_v0.11.1.exe.part"));
     REQUIRE(!IsInstallerName("MetasequoiaIME_Setup_v0.11.1.zip"));
@@ -29,28 +44,56 @@ TEST_CASE(update_download_rejects_bad_digests_before_touching_the_network)
     REQUIRE(IsSha256Hex("321b09fab2c86c1072ae35e56158d8616698af2416a8a0ffbed6dafecb6f2a38"));
     REQUIRE(!IsSha256Hex(std::string(63, 'a')));
     REQUIRE(!IsSha256Hex(std::string(65, 'a')));
-    // 大写不接受：清单一直是小写，大小写混用说明来源变了。
+    // 大写不接受：摘要在映射发布信息时已经统一成小写，这里出现大写说明来源不对。
     REQUIRE(!IsSha256Hex(std::string(64, 'A')));
     REQUIRE(!IsSha256Hex(std::string(64, 'g')));
     REQUIRE(!IsSha256Hex(""));
 }
 
-TEST_CASE(update_download_builds_github_first_then_the_mirror)
+TEST_CASE(update_download_only_uses_the_release_asset_itself)
 {
     using namespace native_settings::update_download;
-    const std::string release = "https://github.com/metasequoiaime/MSIME-Windows/releases/tag/v0.11.1";
-    const std::vector<std::string> channels = ChannelUrls(release, "MetasequoiaIME_Setup_v0.11.1.exe");
-    REQUIRE_EQ(channels.size(), size_t{2});
-    REQUIRE_EQ(channels[0], std::string("https://github.com/metasequoiaime/MSIME-Windows/releases/download/v0.11.1/"
-                                        "MetasequoiaIME_Setup_v0.11.1.exe"));
-    REQUIRE_EQ(channels[1], "https://dl.msime.app/gh/" + channels[0]);
+    const std::string name = "MetasequoiaIME_Setup_v0.11.1.exe";
+    const std::string release = ReleasePage("v0.11.1");
+    const std::string asset = AssetUrl("v0.11.1", name);
+    // 只有一条通道：资产自己的下载地址。没有镜像。
+    const std::vector<std::string> channels = ChannelUrls(release, asset, name);
+    REQUIRE_EQ(channels.size(), size_t{1});
+    REQUIRE_EQ(channels[0], asset);
+    REQUIRE(channels[0].find("msime.app") == std::string::npos);
 
     // 不是本仓库的发布页地址时不产生任何通道，调用方据此报错而不是乱下。
-    REQUIRE(
-        ChannelUrls("https://github.com/other/repo/releases/tag/v1.0.0", "MetasequoiaIME_Setup_v1.0.0.exe").empty());
-    REQUIRE(ChannelUrls("https://msime.app/download/", "MetasequoiaIME_Setup_v1.0.0.exe").empty());
+    REQUIRE(ChannelUrls("https://github.com/other/repo/releases/tag/v0.11.1", asset, name).empty());
+    REQUIRE(ChannelUrls("https://msime.app/download/", asset, name).empty());
+    // 下载地址必须是那个 tag 下的同名资产：别的 tag、别的仓库、别的主机都不行。
+    REQUIRE(ChannelUrls(release, AssetUrl("v0.11.0", name), name).empty());
+    REQUIRE(ChannelUrls(release, "https://github.com/other/repo/releases/download/v0.11.1/" + name, name).empty());
+    REQUIRE(ChannelUrls(release, "https://dl.msime.app/gh/" + asset, name).empty());
+    REQUIRE(ChannelUrls(release, "", name).empty());
     // 安装包名不合法时同样不产生通道。
-    REQUIRE(ChannelUrls(release, "setup.exe").empty());
+    REQUIRE(ChannelUrls(release, AssetUrl("v0.11.1", "setup.exe"), "setup.exe").empty());
+}
+
+TEST_CASE(update_download_refuses_asset_urls_outside_the_release_before_touching_the_network)
+{
+    using namespace native_settings::update_download;
+    Request request;
+    request.current_version = "0.11.0";
+    request.release_url = ReleasePage("v0.11.1");
+    request.installer_name = "MetasequoiaIME_Setup_v0.11.1.exe";
+    request.installer_sha256 = std::string(64, 'a');
+    request.directory = test::TempRoot() / L"update-download-foreign";
+
+    // 摘要齐全也不行：下载地址不属于这次发布，一次网络请求都不发。
+    for (const std::string &url : {std::string(), std::string("https://example.com/MetasequoiaIME_Setup_v0.11.1.exe"),
+                                   AssetUrl("v0.11.0", request.installer_name)})
+    {
+        request.installer_url = url;
+        const Result result = Download(request);
+        REQUIRE(result.outcome == Outcome::Failed);
+        REQUIRE(result.attempts.empty());
+        REQUIRE(!result.message.empty());
+    }
 }
 
 TEST_CASE(update_download_parses_content_range_for_resume)
@@ -92,8 +135,9 @@ TEST_CASE(update_download_refuses_to_start_without_a_digest)
     using namespace native_settings::update_download;
     Request request;
     request.current_version = "0.11.1";
-    request.release_url = "https://github.com/metasequoiaime/MSIME-Windows/releases/tag/v0.11.1";
+    request.release_url = ReleasePage("v0.11.1");
     request.installer_name = "MetasequoiaIME_Setup_v0.11.1.exe";
+    request.installer_url = AssetUrl("v0.11.1", request.installer_name);
     request.directory = test::TempRoot() / L"update-download-unit";
 
     // 没有摘要：直接失败，一次网络请求都不发。
@@ -114,13 +158,13 @@ TEST_CASE(update_download_only_runs_on_release_builds)
 {
     using native_settings::update_download::IsReleaseVersion;
 
-    // 正式版放行。发布页的 tag 带 v，清单里的 version 字段两种写法都出现过。
+    // 正式版放行。发布页的 tag 带 v，本机版本号不带，两种写法都要认。
     REQUIRE(IsReleaseVersion("0.11.1"));
     REQUIRE(IsReleaseVersion("v0.11.1"));
     REQUIRE(IsReleaseVersion("V0.11.1"));
     REQUIRE(IsReleaseVersion(" 0.11.1 "));
 
-    // nightly 与 dev 构建一律不下载：厂商不给它们的清单，版本号也每天变。
+    // nightly 与 dev 构建一律不下载：latest 只指向正式发布，它们的版本号也每天变。
     REQUIRE(!IsReleaseVersion("0.11.1-dev.20261010.d1adf7df7682"));
     REQUIRE(!IsReleaseVersion("0.11.1-nightly.20261010.d1adf7df7682"));
     REQUIRE(!IsReleaseVersion("0.11.1-beta.3"));
@@ -138,8 +182,9 @@ TEST_CASE(update_download_refuses_nightly_builds_before_touching_the_network)
     using namespace native_settings::update_download;
     Request request;
     request.current_version = "0.11.1-nightly.20261010.d1adf7df7682";
-    request.release_url = "https://github.com/metasequoiaime/MSIME-Windows/releases/tag/0.11.1";
+    request.release_url = ReleasePage("0.11.1");
     request.installer_name = "MetasequoiaIME_Setup_v0.11.1.exe";
+    request.installer_url = AssetUrl("0.11.1", request.installer_name);
     request.installer_sha256 = std::string(64, 'a');
     request.directory = test::TempRoot() / L"update-download-nightly";
 

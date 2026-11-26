@@ -1,14 +1,14 @@
 #pragma once
 
-// 更新安装包的下载与校验。关于页点「检查更新」发现新版本后，先取清单里的
-// installerSha256，再按下面的通道顺序把安装包拉到临时目录，校验通过才交给调用方
-// 去问用户装不装。
+// 更新安装包的下载与校验。关于页点「检查更新」发现新版本后，先从 GitHub Releases API
+// 取到安装包资产的下载地址与 SHA256（见 update_channel::ResolveLatestRelease），再把安装包
+// 拉到临时目录，校验通过才交给调用方去问用户装不装。
 //
-// 通道顺序固定为 GitHub 官方在前、国内镜像在后。镜像只是加速与兜底，不保证新版本
-// 一发就缓存到（它按需回源），所以 404 单独处理：直接换下一条，不占重试次数。
+// 下载通道只有一条：本仓库 Release 上那个资产的 browser_download_url。没有镜像，也不访问
+// 任何别的主机（GitHub 自己会把资产 302 到它的 CDN）。通道仍按列表处理，404 单独判：
+// 资产不存在时重试同一条不会有不同结果，直接结束，不占重试次数。
 //
-// 安装包下载只在正式版上开放。nightly 与 dev 构建不下载：nightly 的清单不由官网提供
-// （msime-web 只认 MAJOR.MINOR.PATCH 的 tag，固定 tag「nightly」解析不出可比版本），
+// 安装包下载只在正式版上开放。nightly 与 dev 构建不下载：GitHub 的 latest 只指向正式发布，
 // dev 构建的版本号每天变，比较结果没有意义。见 IsReleaseVersion。
 //
 // 每条通道每轮最多试 3 次，最多两轮。失败后从已经落盘的字节继续，用 Range 续传；
@@ -36,7 +36,7 @@ namespace native_settings::update_download
 enum class Outcome
 {
     Ok,
-    // 服务器说没有这个包。镜像通常是还没缓存到新版本。
+    // 服务器说没有这个包（资产被删掉或改了名）。
     NotFound,
     // 网络、超时、状态码异常。
     Failed,
@@ -79,8 +79,10 @@ struct Request
     // 本机版本号。只有正式版会下载安装包，nightly 与 dev 构建在这里被挡掉，
     // 见 IsReleaseVersion。
     std::string current_version;
-    // 发布页地址，用来推资产的下载地址；安装包名与摘要来自清单。
+    // 发布页地址（html_url）、安装包资产的下载地址（browser_download_url）、资产名与摘要，
+    // 都来自 update_channel::ResolveLatestRelease。下载地址必须是发布页那个 tag 下的同名资产。
     std::string release_url;
+    std::string installer_url;
     std::string installer_name;
     std::string installer_sha256;
     // 落盘目录（会在这里建 installer_name 与临时文件）。
@@ -102,11 +104,19 @@ struct Request
 // 线程安全：只依赖配置里的代理设置，不在内部保存任何跨调用的状态。
 Result Download(const Request &request);
 
-// 通道地址：GitHub 官方 → 国内镜像。release_url 不是本仓库的 releases/tag 形式
-// 时返回空。
-std::vector<std::string> ChannelUrls(const std::string &release_url, const std::string &installer_name);
+// 通道地址：只有资产自己的下载地址这一条。release_url 不是本仓库的 releases/tag 形式、
+// installer_url 不是那个 tag 下名为 installer_name 的资产、或安装包名不合法时返回空，
+// 调用方据此报错而不是乱下。
+std::vector<std::string> ChannelUrls(const std::string &release_url, const std::string &installer_url,
+                                     const std::string &installer_name);
 
-// 清单里的 installerSha256 是否合法：64 个小写十六进制字符。
+// 取本仓库最新正式发布的元数据：GET update_channel::LatestReleaseApiUrl()，带 GitHub API
+// 要求的 User-Agent 与 Accept 头，走用户配置的代理。成功（HTTP 200）返回 true，body 是
+// 响应的 JSON 文本，交给 update_channel::ResolveLatestRelease 解析。会阻塞，调用方必须在
+// 后台线程上跑。这是更新检查唯一的元数据请求，Server 的后台轮询和关于页的「检查更新」共用。
+bool FetchLatestRelease(std::string &body);
+
+// 安装包摘要是否合法：64 个小写十六进制字符。
 bool IsSha256Hex(const std::string &text);
 
 // 解析 206 响应的 Content-Range：`bytes 123-456/789`。start 是这段数据的起点，
@@ -144,8 +154,8 @@ bool OpenVerifiedInstaller(const std::filesystem::path &path, const std::string 
 // 立即关闭 file。两个句柄的所有权都转给这个函数。
 void HoldInstallerUntilExit(HANDLE file, HANDLE process);
 
-// 核对安装包的 Authenticode 签名和信任链。清单写明 signed=true 时在启动前调用。
-// 摘要已经钉住了字节，这一步额外保证发布出去的包确实带有效签名、没被剥掉。
+// 核对安装包的 Authenticode 签名和信任链。只在发布包带受信任签名时
+// （update_channel::kReleasesAreSigned）才在启动前调用；本 fork 的包没有签名，完整性只靠摘要。
 SignatureCheck VerifyAuthenticode(const std::filesystem::path &path);
 
 // 本次进程独占的安装包文件名：MetasequoiaIME_Setup_v0.11.1.exe.<pid>-<计数>.part。

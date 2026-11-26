@@ -4,10 +4,12 @@
 // 都不影响它，下载也就不会因为关窗口中断。
 //
 // 一次探测：
-//   1. 本机版本必须是正式版（update_channel::SupportsAutoUpdate），否则连清单都不请求；
+//   1. 本机版本必须是正式版（update_channel::SupportsAutoUpdate），否则什么都不请求；
 //   2. 已经装上的版本不再需要安装包：清掉 updates/ 下不比本机新的版本目录和「等待安装」状态；
-//   3. 读配置 appearance.auto_download_update，关着就到此为止；
-//   4. GET https://msime.app/update.json，版本必须同通道且比当前新；
+//   3. 读配置 appearance.auto_download_update（默认关），关着就到此为止——不开这个开关，
+//      Server 不会为更新发出任何网络请求，只有用户在关于页点「检查更新」才会联网；
+//   4. GET GitHub Releases API 的 releases/latest（仓库见 update_channel::kReleaseRepositorySlug），
+//      版本必须是正式版且比当前新，安装包资产必须带 SHA256 digest；
 //   5. 已有校验通过的包就跳过；否则交给下载器，落进数据目录的 updates/<版本>/；
 //   6. 进度写成「等待安装」（updates/progress.txt）。
 //

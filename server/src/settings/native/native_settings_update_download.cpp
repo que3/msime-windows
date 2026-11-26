@@ -1,5 +1,6 @@
 #include "settings/native/native_settings_update_download.h"
 
+#include "settings/update_channel.h"
 #include "utils/network_proxy.h"
 
 #include <Windows.h>
@@ -31,11 +32,15 @@ constexpr std::uint64_t kProbeMinBytes = 2 * 1024 * 1024;
 constexpr std::uint64_t kProbeFloorBytesPerSecond = 8 * 1024;
 // 通过测速之后，连续这么久收不到任何字节就算这次尝试失败。
 constexpr std::uint64_t kStallSeconds = 20;
-// 安装包上限。当前安装包约 100 MB，留十倍余量；超过就当作清单或重定向出了问题。
+// 安装包上限。当前安装包约 100 MB，留十倍余量；超过就当作发布信息或重定向出了问题。
 constexpr std::uint64_t kMaxInstallerBytes = 1024ull * 1024 * 1024;
 constexpr int kAttemptsPerChannel = 3;
-constexpr char kMirrorPrefix[] = "https://dl.msime.app/gh/";
 constexpr char kPartSuffix[] = ".part";
+// GitHub API 拒绝没有 User-Agent 的请求；Accept 与版本头按它的文档写。
+constexpr wchar_t kReleaseApiUserAgent[] = L"MetasequoiaIME-UpdateCheck/1.0";
+constexpr wchar_t kReleaseApiHeaders[] = L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
+// 一条发布的 JSON 只有几 KB 到几十 KB，超过这个数就不是我们要的东西。
+constexpr size_t kMaxReleaseMetadataBytes = 1024 * 1024;
 
 using Clock = std::chrono::steady_clock;
 
@@ -216,7 +221,7 @@ Attempt FetchOnce(const std::string &url, const std::filesystem::path &target, C
 
     if (request)
     {
-        // GitHub 的 release 资产会 302 到 CDN，镜像也会跳转，显式放开重定向。
+        // GitHub 的 release 资产会 302 到它的 CDN，显式放开重定向。
         DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
         WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
         if (resume_from > 0)
@@ -249,8 +254,7 @@ Attempt FetchOnce(const std::string &url, const std::filesystem::path &target, C
         close_all();
         return attempt;
     }
-    // 404 单独区分：镜像是按需回源的，新版本刚发布时它可能还没有，换下一条就好，
-    // 重试同一条不会有不同结果。
+    // 404 单独区分：资产不存在（被删掉或改了名）时重试同一条不会有不同结果。
     if (status == HTTP_STATUS_NOT_FOUND)
     {
         attempt.outcome = Outcome::NotFound;
@@ -534,29 +538,90 @@ bool ParseContentRange(const std::wstring &value, std::uint64_t &start, std::uin
 
 bool IsInstallerName(const std::string &name)
 {
-    static const std::regex pattern(R"(^MetasequoiaIME_Setup_v[\w.-]+\.exe$)", std::regex::icase);
-    return name.size() <= 120 && std::regex_match(name, pattern);
+    return update_channel::IsInstallerName(name);
 }
 
 bool IsReleaseVersion(const std::string &version)
 {
     // 三段数字，不许有预发布标签与构建元数据。`0.11.1-dev.20261010.d1adf7df7682` 和
     // `0.11.1-nightly.20261010.d1adf7df7682` 都在这里被挡掉；`v0.11.1` 放行，因为发布页的
-    // tag 就带 v，清单里的 version 字段两种写法都出现过。
+    // tag 就带 v。
     static const std::regex pattern(R"(^\s*[vV]?\d+\.\d+\.\d+\s*$)");
     return std::regex_match(version, pattern);
 }
 
-std::vector<std::string> ChannelUrls(const std::string &release_url, const std::string &installer_name)
+std::vector<std::string> ChannelUrls(const std::string &release_url, const std::string &installer_url,
+                                     const std::string &installer_name)
 {
-    // 发布页地址换成资产地址：releases/tag/<tag> → releases/download/<tag>/<name>。
-    static const std::regex tag(R"(^(https://github\.com/metasequoiaime/[\w.-]+)/releases/tag/([\w.+-]+)$)");
-    std::smatch match;
-    if (!IsInstallerName(installer_name) || !std::regex_match(release_url, match, tag))
+    // 下载地址必须是发布页那个 tag 下的同名资产：releases/tag/<tag> 对
+    // releases/download/<tag>/<name>。两个地址都来自 API 响应，这里交叉核对，
+    // 不让其中任何一个把下载带到别的仓库或别的主机上去。
+    const std::string tag = update_channel::TagFromReleaseUrl(release_url);
+    if (tag.empty() || !IsInstallerName(installer_name) ||
+        !update_channel::IsReleaseAssetUrl(installer_url, tag, installer_name))
+    {
         return {};
-    const std::string github = match[1].str() + "/releases/download/" + match[2].str() + "/" + installer_name;
-    // 镜像按前缀拼接原始资产地址，和关于页里「国内镜像下载」按钮用的是同一条形状。
-    return {github, std::string(kMirrorPrefix) + github};
+    }
+    return {installer_url};
+}
+
+bool FetchLatestRelease(std::string &body)
+{
+    body.clear();
+    std::wstring host;
+    std::wstring path;
+    INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
+    if (!CrackHttps(update_channel::LatestReleaseApiUrl(), host, path, port))
+        return false;
+
+    // 与其它联网路径一致地走用户配置的代理。
+    HINTERNET session = NetworkProxy::OpenWinHttpSession(kReleaseApiUserAgent);
+    if (!session)
+        return false;
+    WinHttpSetTimeouts(session, 10000, 10000, 10000, 10000);
+    HINTERNET connection = WinHttpConnect(session, host.c_str(), port, 0);
+    HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                                        WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
+                                   : nullptr;
+    DWORD status = 0;
+    DWORD status_size = sizeof(status);
+    const bool ok =
+        request &&
+        WinHttpSendRequest(request, kReleaseApiHeaders, static_cast<DWORD>(-1), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(request, nullptr) &&
+        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size, WINHTTP_NO_HEADER_INDEX) &&
+        status == HTTP_STATUS_OK;
+    bool complete = ok;
+    while (complete)
+    {
+        DWORD available = 0;
+        if (!WinHttpQueryDataAvailable(request, &available))
+        {
+            complete = false;
+            break;
+        }
+        if (available == 0)
+            break;
+        std::string chunk(available, '\0');
+        DWORD read = 0;
+        // 超长的响应不是一条发布的元数据，整份丢掉而不是截断后拿去解析。
+        if (body.size() + available > kMaxReleaseMetadataBytes ||
+            !WinHttpReadData(request, chunk.data(), available, &read) || read == 0)
+        {
+            complete = false;
+            break;
+        }
+        body.append(chunk.data(), read);
+    }
+    if (request)
+        WinHttpCloseHandle(request);
+    if (connection)
+        WinHttpCloseHandle(connection);
+    WinHttpCloseHandle(session);
+    if (!complete)
+        body.clear();
+    return complete;
 }
 
 std::filesystem::path DefaultDirectory()
@@ -691,8 +756,8 @@ SignatureCheck VerifyAuthenticode(const std::filesystem::path &path)
 Result Download(const Request &request)
 {
     Result result;
-    // 下载只在正式版上开放。nightly 与 dev 构建的清单不由官网提供，版本比较也没有
-    // 意义，所以在这里一刀切，而不是让它们下到一半再失败。
+    // 下载只在正式版上开放。nightly 与 dev 构建的版本比较没有意义，所以在这里一刀切，
+    // 而不是让它们下到一半再失败。
     if (!IsReleaseVersion(request.current_version))
     {
         result.message = "当前构建不是正式版，不自动下载安装包";
@@ -700,21 +765,21 @@ Result Download(const Request &request)
     }
     if (!IsInstallerName(request.installer_name))
     {
-        result.message = "更新清单里的安装包名无效";
+        result.message = "发布信息里的安装包名无效";
         return result;
     }
-    // 没有摘要就不下载：清单不给校验值等于放弃完整性判断。
+    // 没有摘要就不下载：发布不给校验值等于放弃完整性判断。
     if (!IsSha256Hex(request.installer_sha256))
     {
-        result.message = "更新清单没有提供有效的 SHA256";
+        result.message = "发布信息没有提供有效的 SHA256";
         return result;
     }
     std::vector<std::string> channels = request.override_channel_urls;
     if (channels.empty())
-        channels = ChannelUrls(request.release_url, request.installer_name);
+        channels = ChannelUrls(request.release_url, request.installer_url, request.installer_name);
     if (channels.empty())
     {
-        result.message = "无法从发布页地址推出下载地址";
+        result.message = "安装包下载地址不属于本项目的发布页";
         return result;
     }
     std::error_code ec;
@@ -734,8 +799,8 @@ Result Download(const Request &request)
         Clock::now() + std::chrono::seconds((std::max)(request.deadline_seconds, std::uint64_t{60}));
     const auto minimum_channel_budget = std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(60));
 
-    // 第一轮按剩余可用通道数分配预算；如果主通道只是慢、镜像又暂时 404，第二轮
-    // 用剩下的预算回到同一个 part 文件继续续传，别把本来能下完的连接切死。
+    // 第一轮按剩余可用通道数分配预算；通道只是慢的话，第二轮用剩下的预算回到同一个
+    // part 文件继续续传，别把本来能下完的连接切死。
     std::vector<bool> channel_exhausted(channels.size(), false);
     const auto usable_channel_count = [&channel_exhausted] {
         size_t count = 0;
@@ -766,8 +831,8 @@ Result Download(const Request &request)
                 result.message = "下载超时";
                 return result;
             }
-            // 按剩余可用通道数分配预算。第一条通道再慢也不能把全局预算吃光，
-            // 否则镜像永远等不到机会；已经 404 的通道不再占份额。
+            // 按剩余可用通道数分配预算；已经 404 的通道不再占份额。现在只有一条通道，
+            // 它拿到全部预算。
             const auto remaining = deadline - channel_started;
             const auto share = remaining / static_cast<long long>(remaining_channels);
             const Clock::time_point channel_deadline =
@@ -810,11 +875,11 @@ Result Download(const Request &request)
                         return result;
                     }
                     // 摘要不对。字节里有续传拼出来的前缀时，可能是某条坏连接留下的，
-                    // 丢掉临时文件从零再来一次；这一次本来就是从零下的整包，说明清单
-                    // 或上游内容不对，再下多少遍都一样，直接判校验失败。
+                    // 丢掉临时文件从零再来一次；这一次本来就是从零下的整包，说明发布信息
+                    // 或资产内容不对，再下多少遍都一样，直接判校验失败。
                     std::filesystem::remove(part_path, ec);
                     result.attempts.back().outcome = Outcome::Checksum;
-                    result.attempts.back().message = "SHA256 与清单不符";
+                    result.attempts.back().message = "SHA256 与发布信息不符";
                     if (!attempt.resumed)
                     {
                         result.outcome = Outcome::Checksum;
@@ -840,8 +905,8 @@ Result Download(const Request &request)
     const bool all_not_found = !result.attempts.empty() &&
                                std::all_of(result.attempts.begin(), result.attempts.end(),
                                            [](const Attempt &attempt) { return attempt.outcome == Outcome::NotFound; });
-    // 失败原因取进度最多的那次尝试，而不是最后一次。慢通道超时、镜像 404 时，
-    // 最后一次是「没有这个包」，真正的原因是前面那条通道太慢。
+    // 失败原因取进度最多的那次尝试，而不是最后一次：真正的原因多半是下到一半断掉的
+    // 那次，而不是收尾时的最后一个小错误。
     const Attempt *best_attempt = nullptr;
     for (const Attempt &attempt : result.attempts)
     {

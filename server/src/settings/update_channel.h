@@ -11,6 +11,9 @@
 // 当前只在正式版上真正下载安装包，nightly 与 dev 的判断保留在这里，是为了让
 // SupportsAutoUpdate 的语义完整；见 native_settings_update_download.h 的
 // IsReleaseVersion。
+//
+// 更新来源是本 fork 自己的 GitHub Releases，不再有官网清单（msime.app/update.json）和
+// 下载镜像：最新发布从 GitHub Releases API 读，见 ResolveLatestRelease。
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -18,6 +21,23 @@
 
 namespace update_channel
 {
+// 更新来源仓库（owner/repo）。换仓库只改这一处：API 地址、发布页地址，以及所有校验
+// 「这个地址是不是本仓库的发布」的规则，全部由它拼出来。
+inline constexpr char kReleaseRepositorySlug[] = "que3/msime-windows";
+
+// 本 fork 的发布包没有公网受信任的代码签名，所以安装前不强制 Authenticode 校验，完整性
+// 只靠 Release 资产的 SHA256（摘要不符仍然拒绝安装）。以后有了证书，把它改成 true 就恢复
+// 「下载后与启动前各验一次签名」。
+inline constexpr bool kReleasesAreSigned = false;
+
+// https://github.com/<owner>/<repo>
+std::string RepositoryUrl();
+// https://github.com/<owner>/<repo>/releases
+std::string ReleasesPageUrl();
+// https://api.github.com/repos/<owner>/<repo>/releases/latest
+// GitHub 的 latest 只指向非草稿、非预发布的 Release。
+std::string LatestReleaseApiUrl();
+
 enum class Kind
 {
     Release,
@@ -54,9 +74,56 @@ bool SupportsAutoUpdate(const Version &current);
 // "release" | "nightly" | ""（dev 或无法识别，不参与自动更新）。
 const char *ChannelNameOf(const std::string &version);
 
-// 从 Release 页面地址里取出 tag，用来和候选版本号交叉核对。不是 releases/tag/
-// 形式的地址返回空串。
+// 从 Release 页面地址里取出 tag，用来和候选版本号交叉核对。不是本仓库 releases/tag/
+// 形式的地址返回空串。仓库名大小写不敏感（GitHub 自己就不区分），tag 原样返回。
 std::string TagFromReleaseUrl(const std::string &url);
+
+// 安装包文件名合法性：MetasequoiaIME_Setup_v<版本>.exe，大小写不敏感。
+bool IsInstallerName(const std::string &name);
+
+// 这个地址是不是本仓库某个 Release 上的那个资产：
+// https://github.com/<owner>/<repo>/releases/download/<tag>/<asset_name>。
+// tag 与资产名必须逐字一致，别的仓库、别的主机一律不认。
+bool IsReleaseAssetUrl(const std::string &url, const std::string &tag, const std::string &asset_name);
+
+// GitHub Releases API 的一条发布，映射成更新检查要用的东西。
+struct ReleaseCandidate
+{
+    std::string version;          // 规范化后的版本号（tag 去掉前缀 v），也用来命名下载目录
+    std::string tag;              // 原始 tag，例如 v0.15.0
+    std::string release_url;      // 发布页（html_url），用户可以在浏览器里打开
+    std::string installer_name;   // 安装包资产名；没有可用的资产时为空
+    std::string installer_url;    // 安装包下载地址（browser_download_url）
+    std::string installer_sha256; // 资产 digest 里的 SHA256，小写十六进制；没有 digest 时为空
+    std::uint64_t installer_size = 0;
+    bool signed_installer = kReleasesAreSigned; // 是否要求 Authenticode
+};
+
+enum class ReleaseStatus
+{
+    Invalid, // 响应不可用：不是 JSON、草稿或预发布、tag 解析不出版本、发布页不是本仓库的
+    UpToDate,  // 最新发布不比本机新
+    Available, // 有新版本，candidate 已填好
+};
+
+// 把 GET LatestReleaseApiUrl() 的响应体映射成更新候选。纯函数，不联网、不读配置。
+//
+//   版本     = tag_name 去掉前缀 v，必须是正式版号（带 -beta 之类预发布标签的不认）；
+//   发布页   = html_url，必须是本仓库 releases/tag/<tag_name>；
+//   安装包   = assets[] 里名字是 MetasequoiaIME_Setup_v<版本>.exe 的那个（没有同名的，退而取
+//              第一个符合 IsInstallerName 的），下载地址用它的 browser_download_url，
+//              SHA256 用它的 digest（"sha256:<hex>"）。
+//
+// 任何一处不合法都判 Invalid，不让一条坏数据变成下载。本机是 dev / nightly 构建时只比
+// 数字段（它们不参与自动下载，只在手动检查时回答「有没有更新的正式版」）。
+//
+// Available 不代表能自动下载：没有匹配的资产或它的下载地址不是本仓库的，installer_name 与
+// installer_url 留空；资产没有 SHA256 digest，installer_sha256 留空。这两种情况调用方只能
+// 提示有新版本并引导用户去发布页。用 CanAutoDownload 判断。
+ReleaseStatus ResolveLatestRelease(const std::string &body, const Version &current, ReleaseCandidate &candidate);
+
+// 候选是否具备自动下载的全部条件：资产名、本仓库的下载地址、SHA256 三样齐全。
+bool CanAutoDownload(const ReleaseCandidate &candidate);
 
 // 后台下载把安装包放在数据目录的 updates/<版本>/ 下。版本号直接当目录名，所以这里
 // 先挡掉路径穿越；版本号不可用或数据目录未知时返回空。

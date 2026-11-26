@@ -3,143 +3,44 @@
 #include "msime_version.h"
 #include "settings/native/native_settings_update_download.h"
 #include "settings/update_channel.h"
-#include "utils/network_proxy.h"
 
 #include "msimeui/DeviceResources.h"
 #include "msimeui/Window.h"
 
 #include <shellapi.h>
 #include <shobjidl.h>
-#include <winhttp.h>
 
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
-#include <regex>
 #include <thread>
 
 // partials/about-settings.html + modules/about-settings.ts + modules/update-manifest.ts;
 // styles in styles/modules/document-settings.css (.about-*).
+//
+// 「检查更新」读的是本 fork 的 GitHub Releases（update_channel::kReleaseRepositorySlug），
+// 不再有官网清单和下载镜像；发布页、许可、隐私几个链接也都指向那个仓库。
 namespace native_settings
 {
 namespace
 {
-constexpr char kUpdateManifestUrl[] = "https://msime.app/update.json";
-constexpr char kReleasesPageUrl[] = "https://github.com/metasequoiaime/MSIME-Windows/releases";
-constexpr char kDownloadMirrorPrefix[] = "https://dl.msime.app/gh/";
+// 官网只在用户点击这一行时才在浏览器里打开，输入法自己不访问它。
 constexpr char kWebsiteUrl[] = "https://msime.app/";
-constexpr char kLicenseUrl[] = "https://github.com/metasequoiaime/MSIME-Windows/blob/main/LICENSE";
-constexpr char kPrivacyUrl[] = "https://github.com/metasequoiaime/MSIME-Windows/blob/main/PRIVACY.md";
 // The version the page shows (partials/about-settings.html), sourced from version.txt.
 constexpr char kShownVersion[] = "v" MSIME_PRODUCT_VERSION;
 
-struct Version
+// 许可与隐私说明指向更新来源仓库（update_channel::kReleaseRepositorySlug）里的文件。
+// blob/HEAD 由 GitHub 解析到默认分支，不把分支名写死在程序里。
+std::string RepositoryFileUrl(const char *file)
 {
-    std::string display;
-    std::vector<long> parts;
-};
-
-bool ParseVersion(const std::string &value, Version &version)
-{
-    static const std::regex pattern(R"(^\s*[vV]?(\d+(?:\.\d+)*)(?:[-+].*)?\s*$)");
-    std::smatch match;
-    if (!std::regex_match(value, match, pattern))
-        return false;
-    version.display = match[1].str();
-    version.parts.clear();
-    size_t start = 0;
-    while (start <= version.display.size())
-    {
-        const size_t dot = version.display.find('.', start);
-        version.parts.push_back(std::stol(version.display.substr(start, dot - start)));
-        if (dot == std::string::npos)
-            break;
-        start = dot + 1;
-    }
-    return true;
+    return update_channel::RepositoryUrl() + "/blob/HEAD/" + file;
 }
 
-int CompareVersions(const Version &left, const Version &right)
+// 取最新发布的元数据；失败返回空串，由 ResolveLatestRelease 判成 Invalid。后台线程上跑。
+std::string FetchLatestReleaseBody()
 {
-    const size_t length = std::max(left.parts.size(), right.parts.size());
-    for (size_t i = 0; i < length; ++i)
-    {
-        const long l = i < left.parts.size() ? left.parts[i] : 0;
-        const long r = i < right.parts.size() ? right.parts[i] : 0;
-        if (l != r)
-            return l < r ? -1 : 1;
-    }
-    return 0;
-}
-
-// 清单字段类型不对时 value() 会抛 type_error，设置窗口的消息处理不能让它逃出去。
-std::string JsonStringOrEmpty(const nlohmann::json &object, const char *key)
-{
-    const auto it = object.find(key);
-    return it != object.end() && it->is_string() ? it->get<std::string>() : std::string();
-}
-
-bool JsonBoolOr(const nlohmann::json &object, const char *key, const bool fallback)
-{
-    const auto it = object.find(key);
-    return it != object.end() && it->is_boolean() ? it->get<bool>() : fallback;
-}
-
-// GET over WinHTTP; empty on any failure. Runs on a worker thread.
-std::string HttpGet(const std::string &url)
-{
-    const std::wstring wide = Widen(url);
-    URL_COMPONENTS parts{sizeof(parts)};
-    wchar_t host[256]{};
-    wchar_t path[2048]{};
-    parts.lpszHostName = host;
-    parts.dwHostNameLength = 256;
-    parts.lpszUrlPath = path;
-    parts.dwUrlPathLength = 2048;
-    if (!WinHttpCrackUrl(wide.c_str(), 0, 0, &parts))
-        return {};
     std::string body;
-    // 和其它联网路径一致地走用户配置的代理。这里以前直接用 AUTOMATIC_PROXY，
-    // 只认系统代理，[network] 里填的自定义代理被整个跳过：清单走了直连，安装包
-    // 却走代理，两条路结果不同，表现为检查时好时坏。
-    HINTERNET session = NetworkProxy::OpenWinHttpSession(L"MetasequoiaImeSettings/1.0");
-    if (!session)
-        return {};
-    WinHttpSetTimeouts(session, 10000, 10000, 10000, 10000);
-    HINTERNET connection = WinHttpConnect(session, host, parts.nPort, 0);
-    HINTERNET request =
-        connection
-            ? WinHttpOpenRequest(connection, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                 parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
-            : nullptr;
-    if (request)
-    {
-        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-        WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
-    }
-    DWORD status = 0;
-    DWORD statusSize = sizeof(status);
-    if (request && WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, nullptr, 0, 0, 0) &&
-        WinHttpReceiveResponse(request, nullptr) &&
-        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status,
-                            &statusSize, nullptr) &&
-        status == 200)
-    {
-        DWORD available = 0;
-        while (WinHttpQueryDataAvailable(request, &available) && available > 0 && body.size() < 1024 * 1024)
-        {
-            std::string chunk(available, '\0');
-            DWORD read = 0;
-            if (!WinHttpReadData(request, chunk.data(), available, &read) || read == 0)
-                break;
-            body.append(chunk.data(), read);
-        }
-    }
-    if (request)
-        WinHttpCloseHandle(request);
-    if (connection)
-        WinHttpCloseHandle(connection);
-    WinHttpCloseHandle(session);
+    update_download::FetchLatestRelease(body);
     return body;
 }
 
@@ -364,7 +265,8 @@ bool BackgroundIsDownloading(const update_channel::DownloadProgress &progress, c
     return progress.updated_at <= now && now - progress.updated_at < 120;
 }
 
-// 下载线程上的收尾：先用清单摘要重新核对一遍磁盘上的文件，并在启动前验证签名，
+// 下载线程上的收尾：先用发布资产的摘要重新核对一遍磁盘上的文件，摘要对不上就拒绝
+// 安装；发布包带受信任签名时（require_signature，本 fork 不带）还要在启动前验证签名，
 // 再拉起安装程序。整段都在后台线程上跑：100 MB 的摘要加一遍 WinVerifyTrust（杀毒
 // 软件还会跟着扫）放在窗口线程上会让设置窗口卡住好几秒。只读句柄一直拿到安装程序
 // 退出，向导回读 setup.exe 期间别人改不了也删不掉。接下来是 UAC 和 Inno Setup 自己
@@ -417,44 +319,39 @@ std::string VerifyAndLaunchInstaller(const std::filesystem::path &path, const st
     return "ok\n安装包已下载并通过校验，已打开安装程序";
 }
 
-void ShowUpdateDialog(PageContext &context, const Version &latest, const std::string &releaseUrl,
-                      const std::string &mirrorUrl, const nlohmann::json &manifest)
+void ShowUpdateDialog(PageContext &context, const update_channel::ReleaseCandidate &release)
 {
     SettingsModel *model = &context.model;
     HostServices *host = &context.host;
     auto column = std::make_shared<Column>(0.0f);
     column->Add(MakeLabel(L"发现新版本", DocStyle(16.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD), TextRole::Primary));
-    auto message = MakeLabel(L"水杉 IME v" + Widen(latest.display) + L" 已发布，是否前往下载？",
+    auto message = MakeLabel(L"水杉 IME v" + Widen(release.version) + L" 已发布，是否前往下载？",
                              DocStyle(13.0f, DWRITE_FONT_WEIGHT_NORMAL, 1.65f, true), TextRole::Muted);
     message->SetMargin({0.0f, 10.0f, 0.0f, 0.0f});
     column->Add(message);
 
     // describeInstallerTrust
-    static const std::regex installerName(R"(^MetasequoiaIME_Setup_v[\w.-]+\.exe$)", std::regex::icase);
-    static const std::regex sha256(R"(^[0-9a-f]{64}$)");
-    const std::string name = JsonStringOrEmpty(manifest, "installerName");
-    const std::string digest = JsonStringOrEmpty(manifest, "installerSha256");
-    const bool nameValid = std::regex_match(name, installerName);
-    if (manifest.contains("signed") && manifest["signed"].is_boolean() && !manifest["signed"].get<bool>())
+    if (!release.signed_installer)
     {
-        auto warning = MakeLabel(L"该版本未经代码签名，SmartScreen 会拦截，且 uiAccess "
-                                 L"失效（候选窗无法浮在以管理员身份运行的程序之上）。请务必核对下面的校验值。",
+        auto warning = MakeLabel(L"安装包没有代码签名，SmartScreen 可能会拦截。"
+                                 L"下载后请务必核对校验值，确认它就是发布页上的那一份。",
                                  DocStyle(13.0f, DWRITE_FONT_WEIGHT_NORMAL, 1.65f, true), TextRole::Danger);
         warning->SetMargin({0.0f, 10.0f, 0.0f, 0.0f});
         column->Add(warning);
     }
-    if (std::regex_match(digest, sha256))
+    if (update_download::IsSha256Hex(release.installer_sha256))
     {
         auto label = MakeLabel(L"下载后请核对 SHA256：", DocStyle(13.0f, DWRITE_FONT_WEIGHT_NORMAL, 1.65f, true),
                                TextRole::Muted);
         label->SetMargin({0.0f, 10.0f, 0.0f, 6.0f});
         column->Add(label);
-        const std::wstring file = nameValid ? Widen(name) : L"MetasequoiaIME_Setup_v<版本>.exe";
+        const std::wstring file =
+            release.installer_name.empty() ? L"MetasequoiaIME_Setup_v<版本>.exe" : Widen(release.installer_name);
         TextStyle code = MonoStyle(11.0f);
         code.lineHeight = 1.5f;
         code.wrap = true;
         column->Add(MakeLabel(L"Get-FileHash .\\" + file + L" -Algorithm SHA256", code, TextRole::Primary));
-        auto digestLabel = MakeLabel(Widen(digest), code, TextRole::Primary);
+        auto digestLabel = MakeLabel(Widen(release.installer_sha256), code, TextRole::Primary);
         digestLabel->SetMargin({0.0f, 6.0f, 0.0f, 0.0f});
         column->Add(digestLabel);
     }
@@ -465,16 +362,8 @@ void ShowUpdateDialog(PageContext &context, const Version &latest, const std::st
     auto later = std::make_shared<CssButton>(L"稍后", DialogButtonStyle(false));
     later->SetOnClick([host]() { host->CloseModal(); });
     actions->Add(later);
-    if (!mirrorUrl.empty())
-    {
-        auto mirror = std::make_shared<CssButton>(L"国内镜像下载", DialogButtonStyle(false));
-        mirror->SetOnClick([host, model, mirrorUrl]() {
-            host->CloseModal();
-            model->Post("openExternalUrl", Json(mirrorUrl));
-        });
-        actions->Add(mirror);
-    }
     auto download = std::make_shared<CssButton>(L"前往下载", DialogButtonStyle(true));
+    const std::string releaseUrl = release.release_url;
     download->SetOnClick([host, model, releaseUrl]() {
         host->CloseModal();
         model->Post("openExternalUrl", Json(releaseUrl));
@@ -484,7 +373,7 @@ void ShowUpdateDialog(PageContext &context, const Version &latest, const std::st
     context.host.ShowModal(column);
 }
 
-// 手动检查：只回答「有没有新版本」，新版本由用户自己决定去哪下载。
+// 手动检查：只回答「有没有新版本」，新版本由用户自己到发布页下载。
 void CheckForUpdate(PageContext &context, const std::shared_ptr<AboutState> &state)
 {
     const auto setStatus = [state](const std::wstring &message, TextRole role) {
@@ -492,8 +381,8 @@ void CheckForUpdate(PageContext &context, const std::shared_ptr<AboutState> &sta
         state->status->SetRole(role);
         state->statusBox->SetVisible(!message.empty());
     };
-    Version current;
-    if (!ParseVersion(kShownVersion, current))
+    update_channel::Version current;
+    if (!CurrentChannelVersion(current))
     {
         setStatus(L"无法识别当前版本", TextRole::Danger);
         return;
@@ -502,54 +391,33 @@ void CheckForUpdate(PageContext &context, const std::shared_ptr<AboutState> &sta
     state->check->SetText(L"正在检查…");
     setStatus(L"", TextRole::Muted);
     PageContext *ctx = &context;
-    const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
-    const std::string url = std::string(kUpdateManifestUrl) + "?t=" + std::to_string(stamp);
     RunInBackground(
-        context.host.Hwnd(), [url]() { return HttpGet(url); },
+        context.host.Hwnd(), []() { return FetchLatestReleaseBody(); },
         [ctx, state, current, setStatus](const std::string &body) {
             state->check->SetDisabled(false);
             state->check->SetText(L"检查更新");
-            const nlohmann::json manifest = nlohmann::json::parse(body, nullptr, false);
-            const std::string releases = kReleasesPageUrl;
-            Version latest;
-            std::string releaseUrl;
-            bool valid = manifest.is_object() && manifest.contains("version") && manifest["version"].is_string() &&
-                         manifest.contains("releaseUrl") && manifest["releaseUrl"].is_string();
-            if (valid)
+            update_channel::ReleaseCandidate release;
+            switch (update_channel::ResolveLatestRelease(body, current, release))
             {
-                releaseUrl = manifest["releaseUrl"].get<std::string>();
-                valid = (releaseUrl == releases || releaseUrl.rfind(releases + "/", 0) == 0) &&
-                        ParseVersion(manifest["version"].get<std::string>(), latest);
-            }
-            if (!valid)
-            {
+            case update_channel::ReleaseStatus::Invalid:
                 setStatus(L"检查失败，请稍后重试", TextRole::Danger);
                 return;
-            }
-            if (CompareVersions(latest, current) <= 0)
-            {
+            case update_channel::ReleaseStatus::UpToDate:
                 setStatus(L"已是最新版本", TextRole::Accent);
                 return;
+            case update_channel::ReleaseStatus::Available:
+                break;
             }
-            // mirrorDownloadUrl
-            std::string mirror;
-            static const std::regex tag(R"(^https://github\.com/metasequoiaime/([\w.-]+)/releases/tag/([\w.+-]+)$)");
-            static const std::regex installer(R"(^MetasequoiaIME_Setup_v[\w.-]+\.exe$)", std::regex::icase);
-            std::smatch match;
-            const std::string name = JsonStringOrEmpty(manifest, "installerName");
-            if (std::regex_match(releaseUrl, match, tag) && std::regex_match(name, installer))
-                mirror = std::string(kDownloadMirrorPrefix) + "https://github.com/metasequoiaime/" + match[1].str() +
-                         "/releases/download/" + match[2].str() + "/" + name;
-            setStatus(L"发现新版本 v" + Widen(latest.display), TextRole::Accent);
-            ShowUpdateDialog(*ctx, latest, releaseUrl, mirror, manifest);
+            setStatus(L"发现新版本 v" + Widen(release.version), TextRole::Accent);
+            ShowUpdateDialog(*ctx, release);
         });
 }
 
 // 下载并校验安装包。只在正式版上真正下载，非正式版退回到 CheckForUpdate。
 void DownloadUpdate(PageContext &context, const std::shared_ptr<AboutState> &state)
 {
-    Version current;
-    if (!ParseVersion(kShownVersion, current))
+    update_channel::Version current;
+    if (!CurrentChannelVersion(current))
     {
         state->status->SetText(L"无法识别当前版本");
         state->status->SetRole(TextRole::Danger);
@@ -557,7 +425,7 @@ void DownloadUpdate(PageContext &context, const std::shared_ptr<AboutState> &sta
         return;
     }
     // 安装包下载只在正式版上开放。nightly 与 dev 构建点这个按钮仍然要能知道有没有
-    // 新版本，但不去下载：它们的清单不由官网提供，下载下来也没有可以比较的版本。
+    // 新版本，但不去下载：它们的版本号每天变，下载下来也没有可以比较的版本。
     // 所以非正式版走 CheckForUpdate，结果落在同一块状态文字里。
     if (!update_download::IsReleaseVersion(MSIME_PRODUCT_VERSION))
     {
@@ -573,82 +441,68 @@ void DownloadUpdate(PageContext &context, const std::shared_ptr<AboutState> &sta
     state->statusBox->SetVisible(true);
 
     PageContext *ctx = &context;
-    const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
-    const std::string url = std::string(kUpdateManifestUrl) + "?t=" + std::to_string(stamp);
     std::weak_ptr<AboutState> weak = state;
     RunInBackground(
-        context.host.Hwnd(), [url]() { return HttpGet(url); },
+        context.host.Hwnd(), []() { return FetchLatestReleaseBody(); },
         [ctx, state, weak, current](const std::string &body) {
-            const nlohmann::json manifest = nlohmann::json::parse(body, nullptr, false);
-            Version latest;
-            std::string releaseUrl;
-            bool valid = manifest.is_object() && manifest.contains("version") && manifest["version"].is_string() &&
-                         manifest.contains("releaseUrl") && manifest["releaseUrl"].is_string();
-            if (valid)
+            update_channel::ReleaseCandidate release;
+            switch (update_channel::ResolveLatestRelease(body, current, release))
             {
-                releaseUrl = manifest["releaseUrl"].get<std::string>();
-                valid =
-                    (releaseUrl == kReleasesPageUrl || releaseUrl.rfind(std::string(kReleasesPageUrl) + "/", 0) == 0) &&
-                    ParseVersion(manifest["version"].get<std::string>(), latest);
-            }
-            if (!valid)
-            {
+            case update_channel::ReleaseStatus::Invalid:
                 FinishUpdateDownload(state, false, L"检查更新失败，请稍后重试");
                 return;
-            }
-            if (CompareVersions(latest, current) <= 0)
-            {
+            case update_channel::ReleaseStatus::UpToDate:
                 FinishUpdateDownload(state, true, L"已是最新版本");
                 return;
+            case update_channel::ReleaseStatus::Available:
+                break;
             }
 
-            const std::string name = JsonStringOrEmpty(manifest, "installerName");
-            const std::string digest = JsonStringOrEmpty(manifest, "installerSha256");
-            const bool signed_installer = JsonBoolOr(manifest, "signed", false);
-            if (!update_download::IsInstallerName(name) || !update_download::IsSha256Hex(digest))
+            const std::wstring shown = Widen(release.version);
+            if (!update_channel::CanAutoDownload(release) || !update_download::IsSha256Hex(release.installer_sha256))
             {
-                // 清单没给可用的包装与摘要，退回到原来那条路：让用户自己去下载页。
+                // 这次发布没挂安装包，或者安装包没有可核对的 SHA256：不自动下载，
+                // 让用户自己去发布页。
+                if (state->install)
+                    state->install->SetDisabled(false);
                 state->check->SetDisabled(false);
                 state->check->SetText(L"检查更新");
-                state->status->SetText(L"发现新版本 v" + Widen(latest.display) + L"，请在弹窗里选择下载方式");
+                state->status->SetText(L"发现新版本 v" + shown + L"，请到发布页下载");
                 state->status->SetRole(TextRole::Accent);
                 state->statusBox->SetVisible(true);
-                ShowUpdateDialog(*ctx, latest, releaseUrl, std::string(), manifest);
+                ShowUpdateDialog(*ctx, release);
                 return;
             }
 
             // Server 的后台下载把安装包放在数据目录的 updates/<版本>/ 下，目录名用的是
             // update_channel 规范化后的版本号。同一版本已经下好就直接复用，不重复下载；
             // 后台正在下就别再并行下一份，等它下完在「立即安装」那里装。
-            update_channel::Version normalized;
-            std::filesystem::path prepared;
-            if (update_channel::Parse(manifest["version"].get<std::string>(), normalized) && normalized.valid)
+            if (BackgroundIsDownloading(update_channel::ReadProgress(), release.version))
             {
-                if (BackgroundIsDownloading(update_channel::ReadProgress(), normalized.text))
-                {
-                    FinishUpdateDownload(state, true,
-                                         L"发现新版本 v" + Widen(latest.display) +
-                                             L"，后台正在下载，完成后可点击下方「立即安装」");
-                    state->status->SetRole(TextRole::Muted);
-                    return;
-                }
-                const std::filesystem::path directory = update_channel::InstallerDirectory(normalized.text);
-                if (!directory.empty())
-                    prepared = directory / std::filesystem::u8path(name);
+                FinishUpdateDownload(state, true,
+                                     L"发现新版本 v" + shown + L"，后台正在下载，完成后可点击下方「立即安装」");
+                state->status->SetRole(TextRole::Muted);
+                return;
             }
+            std::filesystem::path prepared;
+            const std::filesystem::path directory = update_channel::InstallerDirectory(release.version);
+            if (!directory.empty())
+                prepared = directory / std::filesystem::u8path(release.installer_name);
             std::error_code exists_error;
             const bool reuse = !prepared.empty() && std::filesystem::is_regular_file(prepared, exists_error);
             state->check->SetText(reuse ? L"正在核对…" : L"正在下载…");
-            state->status->SetText(reuse ? L"v" + Widen(latest.display) + L" 已在后台下载好，正在核对安装包"
-                                         : L"正在下载 v" + Widen(latest.display) + L"，稍等几分钟");
+            state->status->SetText(reuse ? L"v" + shown + L" 已在后台下载好，正在核对安装包"
+                                         : L"正在下载 v" + shown + L"，稍等几分钟");
             state->status->SetRole(TextRole::Muted);
 
             update_download::Request request;
             request.current_version = MSIME_PRODUCT_VERSION;
-            request.release_url = releaseUrl;
-            request.installer_name = name;
-            request.installer_sha256 = digest;
+            request.release_url = release.release_url;
+            request.installer_url = release.installer_url;
+            request.installer_name = release.installer_name;
+            request.installer_sha256 = release.installer_sha256;
             request.directory = update_download::DefaultDirectory();
+            const bool signed_installer = release.signed_installer;
             // 下载、核对与拉起安装程序都在后台线程上跑，进度只能靠结束后一次性回报；
             // 返回一个编码过的结果串（状态\n说明）交给窗口线程。
             RunInBackground(
@@ -747,9 +601,9 @@ VisualPtr BuildAboutPage(PageContext &context)
         auto progressBox = std::make_shared<Hideable>(progressLabel, false);
         progressBox->SetMargin({0.0f, 3.0f, 0.0f, 0.0f});
         left->Add(progressBox);
-        // 下载好之后的「立即安装」。走和「检查更新」同一条路：重新取清单拿摘要，发现
-        // 数据目录里已有这一版就直接核对、拉起安装程序，不会再下一遍。清单在这期间换成
-        // 了更新的版本时，它会去下那个更新的版本，这正是想要的结果。
+        // 下载好之后的「立即安装」。走和「检查更新」同一条路：重新取发布信息拿摘要，发现
+        // 数据目录里已有这一版就直接核对、拉起安装程序，不会再下一遍。这期间又发布了更新的
+        // 版本时，它会去下那个更新的版本，这正是想要的结果。
         CssButton::Style installStyle;
         installStyle.look = CssButton::Look::Accent;
         // 比「检查更新」小一号：它挂在说明文字下面，是行内的次级动作。
@@ -845,11 +699,13 @@ VisualPtr BuildAboutPage(PageContext &context)
         const wchar_t *detail;
         const char *url;
     };
+    const std::string licenseUrl = RepositoryFileUrl("LICENSE");
+    const std::string privacyUrl = RepositoryFileUrl("PRIVACY.md");
     const Link documents[] = {
         // The space before the detail <span> belongs to the title text.
         {L"官网 ", L"msime.app", kWebsiteUrl},
-        {L"开源许可协议", nullptr, kLicenseUrl},
-        {L"隐私政策", nullptr, kPrivacyUrl},
+        {L"开源许可协议", nullptr, licenseUrl.c_str()},
+        {L"隐私政策", nullptr, privacyUrl.c_str()},
     };
     for (size_t i = 0; i < std::size(documents); ++i)
     {
