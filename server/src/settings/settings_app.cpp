@@ -96,7 +96,6 @@ bool g_reload_pending = false;
 bool g_theme_refresh_pending = false;
 bool g_settings_light = false;
 // 第一份快照真正下发给页面之后才启动更新探测；一个设置进程只探一轮。
-bool g_model_update_check_started = false;
 // restartServer 之后主动刷新的剩余次数；Server 落位 .gram.new 后提前结束。
 int g_restart_refresh_remaining = 0;
 // A DPI rebuild recreates the About page, so page-local button state cannot be
@@ -2442,17 +2441,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w_param, LPARAM l_pa
         if (g_worker)
         {
             g_worker->Drain(!g_closing);
-            // 第一份快照真正下发之后才探测：此时页面已经有模型列表，探测结果回来只需刷新
-            // 快照。线程不碰 g_worker，避免进程退出时的生命周期竞争；窗口先关掉时消息自然丢弃。
-            if (!g_model_update_check_started && !g_closing && !g_last_config_message.empty())
-            {
-                g_model_update_check_started = true;
-                const HWND target = hwnd;
-                std::thread([target] {
-                    collocation::CheckForUpdates();
-                    PostMessageW(target, kModelUpdateChecked, 0, 0);
-                }).detach();
-            }
+            // 打开设置窗口不再自动联网探测搭配模型有没有新版本：本 fork 的约定是除了用户点击的
+            // 模型下载和更新检查之外不主动连外网。collocation::CheckForUpdates 与 kModelUpdateChecked
+            // 的处理都还在，以后要做成用户手动触发时直接接上即可。
             if (g_closing && g_worker->Stopped())
             {
                 // The settings window leaves without destroying its window: see the
