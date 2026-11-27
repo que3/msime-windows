@@ -151,9 +151,10 @@ TEST_CASE(shipped_caret_indicator_defaults_and_upgrade_behavior)
     const auto preserved = toml::parse(MergeConfigIntoTemplate(installed, enabled, old_template));
     REQUIRE(preserved["general"]["caret_state_indicator"].value_or(false));
 
-    // A value identical to the previous baseline is indistinguishable from an untouched default.
+    // SPEC2 §5：用户文件里有这个键就原样保留，哪怕它和上一版基线相同（以前这种情况被当成「没动过」而跟
+    // 随新默认，现在不再这样）——升级不改用户已有的设置。
     const auto changed = toml::parse(MergeConfigIntoTemplate(installed, enabled, enabled));
-    REQUIRE(!changed["general"]["caret_state_indicator"].value_or(true));
+    REQUIRE(changed["general"]["caret_state_indicator"].value_or(false));
     const std::string previous_off = "[general]\nfloating_toolbar = true\ncaret_state_indicator = false\n";
     const auto opted_in = toml::parse(MergeConfigIntoTemplate(installed, enabled, previous_off));
     REQUIRE(opted_in["general"]["caret_state_indicator"].value_or(false));
@@ -292,15 +293,92 @@ TEST_CASE(config_merge_keeps_customized_values_and_adds_new_keys)
     REQUIRE_EQ(MergeConfigIntoTemplate(template_text, user_text, baseline_text), expected);
 }
 
-TEST_CASE(config_merge_lets_new_defaults_win_for_untouched_keys)
+// SPEC2 §5：升级不改用户已有的设置。用户配置里已有、新版也还有的键，值原样保留——哪怕它仍等于旧版
+// 默认值，也不因为新版默认值变了而跟着变。只有新版新增的键才取新默认值。
+TEST_CASE(config_merge_keeps_existing_user_values_even_when_new_default_changed)
 {
-    const std::string template_text = "[appearance]\npage_size = 9\nfont_size = 18\n";
+    const std::string template_text = "[appearance]\npage_size = 9\nfont_size = 18\nnew_key = \"fresh\"\n";
+    // 用户从没动过 page_size（仍是旧默认 8），改过 font_size。
     const std::string user_text = "[appearance]\npage_size = 8\nfont_size = 20\n";
     const std::string baseline_text = "[appearance]\npage_size = 8\nfont_size = 16\n";
 
-    // page_size 仍是旧默认值 -> 跟随新默认值；font_size 被用户改过 -> 保留。
+    // page_size 仍等于旧默认，但用户文件里有这个键 -> 原样保留 8，不因为新默认变成 9 而跟着变；
+    // font_size 被用户改过 -> 保留 20；new_key 是新增键，用户没有 -> 取新默认。
     REQUIRE_EQ(MergeConfigIntoTemplate(template_text, user_text, baseline_text),
-               "[appearance]\npage_size = 9\nfont_size = 20\n");
+               "[appearance]\npage_size = 8\nfont_size = 20\nnew_key = \"fresh\"\n");
+    // 有没有基线都一样：基线不再影响「保留还是跟随新默认」的判断，只有键在不在用户文件里才算数。
+    REQUIRE_EQ(MergeConfigIntoTemplate(template_text, user_text, std::string()),
+               "[appearance]\npage_size = 8\nfont_size = 20\nnew_key = \"fresh\"\n");
+}
+
+// SPEC2 §5：拿真实的 v0.15.0 出厂模板（= 基线提交 6c587f6f）构造「用户改过若干项」的配置，升级合并到本版
+// 模板后逐键断言：用户改过的键保留改后的值，没改过的键保留 v0.15.0 的值（不被新默认翻掉），本轮新增的
+// 两个键（ai_assistant.proxy_mode、voice_input.polish_proxy_mode）取新默认 none。
+TEST_CASE(upgrade_from_v0_15_0_keeps_user_values_and_adds_per_feature_proxy_keys)
+{
+    std::ifstream old_in(MSIME_V0_15_0_CONFIG_PATH, std::ios::binary);
+    REQUIRE(static_cast<bool>(old_in));
+    const std::string v0150((std::istreambuf_iterator<char>(old_in)), {});
+    std::ifstream new_in(MSIME_DEFAULT_CONFIG_PATH, std::ios::binary);
+    REQUIRE(static_cast<bool>(new_in));
+    const std::string installed((std::istreambuf_iterator<char>(new_in)), {});
+
+    // v0.15.0 出厂模板里没有本轮新增的两个每功能代理键；新版模板里有。
+    const auto v0150_tbl = toml::parse(v0150);
+    REQUIRE(!v0150_tbl["ai_assistant"].as_table()->contains("proxy_mode"));
+    REQUIRE(!v0150_tbl["voice_input"].as_table()->contains("polish_proxy_mode"));
+    const auto installed_tbl = toml::parse(installed);
+    REQUIRE_EQ(installed_tbl["ai_assistant"]["proxy_mode"].value_or(std::string()), std::string("none"));
+    REQUIRE_EQ(installed_tbl["voice_input"]["polish_proxy_mode"].value_or(std::string()), std::string("none"));
+
+    // 用户在 v0.15.0 上改过若干项（锚点字符串在模板里唯一）。
+    const std::pair<std::string, std::string> edits[] = {
+        {"candidate_skin = \"fluent\"", "candidate_skin = \"willow_green\""},
+        {"candidate_window_layout = \"horizontal\"", "candidate_window_layout = \"vertical\""},
+        {"local_asr_model = \"x-asr-zh-en-streaming\"", "local_asr_model = \"sense-voice-small\""},
+        {"polish_text = false", "polish_text = true"},
+        {"row_select_mode = \"tab\"", "row_select_mode = \"ctrl\""},
+        {"candidate_limit = 3", "candidate_limit = 7"},
+        {"mute_system_audio = true", "mute_system_audio = false"},
+    };
+    std::string user = v0150;
+    for (const auto &edit : edits)
+    {
+        const size_t at = user.find(edit.first);
+        REQUIRE(at != std::string::npos);
+        user.replace(at, edit.first.size(), edit.second);
+    }
+
+    const std::string merged_text = MergeConfigIntoTemplate(installed, user, v0150);
+    const auto merged = toml::parse(merged_text);
+
+    // 用户改过的键：保留改后的值。
+    REQUIRE_EQ(merged["appearance"]["candidate_skin"].value_or(std::string()), std::string("willow_green"));
+    REQUIRE_EQ(merged["appearance"]["candidate_window_layout"].value_or(std::string()), std::string("vertical"));
+    REQUIRE_EQ(merged["voice_input"]["local_asr_model"].value_or(std::string()), std::string("sense-voice-small"));
+    REQUIRE(merged["voice_input"]["polish_text"].value_or(false));
+    REQUIRE_EQ(merged["ai_assistant"]["row_select_mode"].value_or(std::string()), std::string("ctrl"));
+    REQUIRE_EQ(merged["ai_assistant"]["candidate_limit"].value_or(0), 7);
+    REQUIRE(!merged["voice_input"]["mute_system_audio"].value_or(true));
+
+    // 没改过的键：逐键对回 v0.15.0 的值，不被新版默认翻掉。
+    const std::pair<const char *, const char *> unchanged[] = {
+        {"voice_input", "hotkey_mode"}, {"voice_input", "language"},   {"voice_input", "hotkey_hold_space_lock"},
+        {"ai_assistant", "provider"},   {"ai_assistant", "json_mode"}, {"network", "proxy_mode"},
+    };
+    for (const auto &key : unchanged)
+    {
+        const auto &before = v0150_tbl[key.first][key.second];
+        const auto &after = merged[key.first][key.second];
+        if (before.is_string())
+            REQUIRE_EQ(after.value_or(std::string("<x>")), before.value_or(std::string("<y>")));
+        else if (before.is_boolean())
+            REQUIRE_EQ(after.value_or(false), before.value_or(true));
+    }
+
+    // 本轮新增的两个每功能代理键：取新默认 none。
+    REQUIRE_EQ(merged["ai_assistant"]["proxy_mode"].value_or(std::string()), std::string("none"));
+    REQUIRE_EQ(merged["voice_input"]["polish_proxy_mode"].value_or(std::string()), std::string("none"));
 }
 
 // 0.10.0 把这些键的出厂值改成了新装用户的默认。从 0.9.5 升级上来、一直用着旧默认值的用户，升级后
@@ -389,9 +467,10 @@ TEST_CASE(config_merge_handles_multiline_string_values)
                                       "prompt = \"\"\"old\ndefault prompt\"\"\"\n"
                                       "model = \"v1\"\n";
 
+    // SPEC2 §5：model 用户文件里有、仍等于旧默认，也原样保留 v1（不再跟随新默认 v2）。
     const std::string expected = "[ai_assistant]\n"
                                  "prompt = \"\"\"my\nown prompt\"\"\"\n"
-                                 "model = \"v2\"\n";
+                                 "model = \"v1\"\n";
     REQUIRE_EQ(MergeConfigIntoTemplate(template_text, user_text, baseline_text), expected);
 }
 
@@ -492,7 +571,8 @@ TEST_CASE(config_merge_reappends_real_credentials_absent_from_template)
     REQUIRE_EQ(merged["ai_assistant"]["token_openai"].value_or(std::string()), std::string("sk-openai-real"));
 }
 
-// 用户从没填过这个 token（还是占位符）：升级不该把旧占位符粘住，让新模板的默认占位符生效即可。
+// 用户从没填过这个 token（文件里还是占位符）：占位符不是用户设过的凭据，升级跟随新模板的默认占位符，
+// 不把旧占位符粘住。只有真凭据（见其它用例）才原样保留。
 TEST_CASE(config_merge_keeps_new_placeholder_for_untouched_credential)
 {
     const std::string template_text = "[ai_assistant]\ntoken = \"<YOUR_AI_TOKEN_DEEPSEEK>\"\n";

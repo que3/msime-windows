@@ -114,37 +114,6 @@ void MigrateLegacyAiAssistant(std::map<std::string, std::string> &user_values,
         user_values[id("token_openai")] = legacy_token->second;
 }
 
-// 这些键改过出厂默认值，但新默认只给新装用户：老用户的值哪怕仍等于旧默认，也是他一直在用的行为
-// （辅助码、语音、横竖排……），升级时按「没动过就跟随新默认」翻掉，等于替他改了设置。
-// 以后改模板里某个已有键的默认值、又不想推给老用户时，把键加进这里。
-bool KeepsPreviousDefaultOnUpgrade(const std::string &assignment_id)
-{
-    static const std::set<std::string> kIds = {
-        MakeTomlAssignmentId("general", "emoji_mixed_input"),
-        MakeTomlAssignmentId("general", "floating_toolbar_font_size"),
-        // 0.14.0 起新装默认把符号、快捷短语、日期时间混进候选，并去掉候选第三位的「📅日期」入口；
-        // 老用户的候选列表不因升级多出或少掉东西。
-        MakeTomlAssignmentId("general", "symbol_mixed_input"),
-        MakeTomlAssignmentId("association", "sentence_wordlattice"),
-        MakeTomlAssignmentId("input", "default_ime_mode"),
-        MakeTomlAssignmentId("appearance", "candidate_window_layout"),
-        MakeTomlAssignmentId("appearance", "candidate_skin"),
-        MakeTomlAssignmentId("helpcode", "shuangpin_helpcode"),
-        MakeTomlAssignmentId("helpcode", "quanpin_helpcode"),
-        MakeTomlAssignmentId("utility", "emoji_mode"),
-        MakeTomlAssignmentId("utility", "kaomoji_mode"),
-        MakeTomlAssignmentId("utility", "quick_phrase_candidates"),
-        MakeTomlAssignmentId("utility", "date_time_candidates"),
-        MakeTomlAssignmentId("utility", "date_time_menu"),
-        MakeTomlAssignmentId("voice_input", "voice_input"),
-        // 新装默认不润色；已经填好地址在用润色的老用户，开关不能因为「仍等于旧默认 true」被翻成 false。
-        // 旧版从没配好过润色的配置由 LegacyVoiceInputMigration 明确写成 false。
-        MakeTomlAssignmentId("voice_input", "polish_text"),
-        MakeTomlAssignmentId("ai_assistant", "enabled"),
-    };
-    return kIds.count(assignment_id) != 0;
-}
-
 // 以新模板为骨架（注释、分节顺序、新增项都来自新版），只把用户改过的值填回去。
 std::string MergeTomlIntoTemplate(const std::string &template_text, std::map<std::string, std::string> user_values,
                                   const std::map<std::string, std::string> &baseline_values)
@@ -198,22 +167,27 @@ std::string MergeTomlIntoTemplate(const std::string &template_text, std::map<std
     };
     std::vector<ValuePatch> patches;
 
-    ForEachTomlAssignment(template_text, [&](const std::string &section, const std::string &key, size_t value_begin,
-                                             size_t value_end) {
-        const std::string id = MakeTomlAssignmentId(section, key);
-        const auto user = user_values.find(id);
-        if (user == user_values.end())
-        {
-            return;
-        }
-        // 仍等于上一版默认值，说明用户没动过这一项，让新版默认值生效；只给新装用户的默认值除外。
-        const auto baseline = baseline_values.find(id);
-        if (baseline != baseline_values.end() && baseline->second == user->second && !KeepsPreviousDefaultOnUpgrade(id))
-        {
-            return;
-        }
-        patches.push_back({value_begin, value_end, user->second});
-    });
+    ForEachTomlAssignment(
+        template_text, [&](const std::string &section, const std::string &key, size_t value_begin, size_t value_end) {
+            const std::string id = MakeTomlAssignmentId(section, key);
+            const auto user = user_values.find(id);
+            if (user == user_values.end())
+            {
+                // 新版新增的键：用户配置里没有，保留模板里的新默认值。
+                return;
+            }
+            // 凭据键的占位值不算「用户设过的值」：用户从没填过这个 Token（文件里还是 <YOUR_...> /
+            // FAKESECRET_ / 空），就跟随新模板，不把旧占位符粘住。真凭据照常保留（这里保留，下面的
+            // ReapplyRealCredentials 也会兜底），模板漂移漏了某个凭据键时仍不会丢。
+            if (IsCredentialKey(key) && !AssignmentHoldsRealCredential(id, user->second))
+            {
+                return;
+            }
+            // 其余键：升级不改用户已有的设置（SPEC2 §5）——用户配置里已有、新版也还有的键，值原样保留，
+            // 不管它是不是等于旧版默认值，也不因为新版默认值变了而跟着变。失效的取值（选项被删）由加载时的
+            // 校验回退到新默认，不在这里翻写文件。sunset 的键（模板里已没有）在上面随旧键一起丢弃或折算成新键。
+            patches.push_back({value_begin, value_end, user->second});
+        });
 
     std::string merged = template_text;
     for (auto patch = patches.rbegin(); patch != patches.rend(); ++patch)
