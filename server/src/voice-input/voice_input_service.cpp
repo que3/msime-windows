@@ -1407,8 +1407,20 @@ void LiveTypeUpdate(std::uint64_t voice_session, const std::wstring &desired, bo
         // TSF 通道不退格：录音期间只打「回退掉不稳定尾部后」的稳定前缀；结束补齐时打全文。
         const std::wstring stable =
             is_final ? desired : VoiceInput::HoldBackUnstableTail(desired, g_live.correction_from);
+        // 诊断：稳定文字若不是「已打入前缀的延长」，就是出了意外的改写（理论上贪心解码 + 回退尾部后不该发
+        // 生）。先按计划判断是不是改写，只记长度和改写类型（退格数 / 是否跨代理对或换行），绝不记转写内容；
+        // 真遇到就照常 detach（TSF 通道从不退格）、剩余文字进结果卡片。
+        const bool was_detached = g_live.typist.detached();
+        const VoiceInput::LiveTypingStep plan = VoiceInput::PlanLiveTyping(g_live.typist.typed(), stable);
+        const bool revision = plan.backspaces > 0 || !plan.safe;
         TsfLiveSink sink(g_live.target);
         g_live.typist.Update(stable, sink);
+        if (revision && !was_detached && g_live.typist.detached())
+        {
+            DIAG_LOGF(L"voice: live TSF channel stopped on an unexpected revision (inserted={} units, stable={} "
+                      L"units, backspaces={}, cross_pair_or_newline={}); remaining text goes to the result card",
+                      g_live.typist.typed().size(), stable.size(), plan.backspaces, plan.safe ? 0 : 1);
+        }
         return;
     }
     SendInputLiveSink sink(g_live.target);
@@ -1759,16 +1771,16 @@ bool StartRecording()
                 return;
             if (live)
             {
-                // 边说边打字：纠正词先套用在识别文本上，再做增量。
-                // SendInput 通道：真流式逐字打 full（草稿变了用退格改口）；整句模型只打已定稿的 finalized。
-                // TSF/InsertText 通道：不能退格，所以无论哪种模型都只打『已定稿前缀』finalized（local_asr 的
-                // OnlineDecoder 保证它断句定稿后不再改），再由 HoldBackUnstableTail 挡住拼接处仍会变的尾部。
+                // 边说边打字：真流式逐字/逐词出，打 full（已定稿前缀 + 正在识别的这一段），不等断句，所说即所
+                // 得。真流式用贪心解码（local_asr.cpp 的 decoding_method = "greedy_search"），已吐出的 token 不
+                // 回改、英文词只会由 BPE 子词往后拼长，所以 full 只增不改；TSF 通道据此逐字上屏，HoldBack-
+                // UnstableTail 只挡住拼接处仍会被改写的尾部（正在拼的词、尾部 ASCII 空格/标点、纠正词 from 的
+                // 真前缀）。整句/伪流式（VAD）模型的草稿每半秒大改，只打已定稿的 finalized。纠正词先套用在识别
+                // 文本上，再做增量。两条通道同源，区别只在 TSF 通道回退尾部且从不退格（见 LiveTypeUpdate）。
                 std::lock_guard<std::mutex> send_lock(g_send_mutex);
                 if (g_voice_session != voice_session)
                     return;
-                const bool tsf = g_live.channel == VoiceInput::LiveTypeChannel::Tsf;
-                const std::string &source = (tsf || !true_streaming) ? finalized : full;
-                LiveTypeUpdate(voice_session, string_to_wstring(ApplyCorrections(source)));
+                LiveTypeUpdate(voice_session, string_to_wstring(ApplyCorrections(true_streaming ? full : finalized)));
                 return;
             }
             // 纠正词在显示和写进 inline 预编辑之前套用：用户看到的、最后留在输入框里的都是改过的字。

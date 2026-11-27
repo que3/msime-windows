@@ -363,4 +363,150 @@ TEST_CASE(tsf_typist_stop_flush_no_duplicate)
     REQUIRE(sink.send_text_calls == 2); // 两次各追加一段，没有重打
     REQUIRE(sink.total_backspaces == 0);
 }
+
+// ---- 用真流式逐字 partial 序列回放整条 TSF 管线（HoldBack + 不退格状态机 + 假出口）----
+
+// 把一串「回调文本」（已整理、已套纠正词的 full 运行文本，模拟 OnlineDecoder.Text() 只增不改）逐个喂进
+// TSF 通道：录音期间回退不稳定尾部、结束补全文。记录每步「已打入」快照，便于断言前缀不变量与插入滞后。
+struct TsfReplay
+{
+    VoiceInput::LiveTypist typist{/*allow_backspace=*/false};
+    FakeSink sink;
+    std::vector<std::wstring> froms;
+    std::vector<std::wstring> inserted_history;
+
+    // 喂一版运行文本；返回被回退掉的尾部长度（= 插入滞后，单位 UTF-16 码元）。
+    std::size_t Partial(const std::wstring &running)
+    {
+        const std::wstring stable = HoldBackUnstableTail(running, froms);
+        typist.Update(stable, sink);
+        inserted_history.push_back(sink.sunk);
+        return running.size() - stable.size();
+    }
+    // 结束补齐：打全文，不再回退尾部。
+    void Stop(const std::wstring &final_text)
+    {
+        typist.Update(final_text, sink);
+        inserted_history.push_back(sink.sunk);
+    }
+    // 不变量：每一步「已打入」都必须是最终上屏文字的前缀（从不删、从不打错位置）。
+    bool EveryInsertIsPrefixOf(const std::wstring &final_text) const
+    {
+        for (const std::wstring &snap : inserted_history)
+        {
+            if (final_text.compare(0, snap.size(), snap) != 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
+TEST_CASE(tsf_replay_chinese_token_by_token_zero_lag)
+{
+    // 纯中文逐字：每来一个字立刻上屏，滞后恒为 0——不是「等到停顿才一股脑出」。
+    TsfReplay r;
+    const std::wstring steps[] = {L"我", L"我是", L"我是中", L"我是中国", L"我是中国人"};
+    for (const std::wstring &s : steps)
+    {
+        REQUIRE(r.Partial(s) == 0); // 尾部不留
+        REQUIRE(r.sink.sunk == s);  // 立刻全打进去
+    }
+    r.Stop(L"我是中国人");
+    REQUIRE(r.sink.sunk == L"我是中国人");
+    REQUIRE(r.sink.total_backspaces == 0);
+    REQUIRE(!r.typist.detached());
+    REQUIRE(r.EveryInsertIsPrefixOf(L"我是中国人"));
+}
+
+TEST_CASE(tsf_replay_english_word_in_bpe_pieces)
+{
+    // 中文句子中间来一个英文词（BPE 子词逐步拼长）：中文逐字立刻出；正在拼的英文词留住（滞后 = 词长），
+    // 后面一来分隔符就补上。全程零退格、已打入始终是最终文字的前缀。
+    TsfReplay r;
+    REQUIRE(r.Partial(L"我") == 0);
+    REQUIRE(r.sink.sunk == L"我");
+    REQUIRE(r.Partial(L"我说") == 0);
+    REQUIRE(r.sink.sunk == L"我说"); // 中文立刻出，没有「等停顿」
+    REQUIRE(r.Partial(L"我说h") == 1);
+    REQUIRE(r.sink.sunk == L"我说"); // 正在拼的词留住
+    REQUIRE(r.Partial(L"我说he") == 2);
+    REQUIRE(r.sink.sunk == L"我说");
+    REQUIRE(r.Partial(L"我说hello") == 5); // 滞后至多一个正在拼的词
+    REQUIRE(r.sink.sunk == L"我说");
+    REQUIRE(r.Partial(L"我说hello世") == 0); // 分隔符（中文）一到，词补上
+    REQUIRE(r.sink.sunk == L"我说hello世");
+    REQUIRE(r.Partial(L"我说hello世界") == 0);
+    REQUIRE(r.sink.sunk == L"我说hello世界");
+    r.Stop(L"我说hello世界");
+    REQUIRE(r.sink.sunk == L"我说hello世界");
+    REQUIRE(r.sink.total_backspaces == 0);
+    REQUIRE(!r.typist.detached());
+    REQUIRE(r.EveryInsertIsPrefixOf(L"我说hello世界"));
+}
+
+TEST_CASE(tsf_replay_digits_and_trailing_punctuation)
+{
+    // 数字正在拼时留住，单位/后文一到就补；中文后的全角句末标点当场定、立刻出。
+    TsfReplay r;
+    REQUIRE(r.Partial(L"价格是") == 0);
+    REQUIRE(r.sink.sunk == L"价格是");
+    REQUIRE(r.Partial(L"价格是1") == 1);
+    REQUIRE(r.sink.sunk == L"价格是"); // 数字正在拼，留
+    REQUIRE(r.Partial(L"价格是100") == 3);
+    REQUIRE(r.sink.sunk == L"价格是");
+    REQUIRE(r.Partial(L"价格是100元") == 0); // 单位一到，数字补上
+    REQUIRE(r.sink.sunk == L"价格是100元");
+    REQUIRE(r.Partial(L"价格是100元。") == 0); // 全角标点由前一个字当场定，稳定
+    REQUIRE(r.sink.sunk == L"价格是100元。");
+    r.Stop(L"价格是100元。");
+    REQUIRE(r.sink.total_backspaces == 0);
+    REQUIRE(r.EveryInsertIsPrefixOf(L"价格是100元。"));
+}
+
+TEST_CASE(tsf_replay_correction_completes_across_partials)
+{
+    // 纠正词 from 跨两版 partial 配齐：真前缀留住，等 Apply 换成 to 后原样追加，不退格。
+    TsfReplay r;
+    r.froms = {L"AI模型"};
+    REQUIRE(r.Partial(L"训练AI模") == 3); // "AI模" 是 from 真前缀，留住（含前面规则无关的 A/B）
+    REQUIRE(r.sink.sunk == L"训练");
+    // from 配齐后 Apply 把 "训练AI模型" 换成 "训练AI Model"（to），喂换好的文本。
+    REQUIRE(r.Partial(L"训练AI Model") == 5); // "Model" 正在当词尾，留住
+    REQUIRE(r.sink.sunk == L"训练AI ");
+    REQUIRE(r.Partial(L"训练AI Model很好") == 0);
+    REQUIRE(r.sink.sunk == L"训练AI Model很好");
+    r.Stop(L"训练AI Model很好");
+    REQUIRE(r.sink.sunk == L"训练AI Model很好");
+    REQUIRE(r.sink.total_backspaces == 0);
+    REQUIRE(!r.typist.detached());
+    REQUIRE(r.EveryInsertIsPrefixOf(L"训练AI Model很好"));
+}
+
+TEST_CASE(tsf_replay_stop_flushes_remainder_exactly_once)
+{
+    // 结束时把录音期间留住的尾部正好补一次，不重不漏。
+    TsfReplay r;
+    r.Partial(L"你好world"); // "world" 正在拼，留住
+    REQUIRE(r.sink.sunk == L"你好");
+    const std::size_t calls_before = r.sink.send_text_calls;
+    r.Stop(L"你好world"); // 补齐剩余 "world"
+    REQUIRE(r.sink.sunk == L"你好world");
+    REQUIRE(r.sink.send_text_calls == calls_before + 1); // 正好补一次
+    REQUIRE(r.sink.total_backspaces == 0);
+    REQUIRE(r.EveryInsertIsPrefixOf(L"你好world"));
+}
+
+TEST_CASE(tsf_replay_stop_with_nothing_pending_types_nothing_more)
+{
+    // 录音期间已全部上屏（结尾是中文、无留存尾部）：结束补齐不再多打。
+    TsfReplay r;
+    r.Partial(L"你好世界");
+    REQUIRE(r.sink.sunk == L"你好世界");
+    const std::size_t calls_before = r.sink.send_text_calls;
+    r.Stop(L"你好世界");
+    REQUIRE(r.sink.send_text_calls == calls_before); // 没有剩余，一个字都不补
+    REQUIRE(r.sink.total_backspaces == 0);
+}
 } // namespace
