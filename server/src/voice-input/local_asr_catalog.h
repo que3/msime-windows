@@ -19,10 +19,15 @@
 
 #include "engine/core/data_path.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -31,6 +36,9 @@ namespace local_asr
 {
 
 inline constexpr char kInstalledMarker[] = ".installed";
+
+// 自定义模型（用户自己放进目录的 sherpa-onnx 模型）的 id 前缀：custom:<目录名>。
+inline constexpr char kCustomIdPrefix[] = "custom:";
 
 // 一份钉死的远端文件。host/path 是 HTTPS 直链（GitHub release 资产经 302 跳到 CDN）。
 struct RemoteFile
@@ -244,6 +252,9 @@ inline const std::vector<ModelEntry> &Catalog()
     return catalog;
 }
 
+// 自定义模型（custom:<目录名>）在文件后半部分定义；内置找不到时回退到它。
+inline const ModelEntry *FindCustomModel(const std::string &id);
+
 inline const ModelEntry *FindModel(const std::string &id)
 {
     for (const ModelEntry &entry : Catalog())
@@ -251,7 +262,7 @@ inline const ModelEntry *FindModel(const std::string &id)
         if (id == entry.id)
             return &entry;
     }
-    return nullptr;
+    return FindCustomModel(id);
 }
 
 // ---- 磁盘布局 ----
@@ -324,14 +335,74 @@ inline std::filesystem::path VadDirectory()
     return Root() / "vad";
 }
 
+// 整句模型用的 silero_vad.onnx：优先 <Root>/vad/ 下的那份；用户直接把它丢在 <Root> 里的也认。
 inline std::filesystem::path VadFile()
 {
-    return VadDirectory() / VadModel().name;
+    const std::filesystem::path in_dir = VadDirectory() / VadModel().name;
+    if (detail::FileHasSize(in_dir, VadModel().size))
+        return in_dir;
+    const std::filesystem::path in_root = Root() / VadModel().name;
+    if (detail::FileHasSize(in_root, VadModel().size))
+        return in_root;
+    return in_dir; // 默认（未安装）位置
 }
 
+// 一个目录里 model.files 列的每一项都在（文件非空；目录项存在）。
+inline bool DirectoryHasModelFiles(const std::filesystem::path &directory, const ModelEntry &model)
+{
+    if (model.files.empty())
+        return false;
+    for (const ModelFileEntry &file : model.files)
+    {
+        const std::filesystem::path path = directory / file.path;
+        std::error_code error;
+        const std::filesystem::file_status status = std::filesystem::status(path, error);
+        if (error)
+            return false;
+        if (std::filesystem::is_directory(status))
+            continue;
+        if (!std::filesystem::is_regular_file(status))
+            return false;
+        const std::uintmax_t size = std::filesystem::file_size(path, error);
+        if (error || size == 0)
+            return false;
+    }
+    return true;
+}
+
+// 内置模型文件所在目录，支持三种摆法里的前两种：
+//   <Root>/<id>/                （现状）
+//   <Root>/<压缩包原名目录>/     （用户把官方 tar.bz2 原样解压出来的目录，即目录项里的 root）
+// 哪个有齐文件就用哪个；都没有则返回默认的 <id> 目录（未安装时状态显示在这里）。
 inline std::filesystem::path ModelDirectory(const ModelEntry &model)
 {
-    return Root() / model.id;
+    // 自定义模型：id 是 custom:<目录名>，文件就在用户命名的 <Root>/<目录名>/ 下。
+    const std::string_view id_view(model.id);
+    if (id_view.rfind(kCustomIdPrefix, 0) == 0)
+        return Root() / std::string(id_view.substr(sizeof(kCustomIdPrefix) - 1));
+    const std::filesystem::path id_dir = Root() / model.id;
+    if (DirectoryHasModelFiles(id_dir, model))
+        return id_dir;
+    if (model.root && *model.root)
+    {
+        const std::filesystem::path root_dir = Root() / model.root;
+        if (root_dir != id_dir && DirectoryHasModelFiles(root_dir, model))
+            return root_dir;
+    }
+    return id_dir;
+}
+
+// 第三种摆法：没解压的压缩包直接放在模型目录里（<Root>/<压缩包文件名>）。返回它的路径，没有则空。
+// 大小对得上才算（只是「在不在」，内容由导入流程的 SHA256 把关）。给设置页显示「已找到压缩包」+安装用。
+inline std::filesystem::path InstalledArchiveFile(const RemoteFile &archive)
+{
+    const std::filesystem::path path = Root() / archive.name;
+    return detail::FileHasSize(path, archive.size) ? path : std::filesystem::path();
+}
+
+inline std::filesystem::path InstalledModelArchiveFile(const ModelEntry &model)
+{
+    return InstalledArchiveFile(model.archive);
 }
 
 // ---- 安装状态：每次都看磁盘 ----
@@ -353,26 +424,11 @@ inline bool VadInstalled()
     return detail::FileHasSize(VadFile(), VadModel().size);
 }
 
-// files 列出的每一项都在：文件非空，目录项（Fun-ASR-Nano 的 tokenizer）存在。
+// files 列出的每一项都在（文件非空，目录项如 Fun-ASR-Nano 的 tokenizer 存在）：id 目录或压缩包原名
+// 目录任一摆好都算已安装（ModelDirectory 已在两者间择优）。
 inline bool ModelFilesInstalled(const ModelEntry &model)
 {
-    const std::filesystem::path directory = ModelDirectory(model);
-    for (const ModelFileEntry &file : model.files)
-    {
-        const std::filesystem::path path = directory / file.path;
-        std::error_code error;
-        const std::filesystem::file_status status = std::filesystem::status(path, error);
-        if (error)
-            return false;
-        if (std::filesystem::is_directory(status))
-            continue;
-        if (!std::filesystem::is_regular_file(status))
-            return false;
-        const std::uintmax_t size = std::filesystem::file_size(path, error);
-        if (error || size == 0)
-            return false;
-    }
-    return !model.files.empty();
+    return DirectoryHasModelFiles(ModelDirectory(model), model);
 }
 
 // 识别所需的全部组件都在：模型、运行库，整句模型还要 VAD。
@@ -389,6 +445,256 @@ inline std::string SourceUrl(const RemoteFile &file)
     for (const wchar_t *p = file.path; *p; ++p)
         url.push_back(static_cast<char>(*p));
     return url;
+}
+
+// ---- 自己放进目录的 sherpa-onnx 模型（自定义模型）----
+//
+// id 用 "custom:<目录名>"。类型按文件构成 + 目录名推断（SPEC2 §2）：
+//   encoder* + decoder* + joiner* + tokens.txt -> transducer；目录名含 "streaming" 按流式，否则整句；
+//   model* + tokens.txt：目录名含 "sense-voice"/"sensevoice" -> SenseVoice，含 "paraformer" -> Paraformer；
+//   同一角色有多个文件时优先 int8；其余推断不出来的不列出。
+// 推断是纯函数（输入文件名清单 + 目录名），便于单测；真正扫目录在 DiscoverCustomModels。
+
+struct InferredCustomModel
+{
+    bool recognized = false;
+    ModelKind kind = ModelKind::OfflineTransducer;
+    std::string model_type;                                 // 交给 sherpa 的 model_type（可空）
+    std::vector<std::pair<std::string, std::string>> files; // 有序的 {角色, 文件名}
+};
+
+namespace detail
+{
+inline std::string Lower(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+inline bool Contains(const std::string &haystack, std::string_view needle)
+{
+    return haystack.find(needle) != std::string::npos;
+}
+
+inline bool EndsWith(const std::string &text, std::string_view suffix)
+{
+    return text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+// 名字（小写）以 prefix 开头、以 .onnx 结尾的文件里挑一个，优先 int8。返回原始（未转小写）文件名。
+inline std::string PickOnnx(const std::vector<std::string> &files, std::string_view prefix)
+{
+    std::string best;
+    bool best_int8 = false;
+    for (const std::string &file : files)
+    {
+        const std::string lower = Lower(file);
+        if (lower.rfind(std::string(prefix), 0) != 0 || !EndsWith(lower, ".onnx"))
+            continue;
+        const bool int8 = Contains(lower, "int8");
+        if (best.empty() || (int8 && !best_int8))
+        {
+            best = file;
+            best_int8 = int8;
+        }
+    }
+    return best;
+}
+
+inline bool HasTokens(const std::vector<std::string> &files)
+{
+    for (const std::string &file : files)
+        if (Lower(file) == "tokens.txt")
+            return true;
+    return false;
+}
+} // namespace detail
+
+inline InferredCustomModel InferCustomModel(const std::string &directory_name, const std::vector<std::string> &files)
+{
+    InferredCustomModel inferred;
+    if (!detail::HasTokens(files))
+        return inferred;
+    const std::string dir_lower = detail::Lower(directory_name);
+
+    const std::string encoder = detail::PickOnnx(files, "encoder");
+    const std::string decoder = detail::PickOnnx(files, "decoder");
+    const std::string joiner = detail::PickOnnx(files, "joiner");
+    if (!encoder.empty() && !decoder.empty() && !joiner.empty())
+    {
+        inferred.recognized = true;
+        // 目录名含 streaming 按流式（OnlineTransducer），否则整句（OfflineTransducer）。model_type 留空，
+        // 让 sherpa 从 onnx 元数据自判（zipformer/zipformer2 等）；判不出来由加载失败护栏兜底。
+        inferred.kind =
+            detail::Contains(dir_lower, "streaming") ? ModelKind::OnlineTransducer : ModelKind::OfflineTransducer;
+        inferred.files = {{"encoder", encoder}, {"decoder", decoder}, {"joiner", joiner}, {"tokens", "tokens.txt"}};
+        return inferred;
+    }
+
+    const std::string model = detail::PickOnnx(files, "model");
+    if (!model.empty())
+    {
+        if (detail::Contains(dir_lower, "sense-voice") || detail::Contains(dir_lower, "sensevoice"))
+        {
+            inferred.recognized = true;
+            inferred.kind = ModelKind::OfflineSenseVoice;
+            inferred.files = {{"model", model}, {"tokens", "tokens.txt"}};
+            return inferred;
+        }
+        if (detail::Contains(dir_lower, "paraformer"))
+        {
+            inferred.recognized = true;
+            inferred.kind = ModelKind::OfflineParaformer;
+            inferred.model_type = "paraformer";
+            inferred.files = {{"model", model}, {"tokens", "tokens.txt"}};
+            return inferred;
+        }
+    }
+    return inferred;
+}
+
+namespace detail
+{
+// 自定义模型的拥有式存储：ModelEntry 全是 const char*，这里拿 std::string 兜住、再给出一个指向它们的
+// ModelEntry 视图。登记后不删除（设置页不再列的也只是不显示），指针保持有效。
+struct OwnedCustomModel
+{
+    std::string id, title, model_type;
+    std::vector<std::string> file_paths; // files[i].path 指向这里
+    std::vector<ModelFileEntry> files;
+    ModelEntry entry{};
+};
+
+inline std::mutex &CustomRegistryMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+inline std::deque<std::unique_ptr<OwnedCustomModel>> &CustomRegistry()
+{
+    static std::deque<std::unique_ptr<OwnedCustomModel>> registry;
+    return registry;
+}
+
+// 从推断结果造一个拥有式 ModelEntry 并登记，返回其 entry 指针。调用方持有 CustomRegistryMutex。
+inline const ModelEntry *RegisterCustomLocked(const std::string &directory_name, const InferredCustomModel &inferred)
+{
+    const std::string id = std::string(kCustomIdPrefix) + directory_name;
+    for (const auto &owned : CustomRegistry())
+    {
+        if (owned->id == id)
+            return &owned->entry; // 已登记：目录名就是身份，直接复用
+    }
+    auto owned = std::make_unique<OwnedCustomModel>();
+    owned->id = id;
+    owned->title = directory_name;
+    owned->model_type = inferred.model_type;
+    owned->file_paths.reserve(inferred.files.size());
+    for (const auto &role_file : inferred.files)
+        owned->file_paths.push_back(role_file.second);
+    // files[i].key 用稳定的字面量（角色固定几种），path 指向 file_paths。
+    static const char *const kKeys[] = {"encoder", "decoder", "joiner", "tokens", "model"};
+    const auto key_literal = [](const std::string &role) -> const char * {
+        for (const char *key : kKeys)
+            if (role == key)
+                return key;
+        return "model";
+    };
+    for (std::size_t i = 0; i < inferred.files.size(); ++i)
+        owned->files.push_back(ModelFileEntry{key_literal(inferred.files[i].first), owned->file_paths[i].c_str()});
+    ModelEntry &entry = owned->entry;
+    entry.id = owned->id.c_str();
+    entry.title = owned->title.c_str();
+    entry.description = "你自己放进模型目录的模型";
+    entry.advantage = "你自己放进模型目录的模型，按目录名和文件推断类型";
+    entry.kind = inferred.kind;
+    entry.model_type = owned->model_type.c_str();
+    entry.archive = RemoteFile{"", L"", L"", 0, ""}; // 自定义模型没有下载来源
+    entry.root = "";
+    entry.files = owned->files;
+    entry.size_hint = "";
+    entry.memory_hint = "";
+    entry.license = "";
+    entry.notice = "";
+    const ModelEntry *result = &entry;
+    CustomRegistry().push_back(std::move(owned));
+    return result;
+}
+} // namespace detail
+
+// 自定义模型文件就在 <Root>/<目录名>/ 下（不走压缩包原名/id 两套，它本身就是用户命名的目录）。
+inline std::filesystem::path CustomModelDirectory(const std::string &directory_name)
+{
+    return Root() / directory_name;
+}
+
+// 列出一个目录里的文件名（仅文件，不递归；tokenizer 这类子目录对自定义推断用不到）。
+inline std::vector<std::string> ListDirectoryFileNames(const std::filesystem::path &directory)
+{
+    std::vector<std::string> names;
+    std::error_code error;
+    for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end; it.increment(error))
+    {
+        std::error_code status_error;
+        if (it->is_regular_file(status_error) && !status_error)
+            names.push_back(it->path().filename().u8string());
+    }
+    return names;
+}
+
+// 这个目录名是不是内置用途（内置模型 id、压缩包原名目录、runtime、vad）？是就不当自定义模型。
+inline bool IsReservedDirectoryName(const std::string &name)
+{
+    if (name == "runtime" || name == "vad")
+        return true;
+    for (const ModelEntry &entry : Catalog())
+    {
+        if (name == entry.id || (entry.root && *entry.root && name == entry.root))
+            return true;
+    }
+    return false;
+}
+
+// 扫模型目录，返回所有能推断出类型的自定义模型（登记进 registry，返回其 entry 指针）。每次看磁盘。
+inline std::vector<const ModelEntry *> DiscoverCustomModels()
+{
+    std::vector<const ModelEntry *> models;
+    const std::filesystem::path root = Root();
+    std::error_code error;
+    std::lock_guard<std::mutex> lock(detail::CustomRegistryMutex());
+    for (std::filesystem::directory_iterator it(root, error), end; !error && it != end; it.increment(error))
+    {
+        std::error_code is_dir_error;
+        if (!it->is_directory(is_dir_error) || is_dir_error)
+            continue;
+        const std::string name = it->path().filename().u8string();
+        if (IsReservedDirectoryName(name))
+            continue;
+        const InferredCustomModel inferred = InferCustomModel(name, ListDirectoryFileNames(it->path()));
+        if (!inferred.recognized)
+            continue;
+        models.push_back(detail::RegisterCustomLocked(name, inferred));
+    }
+    return models;
+}
+
+// 按 custom:<目录名> 找自定义模型：先查已登记的，再扫这个目录重新推断。找不到返回 nullptr。
+inline const ModelEntry *FindCustomModel(const std::string &id)
+{
+    if (id.rfind(kCustomIdPrefix, 0) != 0)
+        return nullptr;
+    const std::string name = id.substr(sizeof(kCustomIdPrefix) - 1);
+    if (name.empty())
+        return nullptr;
+    std::lock_guard<std::mutex> lock(detail::CustomRegistryMutex());
+    for (const auto &owned : detail::CustomRegistry())
+        if (owned->id == id)
+            return &owned->entry;
+    const InferredCustomModel inferred = InferCustomModel(name, ListDirectoryFileNames(CustomModelDirectory(name)));
+    if (!inferred.recognized)
+        return nullptr;
+    return detail::RegisterCustomLocked(name, inferred);
 }
 
 } // namespace local_asr

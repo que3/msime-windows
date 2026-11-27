@@ -468,6 +468,110 @@ int TestRealModel()
 }
 } // namespace
 
+// 自定义模型类型推断（纯函数，不碰磁盘）。
+void TestInferCustomModel()
+{
+    using local_asr::InferCustomModel;
+    using local_asr::ModelKind;
+
+    // transducer：encoder/decoder/joiner + tokens.txt；目录名含 streaming -> 流式。
+    auto streaming = InferCustomModel("my-streaming-zipformer",
+                                      {"encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt"});
+    CHECK(streaming.recognized);
+    CHECK(streaming.kind == ModelKind::OnlineTransducer);
+    // 同一角色多个文件优先 int8。
+    auto with_dup = InferCustomModel(
+        "my-transducer", {"encoder.onnx", "encoder.int8.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt"});
+    CHECK(with_dup.recognized);
+    CHECK(with_dup.kind == ModelKind::OfflineTransducer); // 不含 streaming -> 整句
+    CHECK(with_dup.files[0].first == "encoder");
+    CHECK(with_dup.files[0].second == "encoder.int8.onnx");
+
+    // model + tokens：目录名含 paraformer/sense-voice 才认。
+    auto para = InferCustomModel("some-paraformer-zh", {"model.int8.onnx", "tokens.txt"});
+    CHECK(para.recognized);
+    CHECK(para.kind == ModelKind::OfflineParaformer);
+    CHECK(para.model_type == "paraformer");
+    auto sense = InferCustomModel("sherpa-onnx-sense-voice-xyz", {"model.onnx", "tokens.txt"});
+    CHECK(sense.recognized);
+    CHECK(sense.kind == ModelKind::OfflineSenseVoice);
+    auto sense2 = InferCustomModel("mySenseVoiceModel", {"model.int8.onnx", "tokens.txt"});
+    CHECK(sense2.recognized && sense2.kind == ModelKind::OfflineSenseVoice);
+
+    // 推断不出来：model + tokens 但目录名没有可识别关键词；没有 tokens；空。
+    CHECK(!InferCustomModel("mystery-model", {"model.onnx", "tokens.txt"}).recognized);
+    CHECK(!InferCustomModel("my-paraformer", {"model.int8.onnx"}).recognized); // 缺 tokens
+    CHECK(!InferCustomModel("whatever", {"readme.txt"}).recognized);
+    CHECK(!InferCustomModel("x", {}).recognized);
+}
+
+// 三种摆法、自定义模型发现、崩溃护栏（走磁盘，不载入运行库）。
+void TestModelLayoutsAndCustom()
+{
+    wchar_t temp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, temp);
+    DataDir data(std::filesystem::path(temp) / L"msime-local-asr-layout-test");
+
+    const local_asr::ModelEntry &sense = *local_asr::FindModel("sense-voice-small");
+    const std::filesystem::path root = local_asr::Root();
+
+    // 摆法二：解压出的压缩包原名目录（model.root）里放齐文件 -> 认成已安装，ModelDirectory 指向它。
+    const std::filesystem::path archive_dir = root / sense.root;
+    for (const local_asr::ModelFileEntry &file : sense.files)
+        MakeFile(archive_dir / file.path, 16);
+    CHECK(local_asr::ModelFilesInstalled(sense));
+    CHECK(local_asr::ModelDirectory(sense) == archive_dir);
+
+    // 摆法一优先：id 目录也放齐 -> ModelDirectory 回到 id 目录。
+    for (const local_asr::ModelFileEntry &file : sense.files)
+        MakeFile(root / sense.id / file.path, 16);
+    CHECK(local_asr::ModelDirectory(sense) == root / sense.id);
+
+    // 摆法三：没解压的压缩包放在模型目录里（大小对） -> 认出压缩包、但 ModelFilesInstalled 另算。
+    const local_asr::ModelEntry &nano = *local_asr::FindModel("fun-asr-nano");
+    MakeFile(root / nano.archive.name, static_cast<std::uintmax_t>(nano.archive.size));
+    CHECK(!local_asr::InstalledModelArchiveFile(nano).empty());
+    CHECK(!local_asr::ModelFilesInstalled(nano));
+
+    // VAD 直接丢在模型目录根下也认。
+    MakeFile(root / local_asr::VadModel().name, static_cast<std::uintmax_t>(local_asr::VadModel().size));
+    CHECK(local_asr::VadInstalled());
+
+    // 自定义模型：Root 下一个带 paraformer 文件集 + 目录名的子目录 -> 被发现、可 FindModel。
+    MakeFile(root / "my-paraformer-voice" / "model.int8.onnx", 16);
+    MakeFile(root / "my-paraformer-voice" / "tokens.txt", 16);
+    MakeFile(root / "random-stuff" / "note.txt", 16); // 推断不出来的目录不列出
+    std::vector<std::string> discovered;
+    for (const local_asr::ModelEntry *entry : local_asr::DiscoverCustomModels())
+        discovered.emplace_back(entry->id);
+    CHECK(std::find(discovered.begin(), discovered.end(), "custom:my-paraformer-voice") != discovered.end());
+    CHECK(std::find(discovered.begin(), discovered.end(), "custom:random-stuff") == discovered.end());
+    // 内置模型的目录不会被当成自定义。
+    CHECK(std::find(discovered.begin(), discovered.end(), std::string("custom:") + sense.id) == discovered.end());
+
+    const local_asr::ModelEntry *custom = local_asr::FindModel("custom:my-paraformer-voice");
+    CHECK(custom != nullptr);
+    CHECK(custom->kind == local_asr::ModelKind::OfflineParaformer);
+    CHECK(local_asr::ModelDirectory(*custom) == root / "my-paraformer-voice");
+    CHECK(local_asr::ModelFilesInstalled(*custom));
+
+    // 崩溃护栏：写下 .load-crashed 标记后，ReadinessError 拒绝自动加载这个自定义模型。
+    FakeRuntime();
+    FakeVad();
+    CHECK(local_asr::ReadinessError("custom:my-paraformer-voice").empty()); // 没标记时就绪
+    std::ofstream(local_asr::ModelDirectory(*custom) / ".load-crashed") << "x";
+    CHECK(!local_asr::ReadinessError("custom:my-paraformer-voice").empty()); // 有标记时拒绝
+
+    // 删掉文件就回到「未安装」：状态看磁盘，发现列表里也不再有它（崩溃标记连同目录一起没了）。
+    std::filesystem::remove_all(root / "my-paraformer-voice");
+    CHECK(!local_asr::ModelFilesInstalled(*custom)); // 指针仍有效（按目录名缓存），但磁盘上没文件了
+    CHECK(!local_asr::ReadinessError("custom:my-paraformer-voice").empty());
+    std::vector<std::string> after;
+    for (const local_asr::ModelEntry *entry : local_asr::DiscoverCustomModels())
+        after.emplace_back(entry->id);
+    CHECK(std::find(after.begin(), after.end(), "custom:my-paraformer-voice") == after.end());
+}
+
 int main()
 {
     SetConsoleOutputCP(CP_UTF8);
@@ -477,6 +581,8 @@ int main()
         TestReadiness();
         TestRootOverride();
         TestStreamingSession();
+        TestInferCustomModel();
+        TestModelLayoutsAndCustom();
         TestTidy();
         TestVadSegmentStart();
         if (TestRealModel())
