@@ -411,8 +411,9 @@ struct FloatingToolbarItemsConfig
 {
     bool fullwidth = true;
     bool punctuation = true;
-    bool character_set = true;
-    bool emoji = true;
+    // 会议纪要与语音输入按钮，替换了旧的简繁（character_set）/ 表情（emoji）按钮。新功能默认显示。
+    bool minutes = true;
+    bool voice = true;
     bool screen_keyboard = false;
     bool settings = true;
 };

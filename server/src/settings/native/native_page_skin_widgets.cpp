@@ -62,16 +62,18 @@ struct ToolbarIcon
 };
 
 // ftb/default.html after the preview strips #en, #fullwidth and #puncEn.
+// 会议纪要用汉字「纪」（codepoint 0 → 走文字回退），语音输入用麦克风字形（Segoe MDL2/Fluent 的 U+E720，
+// 缺字时回退「麦」）。
 const ToolbarIcon kToolbarIcons[] = {
-    {0xE982, L"中", -1}, {0xEC46, L"半", 0}, {0xF111, L"。", 1}, {0xE88D, L"简", 2},
-    {0xE76E, L"表", 3},  {0xE765, L"键", 4}, {0xE713, L"设", 5},
+    {0xE982, L"中", -1}, {0xEC46, L"半", 0}, {0xF111, L"。", 1}, {0, L"纪", 2},
+    {0xE720, L"麦", 3},  {0xE765, L"键", 4}, {0xE713, L"设", 5},
 };
 
 // The skin's button keys for kToolbarIcons, in the same order, with the state each icon shows:
-// Chinese input, half width, Chinese punctuation, simplified.
+// Chinese input, half width, Chinese punctuation, minutes idle, voice idle.
 const ToolbarImageButtonRequest kToolbarButtons[] = {
-    {"status", "cn"}, {"fullwidth", "half"},   {"punctuation", "cn"}, {"character_set", "simplified"},
-    {"emoji", ""},    {"screen_keyboard", ""}, {"settings", ""},
+    {"status", "cn"},  {"fullwidth", "half"},   {"punctuation", "cn"}, {"minutes", "idle"},
+    {"voice", "idle"}, {"screen_keyboard", ""}, {"settings", ""},
 };
 static_assert(std::size(kToolbarButtons) == std::size(kToolbarIcons));
 

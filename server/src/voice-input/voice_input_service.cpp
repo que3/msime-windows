@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <cstdint>
 #include <cmath>
 #include <chrono>
@@ -102,6 +103,28 @@ std::atomic<std::uintptr_t> g_lock_state{0};
 std::atomic<std::uintptr_t> g_next_lock_ticket{2};
 std::atomic<bool> g_recording{false};
 std::atomic<bool> g_starting{false};
+// 录音状态通知（工具栏的麦克风按钮点亮用）。监听者在任意线程被回调；本进程只有一个。
+std::mutex g_recording_listener_mutex;
+std::function<void(bool)> g_recording_listener;
+std::atomic<bool> g_recording_notified{false};
+// 把当前 g_recording 的值通知出去，只有变化时才回调（幂等，可在各转换点随意调用）。
+void NotifyRecordingState()
+{
+    const bool active = g_recording.load();
+    if (g_recording_notified.exchange(active) == active)
+    {
+        return;
+    }
+    std::function<void(bool)> listener;
+    {
+        std::lock_guard<std::mutex> lock(g_recording_listener_mutex);
+        listener = g_recording_listener;
+    }
+    if (listener)
+    {
+        listener(active);
+    }
+}
 std::atomic<bool> g_abort_start{false};
 std::atomic<bool> g_muted_system_audio{false};
 std::atomic<bool> g_ime_active{false};
@@ -2011,6 +2034,7 @@ bool StartRecording()
     if (config.start_sound)
         g_cue_player.play_start();
     MuteSystemAudioIfEnabled(config);
+    NotifyRecordingState();
     return true;
 }
 
@@ -2028,6 +2052,7 @@ void StopRecording(std::uint64_t voice_session, std::uintptr_t lock_ticket)
         g_recording = false;
         stream_inline = g_stream_inline_this_session.load();
     }
+    NotifyRecordingState();
     const VoiceInputConfig config = GetConfiguredVoiceInput();
     // Stop the visible recording state before any blocking capture: the UIA
     // query can take RPC time, and the overlay must not keep showing live input
@@ -2285,6 +2310,7 @@ void CancelRecording(std::uintptr_t lock_ticket)
     }
     const VoiceInputConfig config = GetConfiguredVoiceInput();
     g_recording = false;
+    NotifyRecordingState();
     DiscardRecording(config);
 }
 
@@ -2632,6 +2658,26 @@ void VoiceInput::CancelRecording()
 bool VoiceInput::IsRecording()
 {
     return g_recording;
+}
+
+void VoiceInput::SetRecordingStateListener(std::function<void(bool)> listener)
+{
+    {
+        std::lock_guard<std::mutex> lock(g_recording_listener_mutex);
+        g_recording_listener = std::move(listener);
+    }
+    // 注册时立即同步一次当前状态，避免错过已经开始的录音。
+    const bool active = g_recording.load();
+    g_recording_notified.store(active);
+    std::function<void(bool)> cb;
+    {
+        std::lock_guard<std::mutex> lock(g_recording_listener_mutex);
+        cb = g_recording_listener;
+    }
+    if (cb)
+    {
+        cb(active);
+    }
 }
 
 void VoiceInput::Shutdown()

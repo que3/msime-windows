@@ -29,6 +29,8 @@
 
 所有皮肤的悬浮工具栏拖动条（`[toolbar.*].handle`）都与同一主题的 `accent` 同色，没写 `handle` 时自动取 `accent`；`examples/skin-examples/tests/test_manifests.py` 会检查写了的两者是否一致。
 
+工具栏上的「会议纪要」（`纪`）与「语音输入」（麦克风）两个按钮有「点亮」状态（录制中 / 整理中）：点亮时按钮框内画一个圆角底，底色用 `[toolbar.*].active`，图标/文字用 `[toolbar.*].active_icon`。两者都是可选键，没写时 `active` 取该皮肤的 `handle`（即强调色），`active_icon` 按 `active` 的亮度自动取白或近黑（取对比度更高的一方）。建议显式写上并沿用皮肤自己的强调色系；`active` 与工具栏底色、`active_icon` 与 `active` 的对比度都应 ≥ 3:1。原来的「简繁」（`character_set`）与「表情」（`emoji`）按钮已从工具栏移除（功能本身仍在：简繁用 `Ctrl+Shift+F` 或设置页下拉，表情面板在托盘菜单），对应的皮肤按钮键仍被解析器接受，只是不再显示。
+
 ## 内置皮肤（`default/`）
 
 [`default/`](default/) 不是外部皮肤，而是七个内置皮肤（`fluent`、`wechat`、`wechat_scroll`、`graphite`、`willow_green`、`autumn_osmanthus`、`microsoft`）与全贴图基底 `canvas` 的**出厂清单**：皮肤级的开关和完整外观（配色、圆角、版式、悬浮工具栏）都写在这里，候选框与悬浮工具栏按它绘制，输入法的代码里不再写死任何一个内置皮肤的参数。`canvas` 不能单独选用，开关沿用 `fluent` 的。
@@ -88,7 +90,7 @@ my-skin/
 | `[candidate.dark]` / `[candidate.light]` | 候选配色：`accent`、`selected`、`hover`、`surface`、`border`、`text`、`number`、`translation`、`show_selected_bar`；细分配色 `candidate_text`、`preedit_text`、`preedit_caret`、`selected_text`、`selected_number`、`selected_translation`、`translation_pos`、`translation_separator`、`selected_translation_pos`、`selected_translation_separator`、`selected_bar`、`preedit_background`、`preedit_divider`、`page_arrow_divider`（三角翻页箭头前的分隔线） |
 | `[candidate.dark.menu]` / `[candidate.light.menu]` | 候选窗右键菜单：`background`、`border`、`text`、`hover` |
 | `[candidate_window.border_image]` | v2 九宫格面板图：`source`、`light_source`（浅色主题换用的面板图，几何与 `source` 相同）、`slice_dip`、`stretch_dip`、`width_dip`、`fill`、`repeat`（`stretch` / `repeat` / `round` / `space`，同 CSS `border-image-repeat`）；子表 `[candidate_window.border_image.horizontal]` / `.vertical` 可给某一种排布换一套图和几何，见 [schema 说明](../examples/skin-examples/schema/README.md) |
-| `[toolbar]` / `[toolbar.dark]` / `[toolbar.light]` | 悬浮工具栏：`corner_radius_dip`、`icon_corner_radius_dip`（图标悬停底色的圆角，0–16），以及 `background`、`border`、`handle`（不写时取同主题的 `accent`）、`divider`、`icon`、`hover`；`mode = "image"` 时整个工具栏换成一张背景图（`image`、`image_width_dip`、`image_height_dip`），窗口按图片透明区域裁成异形，按钮用 `[toolbar.buttons.<按钮>]` 的 `x_dip`、`y_dip`、`width_dip`、`height_dip`、`icon_size_dip`、`visible`、`background`（按钮底图）、`image` 与按状态的 `[images]` 摆放；`[toolbar.button_defaults]` 给所有按钮设默认值，`[toolbar.button_flow]` 让没写坐标的按钮自动排成一行或一列，用户开关按钮时跟着增减，见 [schema 说明](../examples/skin-examples/schema/README.md#图片模式mode--image) |
+| `[toolbar]` / `[toolbar.dark]` / `[toolbar.light]` | 悬浮工具栏：`corner_radius_dip`、`icon_corner_radius_dip`（图标悬停底色的圆角，0–16），以及 `background`、`border`、`handle`（不写时取同主题的 `accent`）、`divider`、`icon`、`hover`、`active`（按钮点亮底色，不写时取 `handle`）、`active_icon`（点亮时的图标色，不写时按 `active` 亮度自动取白或近黑）；`mode = "image"` 时整个工具栏换成一张背景图（`image`、`image_width_dip`、`image_height_dip`），窗口按图片透明区域裁成异形，按钮用 `[toolbar.buttons.<按钮>]` 的 `x_dip`、`y_dip`、`width_dip`、`height_dip`、`icon_size_dip`、`visible`、`background`（按钮底图）、`image` 与按状态的 `[images]` 摆放；`[toolbar.button_defaults]` 给所有按钮设默认值，`[toolbar.button_flow]` 让没写坐标的按钮自动排成一行或一列，用户开关按钮时跟着增减，见 [schema 说明](../examples/skin-examples/schema/README.md#图片模式mode--image) |
 | `[license]` | `code`、`assets`、`source`：代码与素材的授权信息 |
 
 所有颜色键（`[candidate.*]` 里除 `show_selected_bar` 外的键、`[candidate.*.menu]` 与 `[toolbar.*]` 的全部键）都支持十六进制 `#RGB`、`#RGBA`、`#RRGGBB`、`#RRGGBBAA`，以及 `rgb(r, g, b)`、`rgba(r, g, b, a)` 和 `transparent`。十六进制必须带 `#`（清单格式的约定，与 CSS 写法一致；渲染器对不带 `#` 的写法有容错，但不要依赖它），不透明度在末尾（`#RRGGBBAA`，不是 `#AARRGGBB`），例如 `rgba(224, 138, 168, 0.28)` 与 `#e08aa847` 等价。图片路径相对于皮肤目录，且不能指向目录之外。完整的带注释示例见 [`niya-demo/skin.toml`](niya-demo/skin.toml)。

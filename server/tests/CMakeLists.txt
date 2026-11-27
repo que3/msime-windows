@@ -257,6 +257,11 @@ set(TEST_SOURCE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_floating_toolbar_image_layout.cpp"
     "${CMAKE_SOURCE_DIR}/src/window/floating_toolbar_skin.cpp"
     "${CMAKE_SOURCE_DIR}/src/window/floating_toolbar_image_layout.cpp"
+    # 工具栏「纪」「麦」按钮的状态、点亮配色与对比度，以及气泡布局 / 离屏自检渲染。
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_toolbar_buttons.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_toolbar_render.cpp"
+    "${CMAKE_SOURCE_DIR}/src/window/floating_toolbar_bar_scene.cpp"
+    "${CMAKE_SOURCE_DIR}/src/window/toolbar_bubble.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_system_font_family.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_dictionary_validation.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_stats_frame_decode.cpp"
@@ -347,6 +352,8 @@ target_compile_definitions(${TEST_EXECUTABLE_NAME}
     "MSIME_V0_15_0_CONFIG_PATH=\"${CMAKE_SOURCE_DIR}/tests/data/config_v0_15_0.default.toml\""
     "MSIME_CUSTOM_SHUANGPIN_EXAMPLE_PATH=\"${CMAKE_SOURCE_DIR}/../docs/custom-shuangpin.example.toml\""
     "MSIME_DICTIONARY_REPLAY_EXE=\"$<TARGET_FILE:${DICTIONARY_REPLAY_EXECUTABLE_NAME}>\""
+    # 工具栏对比度 / 离屏渲染测试从仓库的随包皮肤目录加载外部皮肤。
+    "MSIME_REPO_SKINS_DIR=\"${MSIME_REPO_ROOT}/skins\""
 )
 
 add_dependencies(${TEST_EXECUTABLE_NAME} ${DICTIONARY_REPLAY_EXECUTABLE_NAME})
@@ -365,6 +372,11 @@ target_link_libraries(${TEST_EXECUTABLE_NAME}
     # dictionary_manager.cpp annotates pure-Chinese imports with cpp-pinyin and clears the
     # candidate cache through user32 window messages.
     cpp-pinyin::cpp-pinyin
+    # 工具栏 / 气泡离屏渲染用 msimeui + Direct2D + WIC。
+    msimeui
+    d2d1
+    dcomp
+    windowscodecs
     dwrite
     user32
     shell32

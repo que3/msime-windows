@@ -29,6 +29,7 @@
 #include "settings/collocation_model.h"
 #include "settings/update_check.h"
 #include "statistics/stats_pipe.h"
+#include "meeting/meeting_minutes_service.h"
 #include "voice-input/voice_input_service.h"
 
 namespace
@@ -136,6 +137,7 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_ HINSTANCE /*hPrevInstance*/,
     // 上一次退出时未能落位的模型更新在这里生效：必须早于任何会话创建（此时还没有 .gram 映射）。
     collocation::ApplyPendingUpdates();
     VoiceInput::Initialize();
+    MeetingMinutes::Initialize();
     Global::candidate_ui.page_size = GetConfiguredCandidatePageSize();
 
     ::InitIpc();
@@ -245,6 +247,7 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_ HINSTANCE /*hPrevInstance*/,
     AiAssistant::Stop();
     ClipboardMonitor::Stop();
     VoiceInput::Shutdown();
+    MeetingMinutes::Shutdown();
 
     pipe_running = false;
     pipe_queueCv.notify_one();

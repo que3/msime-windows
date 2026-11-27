@@ -146,10 +146,14 @@ icon_corner_radius_dip = 15
 
 [toolbar.dark]
 hover = "rgba(90,58,34,.18)"
+active = "#F2AD68"
+active_icon = "#1A1A1A"
 icon = "#5A3A22"
 
 [toolbar.light]
 hover = "rgba(90,58,34,.18)"
+active = "#BD641E"
+active_icon = "#FFFFFF"
 icon = "#5A3A22"
 
 [toolbar.button_defaults]
