@@ -2,6 +2,7 @@
 
 #include "config/ime_config.h"
 #include "defines/globals.h"
+#include "meeting/meeting_minutes_service.h"
 #include "ipc/ipc.h"
 #include "log/ftb_diag_log.h"
 #include "settings/settings_launcher.h"
@@ -129,6 +130,15 @@ const char kSvgSettings[] =
               stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
           </svg>)";
 
+// 会议纪要：一张带几行字的纸。
+const char kSvgMeeting[] =
+    R"(<svg viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M3.5 1.75H7L9 3.75V9.75C9 10.0261 8.77614 10.25 8.5 10.25H3.5C3.22386 10.25 3 10.0261 3 9.75V2.25C3 1.97386 3.22386 1.75 3.5 1.75Z"
+              stroke="currentColor" stroke-width="0.8" stroke-linejoin="round" />
+            <path d="M6.75 1.9V3.75C6.75 3.9 6.85 4 7 4H8.85" stroke="currentColor" stroke-width="0.8" stroke-linejoin="round" />
+            <path d="M4.5 5.75H7.5M4.5 7.25H7.5M4.5 8.75H6.25" stroke="currentColor" stroke-width="0.8" stroke-linecap="round" />
+          </svg>)";
+
 const char kSvgAbout[] =
     R"(<svg viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
             <path
@@ -147,6 +157,7 @@ struct TrayMenuPresenter::Impl
     std::shared_ptr<msimeui::StackPanel> items;
     std::shared_ptr<msimeui::MenuFlyoutItem> floatingToggle;
     std::shared_ptr<msimeui::MenuFlyoutItem> schemeItem;
+    std::shared_ptr<msimeui::MenuFlyoutItem> minutesItem;
     std::shared_ptr<msimeui::Popup> schemeSubmenu;
     std::vector<std::shared_ptr<msimeui::MenuFlyoutItem>> rows;
     bool schemeSubmenuOpen = false;
@@ -295,6 +306,12 @@ void TrayMenuPresenter::RebuildScene()
     addItem(L"表情/符号面板", kSvgEmoji, false)->SetOnClick(launch(OpenEmojiPanelApplication));
     addItem(L"手写识别板", kSvgHandwriting, false)->SetOnClick(launch(OpenHandwritingPanelApplication));
     addItem(L"屏幕键盘", kSvgKeyboard, false)->SetOnClick(launch(OpenKeyboardPanelApplication));
+    // 会议纪要：文字随状态变化（开始 / 结束（已录 mm:ss）/ 正在整理…）；整理中点了只弹进度气泡、不改状态。
+    impl_->minutesItem = addItem(MeetingMinutes::TrayMenuText(), kSvgMeeting, false);
+    impl_->minutesItem->SetOnClick([this]() {
+        Hide();
+        MeetingMinutes::Toggle();
+    });
     addItem(L"语音输入", kSvgVoice, false)->SetOnClick([this]() {
         Hide();
         VoiceInput::ToggleRecording();
@@ -347,6 +364,12 @@ void TrayMenuPresenter::ApplyTheme()
     for (const auto &row : impl_->rows)
     {
         row->SetColors(impl_->text, impl_->hover);
+    }
+    // 会议纪要整理中：菜单项置灰（文字仍可点，内部只弹进度气泡）。
+    if (impl_->minutesItem && MeetingMinutes::CurrentPhase() == MeetingMinutes::Phase::Processing)
+    {
+        const D2D1_COLOR_F dim = impl_->light ? ColorFromRgb(0x9A9A9A) : ColorFromRgb(0x7A7A7A);
+        impl_->minutesItem->SetColors(dim, impl_->hover);
     }
     if (impl_->floatingToggle)
     {

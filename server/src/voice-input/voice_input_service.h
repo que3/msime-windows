@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <string>
 
 namespace VoiceInput
 {
@@ -20,4 +21,16 @@ void StartRecording();
 void StopRecording();
 void CancelRecording();
 bool IsRecording();
+
+// ---- 会议纪要快捷键接进这个共用的低级键盘钩子（SPEC3 §6.1）----
+// 全局键盘钩子只有这一个（独立钩子线程）。会议纪要的组合键在同一个钩子回调里判断：按下（不含自动
+// 重复）即触发并吞掉这次按键，与语音的 hotkey_mode 无关；语音输入整体关闭时纪要快捷键仍然可用。
+//
+// chord 的格式与校验复用 voice_hotkey_chord；空串 = 未设置。SetMeetingHotkey 设置组合键并（在 UI 线程上，
+// g_initialized 后）按需重装钩子。为了不让这个组件反向依赖会议纪要模块，真正「按下要做什么」由函数
+// 指针注入：生产在 main 里接 MeetingMinutes::Toggle；静音互斥同理接 MeetingMinutes::ShouldSkipDictationMute。
+void SetMeetingHotkey(const std::string &chord);
+void SetMeetingToggleHandler(void (*handler)());
+// 听写的「录音时静音其他应用」在纪要录制 / 整理期间要跳过（否则会把会议声音掐掉）；predicate 返回 true 时跳过。
+void SetMeetingMuteSkipPredicate(bool (*predicate)());
 } // namespace VoiceInput

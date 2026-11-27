@@ -138,6 +138,11 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_ HINSTANCE /*hPrevInstance*/,
     collocation::ApplyPendingUpdates();
     VoiceInput::Initialize();
     MeetingMinutes::Initialize();
+    // 会议纪要快捷键接进语音服务那一个全局键盘钩子（独立钩子线程）；用函数指针注入，避免 voice-input
+    // 反向依赖会议纪要模块。听写的「录音时静音其他应用」在纪要录制 / 整理期间要跳过。
+    VoiceInput::SetMeetingToggleHandler(+[]() { MeetingMinutes::Toggle(); });
+    VoiceInput::SetMeetingMuteSkipPredicate(+[]() { return MeetingMinutes::ShouldSkipDictationMute(); });
+    VoiceInput::SetMeetingHotkey(GetConfiguredMeetingMinutes().hotkey);
     Global::candidate_ui.page_size = GetConfiguredCandidatePageSize();
 
     ::InitIpc();

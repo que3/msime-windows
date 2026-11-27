@@ -196,6 +196,17 @@ std::atomic<bool> g_custom_key_swallowed{false};
 std::atomic<bool> g_custom_key_pressed{false};
 // 吞掉了一次 Esc 按下（用来取消录音）：同一次按下的自动重复和对应的抬起也要吞掉。
 std::atomic<bool> g_esc_swallowed{false};
+// 会议纪要快捷键（meeting_minutes.hotkey）：和语音快捷键共用这一个钩子，但与 hotkey_mode 无关。
+// SetMeetingHotkey 解析组合键后放进这两个 atomic；vk == 0 表示未设置，钩子据此什么都不做。
+std::atomic<unsigned> g_meeting_vk{0};
+std::atomic<unsigned> g_meeting_mods{0};
+// 吞掉了一次会议纪要主键的按下：同一次按下的自动重复和对应的抬起也要吞掉（成对）。
+std::atomic<bool> g_meeting_key_swallowed{false};
+// 「按下即触发」要调的函数（生产接 MeetingMinutes::Toggle）；为空时纪要快捷键不动作。用函数指针而不是
+// 直接调会议纪要模块，避免本组件反向依赖它、也让语音控制测试目标不必链接整条纪要管线。
+std::atomic<void (*)()> g_meeting_toggle{nullptr};
+// 听写「录音时静音其他应用」是否要跳过（纪要录制 / 整理期间）：生产接 MeetingMinutes::ShouldSkipDictationMute。
+std::atomic<bool (*)()> g_meeting_mute_skip{nullptr};
 // 吞掉了一次鼠标中键按下：对应的抬起也要吞掉。按下和抬起必须成对——放行了按下就不能吞抬起，
 // 吞了按下就不能把抬起漏给应用，否则应用会看到一个卡住的中键。
 std::atomic<bool> g_mbutton_swallowed{false};
@@ -246,6 +257,9 @@ void ShowVoiceNotice(std::wstring message, VoiceNoticeKind kind = VoiceNoticeKin
 void MuteSystemAudioIfEnabled(const VoiceInputConfig &config)
 {
     if (!config.mute_system_audio)
+        return;
+    // 会议纪要正在录制 / 整理时跳过：否则会把会议对方的声音也掐掉（SPEC3 §3.1 第 2 条）。
+    if (const auto skip = g_meeting_mute_skip.load(std::memory_order_acquire); skip && skip())
         return;
     VoiceInput::MuteOtherSystemAudio();
     g_muted_system_audio = true;
@@ -440,9 +454,27 @@ bool IsWinPressed()
 }
 
 // 开着语音输入就要键盘钩子：除了当前方式的快捷键，录音中的 Esc 取消和空格锁定在任何方式下都靠它。
+// 另外，设了会议纪要快捷键时也要装键盘钩子——纪要快捷键独立于语音输入总开关（SPEC3 §6.1）。
 bool ShouldInstallKeyboardHook(const VoiceInputConfig &config)
 {
-    return config.enabled;
+    return config.enabled || g_meeting_vk.load(std::memory_order_acquire) != 0;
+}
+
+// 解析并保存会议纪要快捷键串（不重装钩子；重装由 SetMeetingHotkey 在 UI 线程上做）。
+void StoreMeetingChord(const std::string &chord)
+{
+    unsigned vk = 0;
+    unsigned mods = 0;
+    if (!chord.empty())
+    {
+        if (const std::optional<VoiceHotkeyChord::Chord> parsed = VoiceHotkeyChord::Parse(chord))
+        {
+            vk = parsed->vk;
+            mods = parsed->modifiers;
+        }
+    }
+    g_meeting_vk.store(vk, std::memory_order_release);
+    g_meeting_mods.store(mods, std::memory_order_release);
 }
 
 bool ShouldInstallMouseHook(const VoiceInputConfig &config)
@@ -539,6 +571,7 @@ void ResetKeyboardShortcutState()
     g_mbutton_swallowed = false;
     g_custom_key_swallowed = false;
     g_custom_key_pressed = false;
+    g_meeting_key_swallowed = false;
     g_active_hold_shortcut = HoldShortcut::None;
     g_lock_state = 0;
 }
@@ -710,6 +743,35 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
                 state->store(true);
             else if (up)
                 state->store(false);
+        }
+    }
+
+    // 会议纪要快捷键：与 hotkey_mode 无关，语音输入关掉、输入法失活时也要能用（它不碰录音状态）。按下
+    // （不含自动重复）即触发并吞掉；对应的抬起也吞掉（成对）。整理期间再按一次也走同一个 Toggle（内部只弹
+    // 进度气泡、不改状态）。放在 !g_ime_active 判定与各触发方式分支之前。
+    {
+        const unsigned meeting_vk = g_meeting_vk.load(std::memory_order_acquire);
+        if (meeting_vk != 0 && key->vkCode == meeting_vk)
+        {
+            const unsigned required = g_meeting_mods.load(std::memory_order_acquire);
+            if (down)
+            {
+                // 吞过的自动重复继续吞；修饰键不齐的误触放行给应用。
+                if (g_meeting_key_swallowed.load())
+                    return 1;
+                if (CurrentModifierMask() != required)
+                    return CallNextHookEx(g_keyboard_hook, code, wparam, lparam);
+                g_meeting_key_swallowed = true;
+                if (const auto toggle = g_meeting_toggle.load(std::memory_order_acquire))
+                    toggle();
+                return 1;
+            }
+            if (up)
+            {
+                // 吞过按下才吞对应的抬起；没吞过的抬起放行给应用。
+                if (g_meeting_key_swallowed.exchange(false))
+                    return 1;
+            }
         }
     }
 
@@ -2482,6 +2544,12 @@ LRESULT CALLBACK MouseHookProc(int code, WPARAM wparam, LPARAM lparam)
 {
     return HandleMouseHook(code, wparam, lparam);
 }
+
+// 测试接缝：只设置会议纪要快捷键的组合键（不重装系统钩子，便于用合成事件驱动 KeyboardHookProc）。
+void SetMeetingHotkeyChord(const std::string &chord)
+{
+    StoreMeetingChord(chord);
+}
 } // namespace VoiceInput::Detail
 
 namespace
@@ -2763,6 +2831,24 @@ void VoiceInput::SetImeActive(bool active)
 void VoiceInput::ToggleRecording()
 {
     EnqueueControlCommand(ControlCommand::Toggle, CurrentLockTicket());
+}
+
+void VoiceInput::SetMeetingHotkey(const std::string &chord)
+{
+    StoreMeetingChord(chord);
+    // 装钩子的条件可能变了（之前没有键盘钩子、现在设了纪要快捷键，反之亦然）：按需重装。
+    if (g_initialized)
+        VoiceInput::RefreshInputHooks();
+}
+
+void VoiceInput::SetMeetingToggleHandler(void (*handler)())
+{
+    g_meeting_toggle.store(handler, std::memory_order_release);
+}
+
+void VoiceInput::SetMeetingMuteSkipPredicate(bool (*predicate)())
+{
+    g_meeting_mute_skip.store(predicate, std::memory_order_release);
 }
 
 void VoiceInput::StartRecording()
