@@ -426,6 +426,133 @@ TEST_CASE(ai_provider_slots_round_trip_without_mixing)
     fs::remove_all(unique_root, ec);
 }
 
+// [general] candidate_translations 是官方 TSF DLL 自己读的开关：为 true 时它把候选窗显示期间的 Ctrl+Enter /
+// Ctrl+数字交给 Server。它不进设置页，由配置层维护成「AI 联想可用，且 AI 行的选择方式是 ctrl」：
+// 加载时按文件自己的内容校正（该为 true 而键不存在时补进 [general]），相关设置一改就写回。
+TEST_CASE(candidate_row_commit_chord_switch_follows_ai_readiness_and_row_select_mode)
+{
+    namespace fs = std::filesystem;
+    const auto config = [](bool enabled, const std::string &provider, const std::string &endpoint,
+                           const std::string &model, const char *mode, const char *chords) {
+        std::string text = "[general]\nfloating_toolbar = true\n";
+        if (chords)
+            text += std::string("candidate_translations = ") + chords + " # 内部键\n";
+        text += std::string("[ai_assistant]\nenabled = ") + (enabled ? "true" : "false") + "\nprovider = \"" +
+                provider + "\"\nendpoint_" + provider + " = \"" + endpoint + "\"\nmodel_" + provider + " = \"" + model +
+                "\"\n";
+        if (mode)
+            text += std::string("row_select_mode = \"") + mode + "\"\n";
+        return text;
+    };
+    const std::string endpoint = "http://192.168.1.10:8000/v1";
+
+    // 可用 + ctrl：false 改成 true，其余内容（含行尾注释）不动；已经是 true 的原样返回。
+    for (const char *provider : {"openai", "claude"})
+    {
+        REQUIRE_EQ(NeutralizeRemovedFeatureConfig(config(true, provider, endpoint, "m", "ctrl", "false")),
+                   config(true, provider, endpoint, "m", "ctrl", "true"));
+        REQUIRE_EQ(NeutralizeRemovedFeatureConfig(config(true, provider, endpoint, "m", "ctrl", "true")),
+                   config(true, provider, endpoint, "m", "ctrl", "true"));
+    }
+    // 键不存在：DLL 当作 false，所以该为 true 时要补进 [general]（DLL 只认这一节里的这一行）。
+    {
+        const std::string fixed =
+            NeutralizeRemovedFeatureConfig(config(true, "openai", endpoint, "m", "ctrl", nullptr));
+        const size_t general = fixed.find("[general]");
+        const size_t key = fixed.find("candidate_translations = true");
+        const size_t next_section = fixed.find("[ai_assistant]");
+        REQUIRE(general != std::string::npos && key != std::string::npos && next_section != std::string::npos);
+        REQUIRE(general < key && key < next_section);
+    }
+    // tab、没写、认不出的选择方式：一律 false。Tab 方式下 Ctrl+Enter / Ctrl+数字原样留给应用。
+    for (const char *mode : {"tab", static_cast<const char *>(nullptr), "mouse"})
+    {
+        REQUIRE_EQ(NeutralizeRemovedFeatureConfig(config(true, "openai", endpoint, "m", mode, "true")),
+                   config(true, "openai", endpoint, "m", mode, "false"));
+    }
+    // ctrl 方式但联想用不了：总开关关着、地址空着、地址不是 http(s)、模型空着（只有空白也算空）。
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig(config(false, "openai", endpoint, "m", "ctrl", "true")),
+               config(false, "openai", endpoint, "m", "ctrl", "false"));
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig(config(true, "openai", "", "m", "ctrl", "true")),
+               config(true, "openai", "", "m", "ctrl", "false"));
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig(config(true, "openai", "192.168.1.10:8000", "m", "ctrl", "true")),
+               config(true, "openai", "192.168.1.10:8000", "m", "ctrl", "false"));
+    REQUIRE_EQ(NeutralizeRemovedFeatureConfig(config(true, "openai", endpoint, "  ", "ctrl", "true")),
+               config(true, "openai", endpoint, "  ", "ctrl", "false"));
+    // 只看当前服务商的槽位：claude 填好了，但选中的是没填的 openai。
+    {
+        const std::string other = "[general]\ncandidate_translations = true\n[ai_assistant]\nenabled = true\n"
+                                  "provider = \"openai\"\nendpoint_claude = \"" +
+                                  endpoint + "\"\nmodel_claude = \"m\"\nrow_select_mode = \"ctrl\"\n";
+        std::string expected = other;
+        expected.replace(expected.find("candidate_translations = true"), 29, "candidate_translations = false");
+        REQUIRE_EQ(NeutralizeRemovedFeatureConfig(other), expected);
+    }
+
+    const fs::path unique_root = MakeProfileRoot() / L"row-chords";
+    const fs::path data_dir = unique_root / L"metasequoiaime";
+    const fs::path config_path = data_dir / L"config.toml";
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    SeedTemplate(data_dir);
+    {
+        ScopedConfigLocation location(unique_root);
+        InitImeConfig();
+        const auto chords_on_disk = [&] {
+            return ReadText(config_path).find("\ncandidate_translations = true") != std::string::npos;
+        };
+        // 出厂：tab 方式，开关为 false。
+        REQUIRE_EQ(GetConfiguredAiAssistant().row_select_mode, std::string("tab"));
+        REQUIRE(!chords_on_disk());
+
+        // 选了 ctrl，但联想还没开、地址和模型都没填：仍是 false。
+        REQUIRE(SetConfiguredAiAssistantString("row_select_mode", "ctrl"));
+        REQUIRE(!SetConfiguredAiAssistantString("row_select_mode", "mouse"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().row_select_mode, std::string("ctrl"));
+        REQUIRE(!chords_on_disk());
+        REQUIRE(SetConfiguredAiAssistantBool("enabled", true));
+        REQUIRE(!chords_on_disk());
+        REQUIRE(SetConfiguredAiAssistantString("endpoint", "http://127.0.0.1:9/v1"));
+        REQUIRE(!chords_on_disk());
+        // 最后一项填上的那一刻写成 true。
+        REQUIRE(SetConfiguredAiAssistantString("model", "test-model"));
+        REQUIRE(chords_on_disk());
+
+        // 换回 tab 立刻关掉，再换回 ctrl 立刻打开。
+        REQUIRE(SetConfiguredAiAssistantString("row_select_mode", "tab"));
+        REQUIRE(!chords_on_disk());
+        REQUIRE(SetConfiguredAiAssistantString("row_select_mode", "ctrl"));
+        REQUIRE(chords_on_disk());
+        // 切到槽位空着的服务商、清空模型、关掉总开关，各自都让它回到 false。
+        REQUIRE(SetConfiguredAiAssistantString("provider", "claude"));
+        REQUIRE(!chords_on_disk());
+        REQUIRE(SetConfiguredAiAssistantString("provider", "openai"));
+        REQUIRE(chords_on_disk());
+        REQUIRE(SetConfiguredAiAssistantString("model", ""));
+        REQUIRE(!chords_on_disk());
+        REQUIRE(SetConfiguredAiAssistantString("model", "test-model"));
+        REQUIRE(chords_on_disk());
+        REQUIRE(SetConfiguredAiAssistantBool("enabled", false));
+        REQUIRE(!chords_on_disk());
+        REQUIRE(SetConfiguredAiAssistantBool("enabled", true));
+        REQUIRE(chords_on_disk());
+
+        // 重新加载：选择方式读得回来，开关不被改掉，也不把自己的校正当成外部变更。
+        InitImeConfig();
+        REQUIRE_EQ(GetConfiguredAiAssistant().row_select_mode, std::string("ctrl"));
+        REQUIRE(chords_on_disk());
+        REQUIRE(!ReloadImeConfigIfChanged());
+
+        // 用户手改成 false：下一次重载改回 true。
+        std::string edited = ReadText(config_path);
+        edited.replace(edited.find("\ncandidate_translations = true"), 30, "\ncandidate_translations = false");
+        WriteText(config_path, edited + "# 手改\n");
+        REQUIRE(ReloadImeConfigIfChanged());
+        REQUIRE(chords_on_disk());
+    }
+    fs::remove_all(unique_root, ec);
+}
+
 TEST_CASE(ai_json_mode_candidate_limit_and_prompt_slots_round_trip)
 {
     namespace fs = std::filesystem;
