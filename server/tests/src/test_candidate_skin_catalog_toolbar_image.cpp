@@ -170,8 +170,9 @@ TEST_CASE(candidate_skin_catalog_rejects_invalid_toolbar_image_mode)
 // Keys a newer skin may use are noticed and skipped rather than making the whole skin unusable.
 TEST_CASE(candidate_skin_catalog_notices_unused_toolbar_keys)
 {
+    // handwriting 不是已知按钮键（voice / minutes 现在是了），用它当「新皮肤用了未知键」的例子。
     const auto root = WriteSkin(L"notices", std::string(kImageToolbar) + R"(
-[toolbar.buttons.voice]
+[toolbar.buttons.handwriting]
 x_dip = 0
 y_dip = 0
 
@@ -189,9 +190,9 @@ x_dip = 40
     const auto package = CandidateSkinCatalog::Load(root, "art", &error);
     REQUIRE(error.empty());
     REQUIRE(package.has_value());
-    REQUIRE(!package->toolbarButtons.count("voice"));
+    REQUIRE(!package->toolbarButtons.count("handwriting"));
     REQUIRE(package->toolbarButtons.at("status").images.empty());
-    REQUIRE(HasNotice(*package, "toolbar.buttons.voice"));
+    REQUIRE(HasNotice(*package, "toolbar.buttons.handwriting"));
     REQUIRE(HasNotice(*package, "kana"));
     REQUIRE(HasNotice(*package, "toolbar.buttons.punctuation"));
     // A button past the image widens the window instead of being cut off, so it is not noticed.

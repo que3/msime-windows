@@ -210,6 +210,10 @@ enum class VoiceNoticeKind
 void ShowVoiceNotice(std::wstring, VoiceNoticeKind = VoiceNoticeKind::Error)
 {
 }
+// 录音状态通知在产品里给工具栏点亮麦克风用；生命周期测试只需要一个空桩。
+void NotifyRecordingState()
+{
+}
 void Sleep(unsigned)
 {
 }
