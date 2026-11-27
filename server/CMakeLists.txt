@@ -387,6 +387,8 @@ set(SRC_FILES
     "./src/window/toolbar_bubble.h"
     "./src/meeting/meeting_minutes_service.cpp"
     "./src/meeting/meeting_minutes_service.h"
+    "./src/meeting/meeting_service_core.cpp"
+    "./src/meeting/meeting_service_core.h"
     "./src/window/caret_state_indicator.cpp"
     "./src/window/caret_state_indicator.h"
     "./src/window/ime_windows.cpp"

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <string>
 
 // 会议纪要服务：点击开始录制（监听麦克风与系统声音），再次点击结束并整理成文本与可选的 AI 总结。
 //
@@ -35,4 +36,20 @@ void Toggle();
 
 // 阶段变化通知；回调可能在任意线程触发。传入空的 std::function 可注销。
 void SetPhaseListener(std::function<void(Phase)> listener);
+
+// ---- 以下是阶段 B 为托盘项、气泡与听写静音互斥新增的只读查询（接口形状不变，只新增函数）----
+
+// 当前录制已持续的秒数；非录制（Idle / Processing）时返回 0。任意线程可读。
+int RecordingElapsedSeconds();
+
+// 托盘菜单项的文字（随状态）：「开始会议纪要」/「结束会议纪要（已录 mm:ss）」/「正在整理会议纪要…」。
+std::wstring TrayMenuText();
+
+// 整理阶段当前的进度文字（给「正在整理」气泡用）：「正在识别 63%」/「正在区分说话人」/「正在生成 AI 总结」等。
+// 非整理状态返回空串。任意线程可读。
+std::wstring ProgressText();
+
+// 纪要录制 / 整理期间，听写的「录音时静音其他应用」要跳过（否则会把会议声音掐掉）。
+// = CurrentPhase() != Idle。任意线程可读。
+bool ShouldSkipDictationMute();
 } // namespace MeetingMinutes
