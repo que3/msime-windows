@@ -192,9 +192,27 @@ inline const RemoteFile &SpeakerEmbeddingModel()
     return model;
 }
 
-// 聚类参数与嵌入模型绑定（人数未知，用阈值模式）：实测 4 人片段 0.7→5 人、0.9→3 人，0.8 正好 4 人。
-// 写在这里而不是散落在 diarizer 里，换嵌入模型时一并改。
-inline constexpr float kSpeakerClusteringThreshold = 0.8f;
+// 聚类参数与嵌入模型（CAM++）绑定，人数未知，用阈值模式。写在这里而不是散落在 diarizer 里，换嵌入模型时
+// 一并改。合适的阈值随这一路的发言总时长变化——实测（同一组 4 人中文对话拼成不同长度）：
+//   发言 31 / 67 / 100 秒（录音 1–3 分钟）：0.80 正好分出 4 人，0.85 会把两个人并成一个；
+//   发言 166 秒（5 分钟）：0.80、0.85 都是 4 人；
+//   发言 327 秒（10 分钟）：0.80 把一个人拆成两个（5 人），0.85、0.90 正好 4 人；
+//   发言 965 秒（30 分钟）：0.85、0.90 都是 4 人；
+//   发言 1926 秒（60 分钟）：0.85 又把一个人拆成两个（5 人），0.90 正好 4 人。
+// 也就是录得越长，阈值要越高才不会把同一个人拆开。所以按发言时长分三档，分界取在两边都对的区间里。
+// 这组数据来自同一段素材，换一批真实会议录音时应当再标定一次。
+inline constexpr float kSpeakerClusteringThresholdShort = 0.80f;  // 发言不足 200 秒
+inline constexpr float kSpeakerClusteringThresholdMedium = 0.85f; // 200 – 1400 秒
+inline constexpr float kSpeakerClusteringThresholdLong = 0.90f;   // 1400 秒以上
+inline constexpr double kSpeakerMediumSpeechSeconds = 200.0;
+inline constexpr double kSpeakerLongSpeechSeconds = 1400.0;
+inline float SpeakerClusteringThreshold(double speech_seconds)
+{
+    if (speech_seconds < kSpeakerMediumSpeechSeconds)
+        return kSpeakerClusteringThresholdShort;
+    return speech_seconds < kSpeakerLongSpeechSeconds ? kSpeakerClusteringThresholdMedium
+                                                      : kSpeakerClusteringThresholdLong;
+}
 inline constexpr float kSpeakerMinDurationOn = 0.3f;
 inline constexpr float kSpeakerMinDurationOff = 0.5f;
 

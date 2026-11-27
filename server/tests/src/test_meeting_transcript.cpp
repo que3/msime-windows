@@ -4,6 +4,10 @@
 #include "tests/includes/test_framework.h"
 
 #include <cmath>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <system_error>
 
 using namespace MeetingTranscript;
 
@@ -147,4 +151,33 @@ TEST_CASE(meeting_transcript_file_stem)
     tm.tm_min = 5;
     REQUIRE_EQ(FileStem(tm, "原文"), std::string("会议纪要_20260102_0905_原文"));
     REQUIRE_EQ(FileStem(tm, "总结"), std::string("会议纪要_20260102_0905_总结"));
+}
+
+// 中文文件名必须按 UTF-8 转成路径：直接把 UTF-8 的 std::string 交给 std::filesystem::path，在中文 Windows 上
+// 会按 GBK 解释，磁盘上的文件名就成了乱码（真实模型端到端验证时抓到的）。
+TEST_CASE(transcript_unique_path_keeps_the_chinese_file_name)
+{
+    std::tm tm{};
+    tm.tm_year = 2026 - 1900;
+    tm.tm_mon = 10;
+    tm.tm_mday = 27;
+    tm.tm_hour = 14;
+    tm.tm_min = 3;
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / L"msime-meeting-name-test";
+    std::error_code error;
+    std::filesystem::remove_all(dir, error);
+    std::filesystem::create_directories(dir, error);
+
+    const std::filesystem::path first = MeetingTranscript::UniquePath(dir, FileStem(tm, "原文"), "txt");
+    REQUIRE(first.filename().wstring() == L"会议纪要_20261127_1403_原文.txt");
+    REQUIRE(MeetingTranscript::PathFromUtf8("总结.md").wstring() == L"总结.md");
+
+    // 重名时接 _2，名字里的中文照样完好。
+    {
+        std::ofstream stream(first, std::ios::binary);
+        stream << "x";
+    }
+    const std::filesystem::path second = MeetingTranscript::UniquePath(dir, FileStem(tm, "原文"), "txt");
+    REQUIRE(second.filename().wstring() == L"会议纪要_20261127_1403_原文_2.txt");
+    std::filesystem::remove_all(dir, error);
 }

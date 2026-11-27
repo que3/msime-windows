@@ -48,7 +48,7 @@ struct PipelineOptions
     std::filesystem::path speaker_segmentation; // 空 = 没有说话人模型，不做区分
     std::filesystem::path speaker_embedding;
     std::filesystem::path speaker_runtime_root;
-    float speaker_threshold = 0.8f;
+    float speaker_threshold = 0.0f; // 聚类阈值；0 = 按这一路的发言时长自动取（local_asr::SpeakerClusteringThreshold）
 
     // ---- 采集与输出 ----
     MeetingTranscript::CaptureSources capture = MeetingTranscript::CaptureSources::Both;

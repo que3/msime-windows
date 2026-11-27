@@ -180,15 +180,15 @@ int main(int argc, char **argv)
         return response;
     };
 
-    if (have_speaker)
+    if (have_speaker && options.speaker_threshold > 0.0f)
     {
-        // 诊断：直接对系统声音一路跑说话人区分，打印清理前后的说话人数，和 Python 基线比对。
+        // 诊断（只在命令行显式给了阈值时做）：直接对系统声音一路跑说话人区分，打印清理前后的说话人数，
+        // 和 Python 基线比对。不给阈值时管线按发言时长自动取阈值，说话人数看产出的原文。
         std::string derr;
         local_asr::DiarizationParams dp;
         dp.threshold = options.speaker_threshold;
-        const std::vector<local_asr::DiarizationSegment> raw =
-            local_asr::Diarize(model_root, options.speaker_segmentation, options.speaker_embedding, system_audio, dp,
-                               derr, {});
+        const std::vector<local_asr::DiarizationSegment> raw = local_asr::Diarize(
+            model_root, options.speaker_segmentation, options.speaker_embedding, system_audio, dp, derr, {});
         std::set<int> raw_speakers;
         for (const auto &s : raw)
             raw_speakers.insert(s.speaker);

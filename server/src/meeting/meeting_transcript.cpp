@@ -259,16 +259,25 @@ std::string FileStem(const std::tm &local_time, const std::string &kind)
     return std::string("会议纪要_") + buffer + "_" + kind;
 }
 
+std::filesystem::path PathFromUtf8(const std::string &utf8)
+{
+#if defined(__cpp_char8_t)
+    return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
+#else
+    return std::filesystem::u8path(utf8);
+#endif
+}
+
 std::filesystem::path UniquePath(const std::filesystem::path &dir, const std::string &stem, const std::string &ext)
 {
     const std::string dot_ext = ext.empty() ? "" : (ext.front() == '.' ? ext : "." + ext);
     std::error_code error;
-    std::filesystem::path candidate = dir / (stem + dot_ext);
+    std::filesystem::path candidate = dir / PathFromUtf8(stem + dot_ext);
     if (!std::filesystem::exists(candidate, error))
         return candidate;
     for (int suffix = 2; suffix < 10000; ++suffix)
     {
-        candidate = dir / (stem + "_" + std::to_string(suffix) + dot_ext);
+        candidate = dir / PathFromUtf8(stem + "_" + std::to_string(suffix) + dot_ext);
         if (!std::filesystem::exists(candidate, error))
             return candidate;
     }

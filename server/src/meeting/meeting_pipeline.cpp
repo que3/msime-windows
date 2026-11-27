@@ -11,6 +11,7 @@
 #include "meeting/meeting_wav.h"
 #include "meeting/speaker_diarizer.h"
 #include "voice-input/local_asr.h"
+#include "voice-input/local_asr_catalog.h"
 
 #include <Windows.h>
 
@@ -224,9 +225,15 @@ void LabelStream(const PipelineOptions &options, const std::shared_ptr<local_asr
             progress(Progress{Progress::Stage::Diarizing, processed * 100 / total});
         return !(cancel && cancel->load());
     };
+    // 聚类阈值按这一路的发言总时长取（识别出的句子时长之和）：短录音与长录音合适的阈值不同，见目录里的说明。
+    double speech_seconds = 0;
+    for (const local_asr::TimedSegment &s : segments)
+        speech_seconds += std::max(0.0, s.end_s - s.start_s);
+    const float threshold = options.speaker_threshold > 0.0f ? options.speaker_threshold
+                                                             : local_asr::SpeakerClusteringThreshold(speech_seconds);
     SpeakerDiarizer::Analysis analysis =
         SpeakerDiarizer::Analyze(options.speaker_runtime_root, options.speaker_segmentation, options.speaker_embedding,
-                                 audio, options.speaker_threshold, error, on_progress);
+                                 audio, threshold, error, on_progress);
     if (!analysis.ok)
     {
         diar_note = Utf8ToWide(error);
@@ -344,12 +351,14 @@ Outcome Finalize(const PipelineOptions &options, const fs::path &work_dir,
         const auto keep = [&](const fs::path &src, const char *suffix) {
             if (MeetingWav::SampleCount(src) == 0)
                 return;
-            const fs::path dst = options.output_dir / (transcript_stem + "_" + suffix + ".wav");
+            // 与原文同名前缀（原文重名时带的 _2 之类也跟着），中文文件名按 UTF-8 转成路径。
+            const fs::path dst = options.output_dir / MeetingTranscript::PathFromUtf8(
+                                                          transcript_path.stem().u8string() + "_" + suffix + ".wav");
             std::error_code copy_error;
             fs::copy_file(src, dst, fs::copy_options::overwrite_existing, copy_error);
         };
-        keep(Pipeline::MicWavPath(work_dir), "mic");
-        keep(Pipeline::SystemWavPath(work_dir), "system");
+        keep(Pipeline::MicWavPath(work_dir), "麦克风");
+        keep(Pipeline::SystemWavPath(work_dir), "系统声音");
     }
 
     if (options.summary.enabled && options.summary.transport)

@@ -81,7 +81,11 @@ std::string FormatTimestamp(double seconds);
 // `#`、每段前加 `- `。UTF-8（调用方负责加 BOM）。
 std::string Render(const Header &header, const std::vector<Paragraph> &paragraphs, bool markdown);
 
-// 文件名主干（不含扩展名）：会议纪要_<yyyyMMdd_HHmm>_<kind>。kind 是「原文」或「总结」。
+// UTF-8 字节串 → 路径。std::filesystem::path(std::string) 在 Windows 上按系统本地编码（中文系统是 GBK）
+// 解释窄字符串，UTF-8 的中文文件名会变成乱码，所以凡是把本模块的 UTF-8 字符串拼进路径都必须走这里。
+std::filesystem::path PathFromUtf8(const std::string &utf8);
+
+// 文件名主干（不含扩展名）：会议纪要_<yyyyMMdd_HHmm>_<kind>。kind 是「原文」或「总结」。UTF-8。
 std::string FileStem(const std::tm &local_time, const std::string &kind);
 
 // 在 dir 下给出一个不重名的完整路径：<dir>/<stem>.<ext>，已存在就接 _2、_3…（§3.1 第 8 条）。

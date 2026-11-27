@@ -35,10 +35,12 @@ struct LabeledSegment
 
 // ---- 纯逻辑 ----
 
-// 碎片清理（§3.6）：总发言时长 < max(min_floor_s, 全路发言总时长 * ratio_floor) 的说话人视为碎片，
-// 把它的每一段改判给时间上最近的、非碎片说话人的段；清理后按首次开口顺序重新从 0 编号。
-std::vector<Segment> CleanupFragments(std::vector<Segment> segments, double min_floor_s = 6.0,
-                                      double ratio_floor = 0.015);
+// 碎片清理：总发言时长 < max(min_floor_s, 全路发言总时长 * ratio_floor) 的说话人视为碎片（聚类偶尔会把
+// 重叠说话、笑声之类的零星几段单独分成一个「人」），把它的每一段改判给时间上最近的、非碎片说话人的段；
+// 清理后按首次开口顺序重新从 0 编号。下限定得很低：整场会议只说了一两秒的人并给邻座无伤大雅，但真正开过口
+// 的人不能被并掉（实测一分钟的 4 人对话里，每人只有 6–11 秒）。
+std::vector<Segment> CleanupFragments(std::vector<Segment> segments, double min_floor_s = 2.0,
+                                      double ratio_floor = 0.01);
 
 // 结果里不同说话人的个数。
 int NumSpeakers(const std::vector<Segment> &segments);

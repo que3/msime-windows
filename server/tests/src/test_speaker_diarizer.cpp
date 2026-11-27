@@ -22,11 +22,11 @@ local_asr::TimedSegment T(double s, double e, const std::string &text)
 
 TEST_CASE(diarizer_cleanup_removes_fragment)
 {
-    // 说话人 7 只有 2 秒，远小于 max(6, 1.5% * 总时长)；它的段改判给时间上最近的非碎片说话人，再重新编号。
+    // 说话人 7 只有 1.5 秒，小于 max(2 秒, 1% * 总时长)；它的段改判给时间上最近的非碎片说话人，再重新编号。
     std::vector<Segment> segments = {
-        S(0, 30, 2),  // 大说话人 A
-        S(30, 32, 7), // 碎片（靠近 A 和 B 的边界，离 A 更近）
-        S(32, 70, 5), // 大说话人 B
+        S(0, 30, 2),    // 大说话人 A
+        S(30, 31.5, 7), // 碎片（夹在 A 和 B 的边界上）
+        S(31.5, 70, 5), // 大说话人 B
         S(70, 100, 2),
     };
     const std::vector<Segment> cleaned = CleanupFragments(segments);
