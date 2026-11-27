@@ -54,6 +54,8 @@
 | 什么时候 | 代码 | 连到哪里 |
 |---|---|---|
 | 在语音输入页点模型的「下载」 | `server/src/settings/local_asr_download.cpp`，地址与摘要在 `server/src/voice-input/local_asr_catalog.h` | `github.com` 上 `k2-fsa/sherpa-onnx` 的 release 资产（运行库、断句模型、识别模型），按固定大小和 SHA256 校验 |
+| 在会议纪要页点「说话人模型」的「下载」 | `server/src/settings/local_asr_download.cpp` 的 `StartSpeakerDownload`，地址与摘要在 `server/src/voice-input/local_asr_catalog.h` | `github.com` 上 `k2-fsa/sherpa-onnx` 的 release 资产（pyannote 分段模型、3D-Speaker 声纹模型），按固定大小和 SHA256 校验 |
+| 会议纪要结束后的 AI 总结，**仅当**「AI 纪要总结」已开且「AI 服务」页地址和模型都已填写 | `server/src/meeting/meeting_summary.*`（分块与请求组装）→ 阶段 B 接 `server/src/ai/chat_completions.cpp` | 用户在「AI 服务」页填写的接口地址 |
 | 在输入页「整句候选」点 Trigram 模型或神经网络模型（效果优先）的「下载」 | `server/src/settings/model_download.cpp`，规格在 `lattice_model.cpp`、`neural_model.cpp` | `github.com` 上 `metasequoiaime/chinese-ime-lm` 的 release 资产，按固定大小和 SHA256 校验 |
 | 在同一处点 octagram 语法模型的「下载」 | `server/src/settings/collocation_model.cpp` | 万象 LTS：首次下载先试镜像 `cnb.cool`，再试 `github.com` 上的 `amzxyz/rime-wanxiang-data`；八股文：`github.com` 上的 `lotem/rime-octagram-data`；白霜：`raw.githubusercontent.com` 上的 `gaboolic/rime-frost`。只做格式校验，没有钉哈希 |
 | 在关于页点「检查更新」 | `server/src/settings/native/native_page_about.cpp` → `native_settings_update_download.cpp` | `api.github.com` 的 `repos/que3/msime-windows/releases/latest`；有新版本且资产带 SHA256 时接着从 `github.com` 下载安装包 |
@@ -79,9 +81,10 @@ git grep -l -E "WinHttp|curl_easy|InternetOpen|URLDownloadToFile|WSAStartup" -- 
 
 写本文时的结果是下面这些文件，多出一个就说明有了新的联网点：
 
-- `server/src/ai/chat_completions.cpp`（AI 联想与语音润色的传输层）
+- `server/src/ai/chat_completions.cpp`（AI 联想、语音润色与会议纪要总结的传输层）
 - `server/src/settings/api_credential_test.cpp`
-- `server/src/settings/model_download.cpp`、`collocation_model.cpp`、`collocation_model.h`、`local_asr_download.cpp`
+- `server/src/settings/model_download.cpp`、`collocation_model.cpp`、`collocation_model.h`、`local_asr_download.cpp`（含会议纪要的说话人模型下载）
+- `server/src/meeting/meeting_summary.cpp`（会议纪要 AI 总结的请求组装与分块；传输层由阶段 B 接 `chat_completions.cpp`，本文件自己不发请求）
 - `server/src/settings/native/native_settings_update_download.cpp`（手动检查和后台检查共用）
 - `server/src/settings/remote_store_common.cpp`
 - `server/src/utils/network_proxy.cpp`、`network_proxy.h`（代理设置本身）

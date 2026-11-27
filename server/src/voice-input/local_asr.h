@@ -18,7 +18,9 @@
 
 #include <condition_variable>
 #include <cstddef>
+#include <filesystem>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -95,6 +97,101 @@ class StreamingSession : public StreamingAsr
 // 阻塞，须在工作线程调用。
 RecognitionResult Recognize(const std::vector<float> &samples, const std::string &model_id,
                             const std::string &language);
+
+// ---- 长录音转写（会议纪要用）----
+//
+// 不占用听写的单模型缓存：一场会议独占一份识别器（Load 建、析构释放），两路音频共用同一份模型权重。
+// 所有模型类型统一成「VAD 断句 → 一句一解码」：整句模型直接解；流式 Transducer 也按句喂给一个新的在线
+// 流、InputFinished 后取结果，这样两类模型的时间戳口径一致（时间戳按样本数算，相对这一路音频的起点）。
+// 逐句解码，已解码的音频不留，内存不随时长增长。
+
+struct TimedSegment
+{
+    double start_s = 0;
+    double end_s = 0;
+    std::string text;
+};
+
+class LongFormModel
+{
+  public:
+    struct Options
+    {
+        std::filesystem::path root;    // 模型文件所在根目录
+        std::filesystem::path runtime; // 运行库所在根目录（含 runtime/；可能回退到语音输入目录）
+        std::filesystem::path vad;     // silero_vad.onnx 的完整路径（整句模型要）
+        std::string model_id;
+        std::string language; // 同 voice_input.language
+        int threads = 0;      // 0 = 默认（硬件并发的一半，夹到 1..4）
+    };
+
+    // 载入失败时返回 nullptr 并把中文原因写进 error。运行库载入一次即不卸载（和听写共用）。
+    static std::shared_ptr<LongFormModel> Load(const Options &options, std::string &error);
+
+    ~LongFormModel();
+    LongFormModel(const LongFormModel &) = delete;
+    LongFormModel &operator=(const LongFormModel &) = delete;
+
+    // 实现细节（LoadedRecognizer）对外不可见。
+    struct Impl;
+    explicit LongFormModel(std::unique_ptr<Impl> impl);
+    Impl *impl() const
+    {
+        return impl_.get();
+    }
+
+  private:
+    std::unique_ptr<Impl> impl_;
+};
+
+// 一路音频的转写流：自带 VAD 状态，按到达顺序喂单声道 16 kHz float，随时取走已经定稿的句子。
+class LongFormStream
+{
+  public:
+    explicit LongFormStream(std::shared_ptr<LongFormModel> model);
+    ~LongFormStream();
+    LongFormStream(const LongFormStream &) = delete;
+    LongFormStream &operator=(const LongFormStream &) = delete;
+
+    // 阻塞解码，在调用线程上。断出的句子追加进 finished。
+    void Push(const float *samples, std::size_t count, std::vector<TimedSegment> &finished);
+    // 收尾：把最后不足一句的尾巴也断出来。
+    void Finish(std::vector<TimedSegment> &finished);
+    // 重新解码任意一小段（说话人边界切分用）。返回整理后的文字。
+    std::string DecodeRange(const float *samples, std::size_t count);
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// ---- 说话人区分（会议纪要用；运行库绑定在 local_asr.cpp）----
+
+struct DiarizationSegment
+{
+    double start_s = 0;
+    double end_s = 0;
+    int speaker = 0; // sherpa 的聚类号
+};
+
+struct DiarizationParams
+{
+    float threshold = 0.8f;
+    float min_duration_on = 0.3f;
+    float min_duration_off = 0.5f;
+    int num_threads = 0; // 0 = 默认（min(8, 逻辑核/2)，至少 1）
+};
+
+// 运行库是否导出了说话人区分需要的函数（钉死的 1.13.8 都有；绑不到就让说话人区分不可用，不影响识别）。
+bool DiarizationAvailable();
+
+// 对一路音频做离线说话人区分。失败返回空表并把原因写进 error。progress(processed, total) 返回 false
+// 表示希望中止（能否真正中止取决于运行库，见实现注释）。samples 是单声道 16 kHz float。
+std::vector<DiarizationSegment> Diarize(const std::filesystem::path &runtime_dir,
+                                        const std::filesystem::path &segmentation_model,
+                                        const std::filesystem::path &embedding_model, const std::vector<float> &samples,
+                                        const DiarizationParams &params, std::string &error,
+                                        const std::function<bool(int processed, int total)> &progress = {});
 
 // 去掉 sherpa 输出里多余的空格、把中文后的半角句末标点换成全角。纯函数，供测试。
 std::string TidyTranscript(const std::string &text);

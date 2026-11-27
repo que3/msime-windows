@@ -743,6 +743,24 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
           {"statistics",
            {{"enabled", GetConfiguredStatisticsEnabled()}, {"retention", GetConfiguredStatisticsRetention()}}}}}};
     payload["data"]["voice_input"]["polish_presets"] = std::move(polish_presets);
+    {
+        // 会议纪要。模型目录与模型默认跟随语音输入；页面（阶段 B）据这些值与磁盘状态解析「实际在用」。
+        const MeetingMinutesConfig meeting = GetConfiguredMeetingMinutes();
+        payload["data"]["meeting_minutes"] = {
+            {"capture_sources", meeting.capture_sources},
+            {"model_dir", meeting.model_dir},
+            {"model", meeting.model},
+            {"speaker_separation", meeting.speaker_separation},
+            {"transcribe_while_recording", meeting.transcribe_while_recording},
+            {"ai_summary", meeting.ai_summary},
+            {"summary_model", meeting.summary_model},
+            {"summary_prompt", meeting.summary_prompt},
+            {"output_dir", meeting.output_dir},
+            {"file_format", meeting.file_format},
+            {"keep_audio", meeting.keep_audio},
+            {"hotkey", meeting.hotkey},
+        };
+    }
     payload["data"]["helpcode"]["custom_schemas"] = CustomHelpcodeSchemasJson();
     payload["data"]["helpcode"]["custom_directory"] = GetCustomHelpcodeDirectory();
     payload["data"]["input"]["custom_shuangpin_schemas"] = CustomShuangpinSchemasJson();
@@ -1071,6 +1089,16 @@ bool ApplyConfigUpdate(const json::object &data)
         }
         if (value.is_string())
             return SetConfiguredVoiceInputString(key, json::value_to<std::string>(value));
+        return false;
+    }
+    if (path.rfind("meeting_minutes.", 0) == 0)
+    {
+        const std::string key = path.substr(std::string("meeting_minutes.").size());
+        const json::value &value = data.at("value");
+        if (value.is_bool())
+            return SetConfiguredMeetingMinutesBool(key, json::value_to<bool>(value));
+        if (value.is_string())
+            return SetConfiguredMeetingMinutesString(key, json::value_to<std::string>(value));
         return false;
     }
     if (path.rfind("ai_assistant.", 0) == 0)

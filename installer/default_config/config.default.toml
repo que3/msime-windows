@@ -646,3 +646,39 @@ enabled = false
 # 统计保留策略：forever | 30d | 90d | 180d | 365d；Server 每天首次写入时删除
 # 超出保留窗口的记录，forever 表示永久保留、不自动删除。非法值按 forever 处理。
 retention = "forever"
+
+#
+# Meeting Minutes
+# 会议纪要
+#
+[meeting_minutes]
+# 会议纪要（用悬浮工具栏的「纪」按钮、快捷键或托盘菜单开始/结束）。录音和识别都在本机完成；
+# 只有打开 ai_summary 时，识别出的文字才会发给「AI 服务」页填写的地址。
+# 录制内容: both（麦克风 + 系统声音）| mic（仅麦克风）| system（仅系统声音）
+capture_sources = "both"
+# 识别模型目录。留空 = 跟随「语音输入」页的模型目录；填绝对路径 = 纪要自己的目录，不再跟随。
+model_dir = ""
+# 识别模型 id。留空 = 跟随「语音输入」页选的模型；填 id = 纪要自己选的模型。
+# 只有能扛住长会议的模型可用于纪要：x-asr-zh-en-offline | sense-voice-small | paraformer-zh-small |
+# x-asr-zh-en-streaming（Fun-ASR-Nano 太慢，不列入）。
+model = ""
+# 区分说话人：把不同人的发言分开标注，需先在设置页下载「说话人模型」；没下载时自动只分「我 / 对方」。
+speaker_separation = true
+# 边录边识别：结束后很快出结果，会议中占用一部分 CPU。false = 结束后再识别（会议中不占 CPU）。
+transcribe_while_recording = true
+# AI 纪要总结（默认关闭，离线优先）。打开后用「AI 服务」页的接口把识别文字整理成纪要。
+ai_summary = false
+# 总结用的模型。留空 = 用「AI 服务」页填的模型；填模型名 = 总结单独用这个模型（润色要快的小模型、
+# 总结要好一点的模型可以分开）。
+summary_model = ""
+# 总结提示词。留空 = 用内置默认提示词。
+summary_prompt = ""
+# 原文与总结文件的保存位置（绝对路径）。留空 = 文档\水杉会议纪要。
+output_dir = ""
+# 输出文件格式: txt（任何电脑双击都能打开）| md
+file_format = "txt"
+# 整理成功后是否保留两路录音（一小时两路约 230 MB）。
+keep_audio = false
+# 开始/结束会议纪要的快捷键，格式与「快捷键」页的其他自定义快捷键一致（如 "Ctrl+Shift+KeyM"）。
+# 留空 = 未设置。按一次开始、再按一次结束，没有按住录制。
+hotkey = ""

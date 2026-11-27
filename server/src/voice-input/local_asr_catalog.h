@@ -86,6 +86,13 @@ struct ModelEntry
     const char *memory_hint; // 识别时大约占用的内存
     const char *license;
     const char *notice;
+    // ---- 会议纪要相关（见 SPEC3 §3.6 的实测准入表）----
+    // 能否用于会议纪要：只有扛得住一小时录音的模型为 true，设置页的纪要模型列表只列为 true 的。
+    bool meeting_eligible = false;
+    // 跟随语音输入失效（语音输入选的模型不合格或没装）时的推荐顺序，数字小优先；0 = 不参与推荐。
+    int meeting_rank = 0;
+    // 纪要页「?」里关于「长会议是否合适」的一句（处理一小时录音大约多久）；不合格模型为空。
+    const char *meeting_long_hint = "";
 };
 
 struct RuntimeLibrary
@@ -141,6 +148,56 @@ inline const RemoteFile &VadModel()
     return vad;
 }
 
+// ---- 说话人区分模型（会议纪要用的附加组件，不是 ASR 模型）----
+//
+// 装了它，会议纪要才能把一路声音里不同的人分开标注；不装也能把「我（麦克风）」和「对方（系统声音）」
+// 分开。两个文件合计约 35 MB，都是 GitHub Releases 资产，哈希按 SPEC3 §3.6 钉死（两次独立下载核对一致）。
+// 安装布局：<Root>/speaker/segmentation/model.onnx（+ LICENSE）、
+//           <Root>/speaker/embedding/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
+// 识别模型目录可换（SetRootOverride），所以这些函数都有带 root 参数的版本。
+
+inline constexpr char kSpeakerModelId[] = "speaker-diarization";
+
+// 分段模型：pyannote segmentation-3.0，压缩包里取 sherpa-onnx-pyannote-segmentation-3-0/model.onnx。
+inline const RemoteFile &SpeakerSegmentationArchive()
+{
+    static const RemoteFile archive{
+        "sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+        L"github.com",
+        L"/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/"
+        L"sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+        6958444,
+        "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488",
+    };
+    return archive;
+}
+
+// 压缩包顶层目录（解压时整段剥掉），和压缩包里需要留下的两个成员。
+inline constexpr char kSpeakerSegmentationArchiveRoot[] = "sherpa-onnx-pyannote-segmentation-3-0";
+inline constexpr char kSpeakerSegmentationModelName[] = "model.onnx";
+inline constexpr long long kSpeakerSegmentationModelSize = 5992913;
+
+// 声纹嵌入模型：3D-Speaker CAM++（中文），直链 onnx（像 silero_vad.onnx 那样整文件下载）。
+inline const RemoteFile &SpeakerEmbeddingModel()
+{
+    static const RemoteFile model{
+        "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
+        L"github.com",
+        // tag 名里的 recongition 是上游原样拼写。
+        L"/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
+        L"3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
+        28281139,
+        "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25",
+    };
+    return model;
+}
+
+// 聚类参数与嵌入模型绑定（人数未知，用阈值模式）：实测 4 人片段 0.7→5 人、0.9→3 人，0.8 正好 4 人。
+// 写在这里而不是散落在 diarizer 里，换嵌入模型时一并改。
+inline constexpr float kSpeakerClusteringThreshold = 0.8f;
+inline constexpr float kSpeakerMinDurationOn = 0.3f;
+inline constexpr float kSpeakerMinDurationOff = 0.5f;
+
 inline const std::vector<ModelEntry> &Catalog()
 {
     static const std::vector<ModelEntry> catalog{
@@ -166,6 +223,9 @@ inline const std::vector<ModelEntry> &Catalog()
             "Apache-2.0",
             "X-ASR (https://github.com/Gilgamesh-J/X-ASR), Apache License 2.0. Converted to ONNX by the "
             "k2-fsa/sherpa-onnx project.",
+            true,
+            4,
+            "一小时的会议大约 3 分钟识别完；准确度不如整句模型。",
         },
         {
             "x-asr-zh-en-offline",
@@ -188,6 +248,9 @@ inline const std::vector<ModelEntry> &Catalog()
             "Apache-2.0",
             "X-ASR (https://github.com/Gilgamesh-J/X-ASR), Apache License 2.0. Converted to ONNX by the "
             "k2-fsa/sherpa-onnx project.",
+            true,
+            1,
+            "一小时的会议大约 2 分钟识别完，带标点，适合做纪要。",
         },
         {
             "sense-voice-small",
@@ -209,6 +272,9 @@ inline const std::vector<ModelEntry> &Catalog()
             "(https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE). Converted to ONNX by the "
             "k2-fsa/sherpa-onnx project. The model name and this attribution must be kept; it is downloaded on "
             "request and not shipped with MetasequoiaIME.",
+            true,
+            2,
+            "一小时的会议大约 1 分钟识别完。",
         },
         {
             "fun-asr-nano",
@@ -230,6 +296,9 @@ inline const std::vector<ModelEntry> &Catalog()
             "Apache-2.0",
             "Fun-ASR-Nano-2512 by Alibaba Tongyi Lab (FunAudioLLM), Apache License 2.0; its decoder is Qwen3-0.6B "
             "(Apache-2.0). Converted to ONNX by the k2-fsa/sherpa-onnx project.",
+            false,
+            0,
+            "",
         },
         {
             "paraformer-zh-small",
@@ -251,6 +320,9 @@ inline const std::vector<ModelEntry> &Catalog()
             "attribution be kept. ONNX export as published at https://www.modelscope.cn/models/crazyant/"
             "speech_paraformer_asr_nat-zh-cn-16k-common-vocab8358-onnx, packaged by the k2-fsa/sherpa-onnx project. "
             "Downloaded on request and not shipped with MetasequoiaIME.",
+            true,
+            3,
+            "一小时的会议不到 1 分钟识别完，最省资源；不带标点。",
         },
     };
     return catalog;
@@ -329,26 +401,40 @@ inline std::filesystem::path Root()
     return root.empty() ? DefaultRoot() : root;
 }
 
+// 以下布局/状态函数都有「显式指定根目录」的重载（会议纪要可以用和语音输入不同的目录）。无参版本用
+// 进程级的 Root()，现有调用方行为不变。
+inline std::filesystem::path RuntimeDirectory(const std::filesystem::path &root)
+{
+    return root / "runtime";
+}
 inline std::filesystem::path RuntimeDirectory()
 {
-    return Root() / "runtime";
+    return RuntimeDirectory(Root());
 }
 
+inline std::filesystem::path VadDirectory(const std::filesystem::path &root)
+{
+    return root / "vad";
+}
 inline std::filesystem::path VadDirectory()
 {
-    return Root() / "vad";
+    return VadDirectory(Root());
 }
 
 // 整句模型用的 silero_vad.onnx：优先 <Root>/vad/ 下的那份；用户直接把它丢在 <Root> 里的也认。
-inline std::filesystem::path VadFile()
+inline std::filesystem::path VadFile(const std::filesystem::path &root)
 {
-    const std::filesystem::path in_dir = VadDirectory() / VadModel().name;
+    const std::filesystem::path in_dir = VadDirectory(root) / VadModel().name;
     if (detail::FileHasSize(in_dir, VadModel().size))
         return in_dir;
-    const std::filesystem::path in_root = Root() / VadModel().name;
+    const std::filesystem::path in_root = root / VadModel().name;
     if (detail::FileHasSize(in_root, VadModel().size))
         return in_root;
     return in_dir; // 默认（未安装）位置
+}
+inline std::filesystem::path VadFile()
+{
+    return VadFile(Root());
 }
 
 // 一个目录里 model.files 列的每一项都在（文件非空；目录项存在）。
@@ -378,43 +464,105 @@ inline bool DirectoryHasModelFiles(const std::filesystem::path &directory, const
 //   <Root>/<id>/                （现状）
 //   <Root>/<压缩包原名目录>/     （用户把官方 tar.bz2 原样解压出来的目录，即目录项里的 root）
 // 哪个有齐文件就用哪个；都没有则返回默认的 <id> 目录（未安装时状态显示在这里）。
-inline std::filesystem::path ModelDirectory(const ModelEntry &model)
+inline std::filesystem::path ModelDirectory(const std::filesystem::path &root, const ModelEntry &model)
 {
     // 自定义模型：id 是 custom:<目录名>，文件就在用户命名的 <Root>/<目录名>/ 下。
     const std::string_view id_view(model.id);
     if (id_view.rfind(kCustomIdPrefix, 0) == 0)
-        return Root() / std::string(id_view.substr(sizeof(kCustomIdPrefix) - 1));
-    const std::filesystem::path id_dir = Root() / model.id;
+        return root / std::string(id_view.substr(sizeof(kCustomIdPrefix) - 1));
+    const std::filesystem::path id_dir = root / model.id;
     if (DirectoryHasModelFiles(id_dir, model))
         return id_dir;
     if (model.root && *model.root)
     {
-        const std::filesystem::path root_dir = Root() / model.root;
+        const std::filesystem::path root_dir = root / model.root;
         if (root_dir != id_dir && DirectoryHasModelFiles(root_dir, model))
             return root_dir;
     }
     return id_dir;
 }
+inline std::filesystem::path ModelDirectory(const ModelEntry &model)
+{
+    return ModelDirectory(Root(), model);
+}
 
 // 第三种摆法：没解压的压缩包直接放在模型目录里（<Root>/<压缩包文件名>）。返回它的路径，没有则空。
 // 大小对得上才算（只是「在不在」，内容由导入流程的 SHA256 把关）。给设置页显示「已找到压缩包」+安装用。
-inline std::filesystem::path InstalledArchiveFile(const RemoteFile &archive)
+inline std::filesystem::path InstalledArchiveFile(const std::filesystem::path &root, const RemoteFile &archive)
 {
-    const std::filesystem::path path = Root() / archive.name;
+    const std::filesystem::path path = root / archive.name;
     return detail::FileHasSize(path, archive.size) ? path : std::filesystem::path();
 }
+inline std::filesystem::path InstalledArchiveFile(const RemoteFile &archive)
+{
+    return InstalledArchiveFile(Root(), archive);
+}
 
+inline std::filesystem::path InstalledModelArchiveFile(const std::filesystem::path &root, const ModelEntry &model)
+{
+    return InstalledArchiveFile(root, model.archive);
+}
 inline std::filesystem::path InstalledModelArchiveFile(const ModelEntry &model)
 {
     return InstalledArchiveFile(model.archive);
 }
 
+// ---- 说话人区分模型的磁盘布局与状态 ----
+
+inline std::filesystem::path SpeakerDirectory(const std::filesystem::path &root)
+{
+    return root / "speaker";
+}
+
+// 分段模型 model.onnx：优先 <Root>/speaker/segmentation/model.onnx；也认用户把压缩包原样解压出的
+// <Root>/sherpa-onnx-pyannote-segmentation-3-0/model.onnx，以及直接丢在 <Root>/speaker/ 或 <Root>/ 下的。
+inline std::filesystem::path SpeakerSegmentationFile(const std::filesystem::path &root)
+{
+    const std::filesystem::path canonical = SpeakerDirectory(root) / "segmentation" / kSpeakerSegmentationModelName;
+    if (detail::FileHasSize(canonical, kSpeakerSegmentationModelSize))
+        return canonical;
+    const std::filesystem::path alternates[] = {
+        root / kSpeakerSegmentationArchiveRoot / kSpeakerSegmentationModelName,
+        SpeakerDirectory(root) / kSpeakerSegmentationModelName,
+    };
+    for (const std::filesystem::path &alt : alternates)
+        if (detail::FileHasSize(alt, kSpeakerSegmentationModelSize))
+            return alt;
+    return canonical; // 默认（未安装）位置
+}
+
+// 声纹嵌入 onnx：优先 <Root>/speaker/embedding/<name>；也认 <Root>/speaker/ 或 <Root>/ 下直接摆的那份。
+inline std::filesystem::path SpeakerEmbeddingFile(const std::filesystem::path &root)
+{
+    const char *name = SpeakerEmbeddingModel().name;
+    const long long size = SpeakerEmbeddingModel().size;
+    const std::filesystem::path canonical = SpeakerDirectory(root) / "embedding" / name;
+    if (detail::FileHasSize(canonical, size))
+        return canonical;
+    const std::filesystem::path alternates[] = {SpeakerDirectory(root) / name, root / name};
+    for (const std::filesystem::path &alt : alternates)
+        if (detail::FileHasSize(alt, size))
+            return alt;
+    return canonical; // 默认（未安装）位置
+}
+
+// 分段与声纹两个文件都在（大小等于钉死值）。
+inline bool SpeakerModelInstalled(const std::filesystem::path &root)
+{
+    return detail::FileHasSize(SpeakerSegmentationFile(root), kSpeakerSegmentationModelSize) &&
+           detail::FileHasSize(SpeakerEmbeddingFile(root), SpeakerEmbeddingModel().size);
+}
+inline bool SpeakerModelInstalled()
+{
+    return SpeakerModelInstalled(Root());
+}
+
 // ---- 安装状态：每次都看磁盘 ----
 
 // 三个 DLL 都在，且大小等于钉死值。内容是否被换过由 Server 载入前的 SHA256 校验把关。
-inline bool RuntimeInstalled()
+inline bool RuntimeInstalled(const std::filesystem::path &root)
 {
-    const std::filesystem::path directory = RuntimeDirectory();
+    const std::filesystem::path directory = RuntimeDirectory(root);
     for (const RuntimeLibrary &library : RuntimeLibraries())
     {
         if (!detail::FileHasSize(directory / library.name, library.size))
@@ -422,23 +570,39 @@ inline bool RuntimeInstalled()
     }
     return true;
 }
+inline bool RuntimeInstalled()
+{
+    return RuntimeInstalled(Root());
+}
 
+inline bool VadInstalled(const std::filesystem::path &root)
+{
+    return detail::FileHasSize(VadFile(root), VadModel().size);
+}
 inline bool VadInstalled()
 {
-    return detail::FileHasSize(VadFile(), VadModel().size);
+    return VadInstalled(Root());
 }
 
 // files 列出的每一项都在（文件非空，目录项如 Fun-ASR-Nano 的 tokenizer 存在）：id 目录或压缩包原名
 // 目录任一摆好都算已安装（ModelDirectory 已在两者间择优）。
+inline bool ModelFilesInstalled(const std::filesystem::path &root, const ModelEntry &model)
+{
+    return DirectoryHasModelFiles(ModelDirectory(root, model), model);
+}
 inline bool ModelFilesInstalled(const ModelEntry &model)
 {
-    return DirectoryHasModelFiles(ModelDirectory(model), model);
+    return ModelFilesInstalled(Root(), model);
 }
 
 // 识别所需的全部组件都在：模型、运行库，整句模型还要 VAD。
+inline bool ModelReady(const std::filesystem::path &root, const ModelEntry &model)
+{
+    return ModelFilesInstalled(root, model) && RuntimeInstalled(root) && (!NeedsVad(model) || VadInstalled(root));
+}
 inline bool ModelReady(const ModelEntry &model)
 {
-    return ModelFilesInstalled(model) && RuntimeInstalled() && (!NeedsVad(model) || VadInstalled());
+    return ModelReady(Root(), model);
 }
 
 inline std::string SourceUrl(const RemoteFile &file)
@@ -457,19 +621,23 @@ inline bool IsCustomId(std::string_view id)
 }
 
 // 上次加载这个自定义模型时进程异常退出：目录里留着 kLoadCrashMarker。内置模型不设这个标记。
-inline bool HasLoadCrashMarker(const ModelEntry &model)
+inline bool HasLoadCrashMarker(const std::filesystem::path &root, const ModelEntry &model)
 {
     if (!IsCustomId(model.id))
         return false;
     std::error_code error;
-    const std::filesystem::path marker = ModelDirectory(model) / kLoadCrashMarker;
+    const std::filesystem::path marker = ModelDirectory(root, model) / kLoadCrashMarker;
     return std::filesystem::exists(marker, error) && !error;
+}
+inline bool HasLoadCrashMarker(const ModelEntry &model)
+{
+    return HasLoadCrashMarker(Root(), model);
 }
 
 // 模型文件在磁盘上占的字节数（files 列出的那些；目录项如 tokenizer 递归求和）。供设置页显示自定义模型大小。
-inline long long ModelFilesDiskSize(const ModelEntry &model)
+inline long long ModelFilesDiskSize(const std::filesystem::path &root, const ModelEntry &model)
 {
-    const std::filesystem::path directory = ModelDirectory(model);
+    const std::filesystem::path directory = ModelDirectory(root, model);
     long long total = 0;
     std::error_code error;
     for (const ModelFileEntry &file : model.files)
@@ -500,6 +668,10 @@ inline long long ModelFilesDiskSize(const ModelEntry &model)
         }
     }
     return total;
+}
+inline long long ModelFilesDiskSize(const ModelEntry &model)
+{
+    return ModelFilesDiskSize(Root(), model);
 }
 
 // 推断出的类型给普通人看的说法：「流式 / 整句 · 家族名」。
@@ -633,11 +805,19 @@ namespace detail
 // ModelEntry 视图。登记后不删除（设置页不再列的也只是不显示），指针保持有效。
 struct OwnedCustomModel
 {
+    std::string root_key; // 规范化后的根目录；同名目录在不同根下是不同的登记项，类型不能串
     std::string id, title, model_type;
     std::vector<std::string> file_paths; // files[i].path 指向这里
     std::vector<ModelFileEntry> files;
     ModelEntry entry{};
 };
+
+// 根目录的登记键：规范化成一个稳定字符串，大小写差异不归一（Windows 不区分大小写，但同一路径
+// 前后调用用的是同一个字符串，够用）。
+inline std::string RootKey(const std::filesystem::path &root)
+{
+    return root.lexically_normal().u8string();
+}
 
 inline std::mutex &CustomRegistryMutex()
 {
@@ -652,15 +832,19 @@ inline std::deque<std::unique_ptr<OwnedCustomModel>> &CustomRegistry()
 }
 
 // 从推断结果造一个拥有式 ModelEntry 并登记，返回其 entry 指针。调用方持有 CustomRegistryMutex。
-inline const ModelEntry *RegisterCustomLocked(const std::string &directory_name, const InferredCustomModel &inferred)
+inline const ModelEntry *RegisterCustomLocked(const std::filesystem::path &root, const std::string &directory_name,
+                                              const InferredCustomModel &inferred)
 {
     const std::string id = std::string(kCustomIdPrefix) + directory_name;
+    const std::string root_key = RootKey(root);
     for (const auto &owned : CustomRegistry())
     {
-        if (owned->id == id)
-            return &owned->entry; // 已登记：目录名就是身份，直接复用
+        // 身份是「根目录 + 目录名」：两个根目录下同名的自定义模型是两项，推断出的类型不会串。
+        if (owned->root_key == root_key && owned->id == id)
+            return &owned->entry;
     }
     auto owned = std::make_unique<OwnedCustomModel>();
+    owned->root_key = root_key;
     owned->id = id;
     owned->title = directory_name;
     owned->model_type = inferred.model_type;
@@ -698,9 +882,13 @@ inline const ModelEntry *RegisterCustomLocked(const std::string &directory_name,
 } // namespace detail
 
 // 自定义模型文件就在 <Root>/<目录名>/ 下（不走压缩包原名/id 两套，它本身就是用户命名的目录）。
+inline std::filesystem::path CustomModelDirectory(const std::filesystem::path &root, const std::string &directory_name)
+{
+    return root / directory_name;
+}
 inline std::filesystem::path CustomModelDirectory(const std::string &directory_name)
 {
-    return Root() / directory_name;
+    return CustomModelDirectory(Root(), directory_name);
 }
 
 // 列出一个目录里的文件名（仅文件，不递归；tokenizer 这类子目录对自定义推断用不到）。
@@ -731,10 +919,9 @@ inline bool IsReservedDirectoryName(const std::string &name)
 }
 
 // 扫模型目录，返回所有能推断出类型的自定义模型（登记进 registry，返回其 entry 指针）。每次看磁盘。
-inline std::vector<const ModelEntry *> DiscoverCustomModels()
+inline std::vector<const ModelEntry *> DiscoverCustomModels(const std::filesystem::path &root)
 {
     std::vector<const ModelEntry *> models;
-    const std::filesystem::path root = Root();
     std::error_code error;
     std::lock_guard<std::mutex> lock(detail::CustomRegistryMutex());
     for (std::filesystem::directory_iterator it(root, error), end; !error && it != end; it.increment(error))
@@ -748,27 +935,104 @@ inline std::vector<const ModelEntry *> DiscoverCustomModels()
         const InferredCustomModel inferred = InferCustomModel(name, ListDirectoryFileNames(it->path()));
         if (!inferred.recognized)
             continue;
-        models.push_back(detail::RegisterCustomLocked(name, inferred));
+        models.push_back(detail::RegisterCustomLocked(root, name, inferred));
     }
     return models;
 }
+inline std::vector<const ModelEntry *> DiscoverCustomModels()
+{
+    return DiscoverCustomModels(Root());
+}
 
-// 按 custom:<目录名> 找自定义模型：先查已登记的，再扫这个目录重新推断。找不到返回 nullptr。
-inline const ModelEntry *FindCustomModel(const std::string &id)
+// 按 custom:<目录名> 找自定义模型：先查已登记的（同一根目录下），再扫这个目录重新推断。找不到返回 nullptr。
+inline const ModelEntry *FindCustomModel(const std::filesystem::path &root, const std::string &id)
 {
     if (id.rfind(kCustomIdPrefix, 0) != 0)
         return nullptr;
     const std::string name = id.substr(sizeof(kCustomIdPrefix) - 1);
     if (name.empty())
         return nullptr;
+    const std::string root_key = detail::RootKey(root);
     std::lock_guard<std::mutex> lock(detail::CustomRegistryMutex());
     for (const auto &owned : detail::CustomRegistry())
-        if (owned->id == id)
+        if (owned->root_key == root_key && owned->id == id)
             return &owned->entry;
-    const InferredCustomModel inferred = InferCustomModel(name, ListDirectoryFileNames(CustomModelDirectory(name)));
+    const InferredCustomModel inferred =
+        InferCustomModel(name, ListDirectoryFileNames(CustomModelDirectory(root, name)));
     if (!inferred.recognized)
         return nullptr;
-    return detail::RegisterCustomLocked(name, inferred);
+    return detail::RegisterCustomLocked(root, name, inferred);
+}
+inline const ModelEntry *FindCustomModel(const std::string &id)
+{
+    return FindCustomModel(Root(), id);
+}
+
+// 按 id 找模型（内置优先，再自定义）。带 root 的版本在指定目录下找自定义模型。
+inline const ModelEntry *FindModel(const std::filesystem::path &root, const std::string &id)
+{
+    for (const ModelEntry &entry : Catalog())
+    {
+        if (id == entry.id)
+            return &entry;
+    }
+    return FindCustomModel(root, id);
+}
+
+// ---- 会议纪要准入（见 SPEC3 §3.6）----
+
+// 自定义模型能否用于会议纪要：整句类（整句 Transducer、SenseVoice、Paraformer）和流式 Transducer 允许；
+// 推断不出类型的本来就不进目录列表。
+inline bool CustomModelMeetingEligible(const ModelEntry &model)
+{
+    switch (model.kind)
+    {
+    case ModelKind::OfflineTransducer:
+    case ModelKind::OfflineSenseVoice:
+    case ModelKind::OfflineParaformer:
+    case ModelKind::OnlineTransducer:
+        return true;
+    case ModelKind::OfflineFunAsrNano:
+        return false;
+    }
+    return false;
+}
+
+// 一个模型能否用于会议纪要：内置看 meeting_eligible，自定义按类型。
+inline bool MeetingEligible(const ModelEntry &model)
+{
+    return IsCustomId(model.id) ? CustomModelMeetingEligible(model) : model.meeting_eligible;
+}
+
+// 说话人模型行的「?」统一说法（SPEC3 §3.6）。
+inline const char *SpeakerModelHelp()
+{
+    return "约 35 MB。根据声音特征把不同人的发言分开标注（对方 1、对方 2…），AI 总结时能分清是谁说的。"
+           "只在本机运行。不下载也能用：纪要仍会把你（麦克风）和对方（电脑播放的声音）分开。";
+}
+
+// 每个纪要模型行「?」里关于「是否支持区分说话人」的统一说法（SPEC3 §3.6）。
+inline const char *MeetingSpeakerSentence()
+{
+    return "这个模型本身不区分说话人；下载下面的「说话人模型」后，纪要会把不同人的发言分开标注。";
+}
+
+// 纪要模型行「?」的整段文案：一句话特点 + 长会议是否合适 + 是否支持区分说话人。
+inline std::string MeetingModelHelp(const ModelEntry &model)
+{
+    std::string text = model.advantage && *model.advantage ? std::string(model.advantage) : std::string();
+    const char *long_hint =
+        IsCustomId(model.id) ? "自定义模型的处理速度取决于模型大小，长会议请先用一小段试试。" : model.meeting_long_hint;
+    if (long_hint && *long_hint)
+    {
+        if (!text.empty())
+            text += " ";
+        text += long_hint;
+    }
+    if (!text.empty())
+        text += " ";
+    text += MeetingSpeakerSentence();
+    return text;
 }
 
 } // namespace local_asr

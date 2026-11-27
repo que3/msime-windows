@@ -667,6 +667,214 @@ std::string MissingDetail(const ModelEntry &model)
     return detail;
 }
 
+// ---- 说话人区分模型 ----
+
+fs::path SpeakerDownloadDirectory(const fs::path &root)
+{
+    return root / ".download";
+}
+
+bool SpeakerSegMissing(const fs::path &root)
+{
+    return !local_asr::detail::FileHasSize(local_asr::SpeakerSegmentationFile(root),
+                                           local_asr::kSpeakerSegmentationModelSize);
+}
+
+bool SpeakerEmbMissing(const fs::path &root)
+{
+    return !local_asr::detail::FileHasSize(local_asr::SpeakerEmbeddingFile(root),
+                                           local_asr::SpeakerEmbeddingModel().size);
+}
+
+// 从已校验、已锁住的句柄把整个文件复制到 destination。
+bool CopyHandleToFile(HANDLE file, const fs::path &destination, std::string &error)
+{
+    std::ofstream out(destination, std::ios::binary | std::ios::trunc);
+    if (!out)
+    {
+        error = "无法写入文件";
+        return false;
+    }
+    LARGE_INTEGER zero{};
+    SetFilePointerEx(file, zero, nullptr, FILE_BEGIN);
+    std::vector<char> buffer(1 << 16);
+    for (;;)
+    {
+        DWORD read = 0;
+        if (!ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr))
+        {
+            error = "读取文件失败";
+            return false;
+        }
+        if (read == 0)
+            break;
+        out.write(buffer.data(), read);
+    }
+    SetFilePointerEx(file, zero, nullptr, FILE_BEGIN);
+    return static_cast<bool>(out);
+}
+
+bool InstallSpeakerSegmentation(const fs::path &root, HANDLE archive, std::string &error)
+{
+    const fs::path target = local_asr::SpeakerDirectory(root) / "segmentation";
+    const fs::path staging = StagingFor(target);
+    if (!ResetStaging(staging, error))
+        return false;
+    const std::string root_dir = local_asr::kSpeakerSegmentationArchiveRoot;
+    const std::vector<std::string> members = {root_dir + "/" + local_asr::kSpeakerSegmentationModelName,
+                                              root_dir + "/LICENSE"};
+    if (!RunTar(archive, staging, 1, members, error))
+        return false;
+    if (!local_asr::detail::FileHasSize(staging / local_asr::kSpeakerSegmentationModelName,
+                                        local_asr::kSpeakerSegmentationModelSize))
+    {
+        error = "分段模型 model.onnx 校验失败";
+        return false;
+    }
+    {
+        std::ofstream notice(staging / "NOTICE.md", std::ios::binary | std::ios::trunc);
+        notice << "# pyannote segmentation-3.0（会议纪要说话人分段）\n\n"
+               << "- 来源：" << local_asr::SourceUrl(local_asr::SpeakerSegmentationArchive()) << "\n"
+               << "- 许可：MIT（pyannote segmentation-3.0）\n";
+    }
+    WriteMarker(staging, local_asr::SpeakerSegmentationArchive().sha256);
+    return Promote(staging, target, error);
+}
+
+bool InstallSpeakerEmbedding(const fs::path &root, HANDLE file, std::string &error)
+{
+    const fs::path target = local_asr::SpeakerDirectory(root) / "embedding";
+    const fs::path staging = StagingFor(target);
+    if (!ResetStaging(staging, error))
+        return false;
+    if (!CopyHandleToFile(file, staging / local_asr::SpeakerEmbeddingModel().name, error))
+        return false;
+    {
+        std::ofstream notice(staging / "NOTICE.md", std::ios::binary | std::ios::trunc);
+        notice << "# 3D-Speaker CAM++（会议纪要声纹嵌入，中文）\n\n"
+               << "- 来源：" << local_asr::SourceUrl(local_asr::SpeakerEmbeddingModel()) << "\n"
+               << "- 许可：Apache-2.0（3D-Speaker CAM++，CN-Celeb）\n";
+    }
+    WriteMarker(staging, local_asr::SpeakerEmbeddingModel().sha256);
+    return Promote(staging, target, error);
+}
+
+// 下载（或从本地已有文件导入）缺的部分到 <root>/speaker/。
+void DownloadSpeakerThread(fs::path root)
+{
+    const std::string id = local_asr::kSpeakerModelId;
+    std::error_code ec;
+    fs::create_directories(SpeakerDownloadDirectory(root), ec);
+    if (ec)
+    {
+        Finish(id, "无法创建模型目录");
+        return;
+    }
+
+    struct Part
+    {
+        const RemoteFile *file;
+        bool is_archive;
+        bool missing;
+    };
+    const Part parts[] = {
+        {&local_asr::SpeakerSegmentationArchive(), true, SpeakerSegMissing(root)},
+        {&local_asr::SpeakerEmbeddingModel(), false, SpeakerEmbMissing(root)},
+    };
+    long long total = 0;
+    for (const Part &part : parts)
+        if (part.missing)
+            total += part.file->size;
+    total = (std::max)(total, 1LL);
+    long long done = 0;
+
+    for (const Part &part : parts)
+    {
+        if (!part.missing)
+            continue;
+        std::string error;
+        const auto install = [&](HANDLE handle) {
+            return part.is_archive ? InstallSpeakerSegmentation(root, handle, error)
+                                   : InstallSpeakerEmbedding(root, handle, error);
+        };
+        // 本地已有符合大小的文件（用户自己拷进 root）：校验通过就直接装，不走网络。
+        const fs::path local = root / part.file->name;
+        if (local_asr::detail::FileHasSize(local, part.file->size))
+        {
+            Handle file(OpenLocked(local));
+            if (file.valid() && Matches(file.get(), part.file->size, part.file->sha256))
+            {
+                SetState(State::Extracting, 0);
+                if (install(file.get()))
+                {
+                    done += part.file->size;
+                    continue;
+                }
+                fs::remove_all(SpeakerDownloadDirectory(root), ec);
+                Finish(id, error.empty() ? "安装失败" : error);
+                return;
+            }
+        }
+        const fs::path destination = SpeakerDownloadDirectory(root) / (std::string(part.file->name) + ".part");
+        SetState(State::Downloading, static_cast<int>(done * 100 / total));
+        const bool downloaded = DownloadFile(
+            *part.file, destination,
+            [done, total](long long received) {
+                SetState(State::Downloading, static_cast<int>((std::min)(100LL, (done + received) * 100 / total)));
+            },
+            error);
+        bool installed = false;
+        if (downloaded)
+        {
+            Handle file(OpenLocked(destination));
+            if (!file.valid() || !Matches(file.get(), part.file->size, part.file->sha256))
+                error = std::string(part.file->name) + " 的大小或校验和与发布文件不符";
+            else
+            {
+                SetState(State::Extracting, 0);
+                installed = install(file.get());
+            }
+        }
+        fs::remove(destination, ec);
+        if (!installed)
+        {
+            fs::remove_all(SpeakerDownloadDirectory(root), ec);
+            Finish(id, error.empty() ? "安装失败" : error);
+            return;
+        }
+        done += part.file->size;
+    }
+    fs::remove_all(SpeakerDownloadDirectory(root), ec);
+    Finish(id, {});
+}
+
+void ImportSpeakerThread(std::string id, fs::path root, fs::path source)
+{
+    Handle file(OpenLocked(source));
+    if (!file.valid())
+    {
+        Finish(id, "无法读取所选文件（是否正被其他程序写入？）");
+        return;
+    }
+    const long long size = FileSize(file.get());
+    std::string error;
+    if (size == local_asr::SpeakerSegmentationArchive().size &&
+        Sha256Hex(file.get()) == local_asr::SpeakerSegmentationArchive().sha256)
+    {
+        SetState(State::Extracting, 0);
+        Finish(id, InstallSpeakerSegmentation(root, file.get(), error) ? std::string() : error);
+        return;
+    }
+    if (size == local_asr::SpeakerEmbeddingModel().size &&
+        Sha256Hex(file.get()) == local_asr::SpeakerEmbeddingModel().sha256)
+    {
+        SetState(State::Extracting, 0);
+        Finish(id, InstallSpeakerEmbedding(root, file.get(), error) ? std::string() : error);
+        return;
+    }
+    Finish(id, "所选文件不是说话人分段模型压缩包或声纹 onnx（大小或校验和不符）");
+}
+
 } // namespace
 
 std::map<std::string, ModelStatus> GetStatuses()
@@ -838,6 +1046,94 @@ bool Delete(const std::string &model_id)
     fs::remove_all(StagingFor(directory), ec);
     // 安装状态看的是磁盘上的模型文件：有文件被占用删不掉时，它仍然算装着。
     return !local_asr::ModelFilesInstalled(*model);
+}
+
+ModelStatus SpeakerStatus(const std::filesystem::path &root)
+{
+    ModelStatus status;
+    State state;
+    std::string active;
+    int progress;
+    std::map<std::string, std::string> errors;
+    {
+        std::lock_guard lock(g_mutex);
+        state = g_state;
+        active = g_active_id;
+        progress = g_progress;
+        errors = g_errors;
+    }
+    const std::string id = local_asr::kSpeakerModelId;
+    status.model_installed = local_asr::SpeakerModelInstalled(root);
+    if (state != State::Idle && active == id)
+    {
+        status.state = state == State::Downloading  ? "downloading"
+                       : state == State::Extracting ? "extracting"
+                                                    : "importing";
+        status.progress = progress;
+    }
+    else if (const auto found = errors.find(id); found != errors.end())
+    {
+        status.state = "error";
+        status.error = found->second;
+    }
+    else if (status.model_installed)
+    {
+        status.state = "ready";
+        status.progress = 100;
+    }
+    else if (local_asr::detail::FileHasSize(root / local_asr::SpeakerSegmentationArchive().name,
+                                            local_asr::SpeakerSegmentationArchive().size) ||
+             local_asr::detail::FileHasSize(root / local_asr::SpeakerEmbeddingModel().name,
+                                            local_asr::SpeakerEmbeddingModel().size))
+    {
+        status.state = "archive"; // 已找到用户放进目录的文件，点安装即校验就位
+    }
+    else
+    {
+        status.state = "absent";
+    }
+    return status;
+}
+
+bool StartSpeakerDownload(const std::filesystem::path &root)
+{
+    if (root.empty())
+        return false;
+    if (local_asr::SpeakerModelInstalled(root))
+        return true;
+    bool satisfied = false;
+    if (!Claim(local_asr::kSpeakerModelId, State::Downloading, satisfied))
+        return satisfied;
+    std::thread(DownloadSpeakerThread, root).detach();
+    return true;
+}
+
+bool ImportSpeaker(const std::filesystem::path &root, const std::filesystem::path &source)
+{
+    std::error_code ec;
+    if (root.empty() || !fs::is_regular_file(source, ec) || ec)
+        return false;
+    bool satisfied = false;
+    if (!Claim(local_asr::kSpeakerModelId, State::Importing, satisfied))
+        return false;
+    std::thread(ImportSpeakerThread, std::string(local_asr::kSpeakerModelId), root, source).detach();
+    return true;
+}
+
+bool DeleteSpeaker(const std::filesystem::path &root)
+{
+    {
+        std::lock_guard lock(g_mutex);
+        if (g_state != State::Idle && g_active_id == local_asr::kSpeakerModelId)
+            return false;
+        g_errors.erase(local_asr::kSpeakerModelId);
+    }
+    const fs::path directory = local_asr::SpeakerDirectory(root);
+    std::error_code ec;
+    fs::remove_all(directory, ec);
+    fs::remove_all(StagingFor(directory / "segmentation"), ec);
+    fs::remove_all(StagingFor(directory / "embedding"), ec);
+    return !local_asr::SpeakerModelInstalled(root);
 }
 
 } // namespace local_asr_download

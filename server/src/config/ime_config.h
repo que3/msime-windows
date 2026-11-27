@@ -137,6 +137,36 @@ struct SyncConfig
     std::string s3_secret_key;
 };
 
+// [meeting_minutes] 段：会议纪要功能的配置。录音与识别只在本机做；只有打开 ai_summary 时识别出的文字
+// 才会发给「AI 服务」页填写的地址。模型目录与模型默认跟随语音输入（见 meeting/meeting_model_selection.h）。
+struct MeetingMinutesConfig
+{
+    // 录制内容：both（麦克风 + 系统声音）| mic（仅麦克风）| system（仅系统声音）。
+    std::string capture_sources = "both";
+    // 识别模型目录：空 = 跟随语音输入的模型目录（local_asr::Root()）；非空 = 纪要自己的目录（绝对路径）。
+    std::string model_dir;
+    // 识别模型 id：空 = 跟随语音输入选的模型；非空 = 纪要自己选的模型。
+    std::string model;
+    // 区分说话人（需已下载说话人模型；没下载时自动只分「我 / 对方」）。
+    bool speaker_separation = true;
+    // 边录边识别；false = 结束后再识别（会议中不占 CPU）。
+    bool transcribe_while_recording = true;
+    // AI 纪要总结，默认关（离线优先）。打开后用「AI 服务」页的接口。
+    bool ai_summary = false;
+    // 总结用的模型：空 = 用「AI 服务」页的模型（只替换模型名，接口仍是 AI 服务页的）。
+    std::string summary_model;
+    // 总结提示词：空 = 内置默认（见 meeting/meeting_summary.h 的 DefaultSummaryPrompt）。
+    std::string summary_prompt;
+    // 原文与总结文件的保存位置：空 = 文档\水杉会议纪要。
+    std::string output_dir;
+    // 输出文件格式：txt | md。
+    std::string file_format = "txt";
+    // 整理成功后是否保留两路录音（一小时约 230 MB）。
+    bool keep_audio = false;
+    // 开始/结束纪要的快捷键，格式同 voice_input.hotkey_custom；空 = 未设置。
+    std::string hotkey;
+};
+
 void InitImeConfig();
 void InvalidateImeConfigWriteTime();
 void NotifyImeServerConfigChanged();
@@ -676,6 +706,14 @@ bool SetConfiguredVoiceInputString(const std::string &key, const std::string &va
 // mute_system_audio、stream_inline_preedit，以及旧设置页的 notification_sound（同时写两个提示音）。
 bool SetConfiguredVoiceInputBool(const std::string &key, bool value);
 const AiAssistantConfig &GetConfiguredAiAssistant();
+// [meeting_minutes] 段。按值返回快照：纪要服务的工作线程、采集线程与设置页会同时读它。
+MeetingMinutesConfig GetConfiguredMeetingMinutes();
+// key 是 [meeting_minutes] 里的 TOML 键名，写盘成功后同步进内存快照。不认识的键或不合法的值返回 false。
+// 字符串键：capture_sources（both | mic | system）、model_dir（空或绝对路径）、model、summary_model、
+// summary_prompt、output_dir（空或绝对路径）、file_format（txt | md）、hotkey（空或合法组合键）。
+bool SetConfiguredMeetingMinutesString(const std::string &key, const std::string &value);
+// 布尔键：speaker_separation、transcribe_while_recording、ai_summary、keep_audio。
+bool SetConfiguredMeetingMinutesBool(const std::string &key, bool value);
 // Snapshot by value: download threads and network workers read it while the settings host rewrites it.
 NetworkProxyConfig GetConfiguredNetworkProxy();
 bool SetConfiguredNetworkString(const std::string &key, const std::string &value);

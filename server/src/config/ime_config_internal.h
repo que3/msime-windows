@@ -268,6 +268,9 @@ extern VoiceInputConfig g_voice_input;
 // [ai_service] 段：语音润色与会议纪要总结共用。润色请求在后台线程读它，加载时由 IPC 线程重写，所以也走快照锁。
 extern std::shared_mutex g_ai_service_mutex;
 extern AiServiceConfig g_ai_service; // guarded by g_ai_service_mutex
+// 会议纪要配置，和 g_voice_input 一样被 IPC worker 线程改写、被纪要服务 / 采集线程读取，走同一把锁。
+extern std::shared_mutex g_meeting_minutes_mutex;
+extern MeetingMinutesConfig g_meeting_minutes;
 extern AiAssistantConfig g_ai_assistant;
 // config.toml 里 [general] candidate_translations 当前的值：加载时读出，SyncCandidateRowCommitChords 写入后更新。
 extern bool g_candidate_row_commit_chords;
