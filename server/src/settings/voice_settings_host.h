@@ -16,6 +16,23 @@
 
 namespace voice_settings_host
 {
+// ---- 录音设备 ----
+
+struct AudioInputDevice
+{
+    std::string id; // WASAPI 端点 ID（UTF-8）；空 = 系统默认（枚举结果里不含这一项，由页面另加）。
+    std::string name; // 显示名（UTF-8）
+    bool is_default = false;
+};
+
+// 枚举本机的录音端点（麦克风等），经采集库 metasequoia::voice::EnumerateCaptureDevices。
+// 带一个很短的时间缓存（~1.5 秒）：快照每次重建都调它，缓存避免每次写配置都重新起 COM 枚举。
+// 不打开任何设备、不录音。枚举失败返回空表。
+std::vector<AudioInputDevice> EnumerateInputDevices();
+} // namespace voice_settings_host
+
+namespace voice_settings_host
+{
 // ---- 本地模型目录 ----
 
 struct ModelDirectoryInfo

@@ -199,6 +199,8 @@ TEST_CASE(voice_config_templates_ship_only_the_new_keys)
         "hotkey_mode",
         "hotkey_custom",
         "hotkey_hold_space_lock",
+        "input_device_id",
+        "input_device_name",
         "local_asr_model",
         "local_asr_model_dir",
         "polish_text",

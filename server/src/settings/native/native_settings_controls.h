@@ -623,6 +623,11 @@ class Dropdown : public msimeui::Visual
     // label, like applyDropdownValue.
     void SetValue(const std::string &value);
     std::string GetValue() const;
+    // 菜单当前是否展开。刷新选项前据此跳过，避免打断用户正在浏览的下拉。
+    bool IsOpen() const
+    {
+        return open_;
+    }
     void SetSelectedIndex(size_t index);
     size_t GetSelectedIndex() const;
     void SetLabelOverride(std::wstring label);

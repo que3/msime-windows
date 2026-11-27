@@ -484,6 +484,11 @@ hotkey_mode = "mouse_middle_toggle"
 hotkey_custom = ""
 # 长按类方式（ralt / ctrl_win / rctrl_ralt / mouse_middle_hold / custom_hold）录音时按空格锁定，松手不停止。
 hotkey_hold_space_lock = true
+# 录音设备。input_device_id 是 WASAPI 端点 ID，留空表示跟随系统默认录音设备。
+# input_device_name 只记上次选中设备的显示名，设备被拔掉时在设置页显示它的名字。
+# 所选设备不在时录音会自动改用系统默认设备。
+input_device_id = ""
+input_device_name = ""
 # 使用的本地模型:
 #   x-asr-zh-en-streaming | x-asr-zh-en-offline | sense-voice-small | fun-asr-nano | paraformer-zh-small
 # 默认中英流式：边说边出字，内存占用最小。留空表示尚未选择。

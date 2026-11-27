@@ -413,6 +413,8 @@ target_include_directories(MetasequoiaImeSettingsUiTests PRIVATE "${CMAKE_BINARY
 target_link_libraries(MetasequoiaImeSettingsUiTests PRIVATE
     msimeui
     MetasequoiaIme::Engine
+    # voice_settings_host.cpp enumerates capture endpoints for the recording-device dropdown.
+    MetasequoiaIme::VoiceCapture
     fmt::fmt
     Boost::locale
     Boost::json

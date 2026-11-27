@@ -36,6 +36,7 @@
 #include <future>
 #include <mutex>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1802,6 +1803,23 @@ void ShowVoiceNotice(std::wstring message, VoiceNoticeKind kind)
     ShowVoiceNoticeWindow(kind, std::move(message));
 }
 
+// 所选录音设备不可用、已自动改用系统默认设备时提示一次。同一个设备在同一次 Server 运行里只提示一次，
+// 否则每次开麦都弹。device_name 为空（没记住名字）时用省略的说法。
+void NotifyVoiceDeviceFallbackOnce(const std::string &device_id, const std::string &device_name)
+{
+    static std::mutex notified_mutex;
+    static std::set<std::string> notified_devices;
+    {
+        std::lock_guard<std::mutex> lock(notified_mutex);
+        if (!notified_devices.insert(device_id).second)
+            return;
+    }
+    const std::wstring name = string_to_wstring(device_name);
+    std::wstring message = name.empty() ? L"所选录音设备不可用，已改用系统默认设备。"
+                                        : L"所选录音设备「" + name + L"」不可用，已改用系统默认设备。";
+    ShowVoiceNotice(std::move(message), VoiceNoticeKind::Error);
+}
+
 bool StartRecording()
 {
     if (g_recording)
@@ -1952,7 +1970,18 @@ bool StartRecording()
         AbortPendingStart("aborted before capture");
         return false;
     }
-    if (!g_capture.start(AudioCallback))
+    metasequoia::voice::AudioCaptureOptions capture_options;
+    capture_options.source = metasequoia::voice::AudioSource::Microphone;
+    capture_options.device_id = config.input_device_id;
+    bool capture_started = g_capture.start(capture_options, AudioCallback);
+    if (!capture_started && !config.input_device_id.empty())
+    {
+        // 所选设备不在 / 打不开：别让用户这次白说，自动改用系统默认设备；同一设备同一次运行只提示一次。
+        NotifyVoiceDeviceFallbackOnce(config.input_device_id, config.input_device_name);
+        capture_options.device_id.clear();
+        capture_started = g_capture.start(capture_options, AudioCallback);
+    }
+    if (!capture_started)
     {
         AbortPendingStart("capture start failed");
         ShowVoiceNotice(L"无法启动麦克风。");
