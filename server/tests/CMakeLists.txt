@@ -28,6 +28,7 @@ add_executable(test_voice_lock_recovery
     src/test_voice_lock_recovery.cpp
     ${CMAKE_SOURCE_DIR}/src/voice-input/voice_input_service.cpp
     ${CMAKE_SOURCE_DIR}/src/voice-input/voice_providers.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice-input/voice_hotkey_chord.cpp
     ${CMAKE_SOURCE_DIR}/src/voice-input/voice_corrections.cpp
     ${CMAKE_SOURCE_DIR}/src/ai/chat_protocol.cpp)
 target_compile_definitions(test_voice_lock_recovery PRIVATE MSIME_VOICE_CONTROL_TEST)
@@ -56,6 +57,16 @@ target_include_directories(test_local_asr PRIVATE ../src "${MSIME_REPO_ROOT}")
 target_compile_features(test_local_asr PRIVATE cxx_std_17)
 target_compile_definitions(test_local_asr PRIVATE NOMINMAX UNICODE _UNICODE)
 add_test(NAME local_asr COMMAND test_local_asr)
+
+# 语音录音自定义快捷键：解析 / 格式化 / 校验 / 冲突检测；纯模块，无系统依赖。
+add_executable(test_voice_hotkey_chord
+    portable/main.cpp
+    src/test_voice_hotkey_chord.cpp
+    ../src/voice-input/voice_hotkey_chord.cpp)
+target_include_directories(test_voice_hotkey_chord PRIVATE "${CMAKE_SOURCE_DIR}" ../src "${MSIME_REPO_ROOT}")
+target_compile_features(test_voice_hotkey_chord PRIVATE cxx_std_17)
+target_compile_definitions(test_voice_hotkey_chord PRIVATE NOMINMAX UNICODE _UNICODE)
+add_test(NAME voice_hotkey_chord COMMAND test_voice_hotkey_chord)
 
 # 语音纠正词：解析、合并、套用与文件读写；只依赖引擎的 data_path.h，数据目录指到临时目录。
 add_executable(test_voice_corrections
@@ -207,6 +218,7 @@ set(TEST_SOURCE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_voice_config.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_reasoning_strip.cpp"
     "${CMAKE_SOURCE_DIR}/src/voice-input/voice_providers.cpp"
+    "${CMAKE_SOURCE_DIR}/src/voice-input/voice_hotkey_chord.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_floating_toolbar_visibility_policy.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_caret_state_indicator_policy.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_tray_menu_placement.cpp"
@@ -380,6 +392,7 @@ set(SETTINGS_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_ai_model_list_scroll.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_voice_local_model.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_voice_page.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_shortcut_voice.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_voice_host.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_help_tip.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_page_build.cpp"

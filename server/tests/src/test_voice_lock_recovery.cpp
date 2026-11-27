@@ -538,6 +538,35 @@ void PressCtrlF9()
     KeyUp(VK_LCONTROL);
 }
 
+// 自定义快捷键测试统一用 "Ctrl+Shift+KeyK"。主键是 'K'（0x4B）。
+constexpr UINT kCustomMainVk = 'K';
+
+// 按下 Ctrl + Shift，再按主键；返回主键按下这一下的钩子结果（非 0 表示被吞）。
+LRESULT PressCustomChordDown()
+{
+    KeyDown(VK_LCONTROL);
+    KeyDown(VK_LSHIFT);
+    return SendKey(kCustomMainVk, true);
+}
+
+LRESULT ReleaseCustomMain()
+{
+    return SendKey(kCustomMainVk, false);
+}
+
+void ReleaseCustomModifiers()
+{
+    KeyUp(VK_LSHIFT);
+    KeyUp(VK_LCONTROL);
+}
+
+VoiceInputConfig TestCustomConfig(const char *mode, const char *chord)
+{
+    VoiceInputConfig config = TestConfig(true, mode);
+    config.hotkey_custom = chord;
+    return config;
+}
+
 // One middle-button event through the real mouse-hook entry. A non-zero result
 // means the hook swallowed the event.
 LRESULT SendMiddle(bool down, DWORD flags = 0)
@@ -1057,6 +1086,173 @@ TEST_CASE(ctrl_f9_toggle_starts_and_stops)
     PumpMessages();
     REQUIRE(WaitNormalStop(stop_before, hides_before));
     REQUIRE(!VoiceInput::IsRecording());
+}
+
+// 自定义 toggle 方式：按一下 Ctrl+Shift+K 开始，再按一下结束；主键的按下和抬起成对被吞。
+TEST_CASE(custom_toggle_starts_and_stops)
+{
+    ServiceFixture fixture;
+    UseConfig(TestCustomConfig("custom_toggle", "Ctrl+Shift+KeyK"));
+    ResetCapture();
+    REQUIRE(PressCustomChordDown() != 0); // 主键按下被吞
+    REQUIRE(ReleaseCustomMain() != 0);    // 对应的抬起也被吞（成对）
+    ReleaseCustomModifiers();
+    PumpMessages();
+    REQUIRE(WaitCaptureEntered());
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+
+    const int stop_before = CaptureStopCount();
+    const int hides_before = g_hide_count.load();
+    REQUIRE(PressCustomChordDown() != 0);
+    REQUIRE(ReleaseCustomMain() != 0);
+    ReleaseCustomModifiers();
+    PumpMessages();
+    REQUIRE(WaitNormalStop(stop_before, hides_before));
+    REQUIRE(!VoiceInput::IsRecording());
+}
+
+// 自定义 hold 方式：按住 Ctrl+Shift+K 录音，松开主键结束。
+TEST_CASE(custom_hold_starts_and_stops_on_release)
+{
+    ServiceFixture fixture;
+    UseConfig(TestCustomConfig("custom_hold", "Ctrl+Shift+KeyK"));
+    ResetCapture();
+    REQUIRE(PressCustomChordDown() != 0);
+    PumpMessages();
+    REQUIRE(WaitCaptureEntered());
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+
+    const int stop_before = CaptureStopCount();
+    const int hides_before = g_hide_count.load();
+    REQUIRE(ReleaseCustomMain() != 0); // 松开主键结束，并吞掉这次抬起
+    ReleaseCustomModifiers();
+    PumpMessages();
+    REQUIRE(WaitNormalStop(stop_before, hides_before));
+    REQUIRE(!VoiceInput::IsRecording());
+}
+
+// 自定义 hold：任一必需修饰键先松开也结束（主键还按着）。
+TEST_CASE(custom_hold_ends_when_modifier_released_first)
+{
+    ServiceFixture fixture;
+    UseConfig(TestCustomConfig("custom_hold", "Ctrl+Shift+KeyK"));
+    ResetCapture();
+    REQUIRE(PressCustomChordDown() != 0);
+    PumpMessages();
+    REQUIRE(WaitCaptureEntered());
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+
+    const int stop_before = CaptureStopCount();
+    const int hides_before = g_hide_count.load();
+    KeyUp(VK_LCONTROL); // 松开一个必需修饰键
+    PumpMessages();
+    REQUIRE(WaitNormalStop(stop_before, hides_before));
+    REQUIRE(!VoiceInput::IsRecording());
+    ReleaseCustomMain();
+    KeyUp(VK_LSHIFT);
+}
+
+// 自定义方式下，录音中按 Esc 取消。
+TEST_CASE(custom_toggle_esc_cancels)
+{
+    ServiceFixture fixture;
+    UseConfig(TestCustomConfig("custom_toggle", "Ctrl+Shift+KeyK"));
+    ResetCapture();
+    REQUIRE(PressCustomChordDown() != 0);
+    ReleaseCustomMain();
+    ReleaseCustomModifiers();
+    PumpMessages();
+    REQUIRE(WaitCaptureEntered());
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+
+    const int stop_before = CaptureStopCount();
+    REQUIRE(SendKey(VK_ESCAPE, true) != 0); // Esc 被吞并取消
+    SendKey(VK_ESCAPE, false);
+    PumpMessages();
+    REQUIRE(WaitFor([stop_before] { return CaptureStopCount() > stop_before && !VoiceInput::IsRecording(); }));
+}
+
+// 自定义 hold 的空格锁定：锁定后松开主键不停止，再按一次才结束。
+TEST_CASE(custom_hold_space_lock_keeps_recording)
+{
+    ServiceFixture fixture;
+    UseConfig(TestCustomConfig("custom_hold", "Ctrl+Shift+KeyK"));
+    ResetCapture();
+    REQUIRE(PressCustomChordDown() != 0);
+    PumpMessages();
+    REQUIRE(WaitCaptureEntered());
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+
+    PressSpace(); // 锁定
+    PumpMessages();
+    REQUIRE(WaitFor([] { return g_actions_true_count.load() >= 1; }));
+    const int stop_before = CaptureStopCount();
+    ReleaseCustomMain(); // 已锁定：松开主键不结束
+    ReleaseCustomModifiers();
+    PumpMessages();
+    REQUIRE(VoiceInput::IsRecording());
+    REQUIRE_EQ(CaptureStopCount(), stop_before);
+
+    // 再按一次自定义快捷键结束。
+    const int hides_before = g_hide_count.load();
+    REQUIRE(PressCustomChordDown() != 0);
+    ReleaseCustomMain();
+    ReleaseCustomModifiers();
+    PumpMessages();
+    REQUIRE(WaitNormalStop(stop_before, hides_before));
+    REQUIRE(!VoiceInput::IsRecording());
+}
+
+// 没录快捷键（hotkey_custom 为空）时，自定义方式不监听、不吞键、不开始录音。
+TEST_CASE(custom_unset_chord_does_nothing)
+{
+    ServiceFixture fixture;
+    UseConfig(TestCustomConfig("custom_toggle", ""));
+    ResetCapture();
+    REQUIRE(PressCustomChordDown() == 0); // 不吞
+    ReleaseCustomMain();
+    ReleaseCustomModifiers();
+    PumpMessages();
+    REQUIRE(!VoiceInput::IsRecording());
+}
+
+// 修饰键不齐时不触发（防误触），主键原样放行。
+TEST_CASE(custom_toggle_ignores_wrong_modifiers)
+{
+    ServiceFixture fixture;
+    UseConfig(TestCustomConfig("custom_toggle", "Ctrl+Shift+KeyK"));
+    ResetCapture();
+    KeyDown(VK_LCONTROL); // 只有 Ctrl，少了 Shift
+    REQUIRE(SendKey(kCustomMainVk, true) == 0);
+    SendKey(kCustomMainVk, false);
+    KeyUp(VK_LCONTROL);
+    PumpMessages();
+    REQUIRE(!VoiceInput::IsRecording());
+}
+
+// 换触发方式后，自定义长按的状态被 RefreshInputHooks 释放，不会把录音留在后台。
+TEST_CASE(custom_mode_switch_releases_recording)
+{
+    ServiceFixture fixture;
+    UseConfig(TestCustomConfig("custom_hold", "Ctrl+Shift+KeyK"));
+    ResetCapture();
+    REQUIRE(PressCustomChordDown() != 0);
+    PumpMessages();
+    REQUIRE(WaitCaptureEntered());
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+
+    const int stop_before = CaptureStopCount();
+    UseConfig(TestConfig(true, "mouse_middle_toggle")); // 换方式：应停掉正在进行的长按录音
+    PumpMessages();
+    REQUIRE(WaitFor([stop_before] { return CaptureStopCount() > stop_before && !VoiceInput::IsRecording(); }));
+    ReleaseCustomMain();
+    ReleaseCustomModifiers();
 }
 
 // All three supported hold shortcuts share the hook's gesture lifecycle.
@@ -1593,6 +1789,9 @@ TEST_CASE(hotkey_modes_are_mutually_exclusive)
     {
         const std::string mode_name(mode_id);
         const VoiceInput::HotkeyMode mode = VoiceInput::ParseHotkeyMode(mode_id);
+        // 两种自定义方式没有固定的物理手势（快捷键由用户录），由 custom_* 专项用例覆盖，这里只测六种预设。
+        if (VoiceInput::IsCustomHotkeyMode(mode))
+            continue;
         const VoiceInputConfig config = TestConfig(true, mode_name.c_str());
         UseConfig(config);
         for (const Trigger trigger :

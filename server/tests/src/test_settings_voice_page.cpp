@@ -16,8 +16,6 @@ using native_settings::RadioOption;
 using native_settings::VoiceCorrectionList;
 using native_settings::voice_fields::InputBox;
 
-constexpr size_t kHotkeyRadios = 6;
-
 Json CorrectionsResponse(const Json &request, bool ok, const std::string &message,
                          const std::vector<std::pair<std::string, std::string>> &entries)
 {
@@ -49,56 +47,19 @@ Dropdown *DropdownWithValue(VoicePageScene &scene, const std::string &value)
 }
 } // namespace
 
-// 录音快捷键是六选一：页面列出的六种方式与 Server 认的六个取值一一对应，选一个就取消其余的。
-TEST_CASE(voice_page_hotkey_is_a_six_way_radio_group)
+// 录音快捷键整块已挪到「快捷键」页：语音页只剩一行指引，不再有触发方式单选、也不写 hotkey_mode。
+TEST_CASE(voice_page_points_recording_hotkey_to_shortcut_page)
 {
     auto &scene = VoicePageScene::Create();
-    Json voice = DefaultVoice();
-    voice["hotkey_mode"] = "ctrl_win";
-    scene.Snapshot(voice);
+    scene.Snapshot(DefaultVoice());
 
-    auto radios = scene.Visible<RadioOption>();
-    REQUIRE(radios.size() >= kHotkeyRadios);
-    const std::vector<std::wstring> labels = {L"长按右 Alt，松开结束",         L"按 Ctrl + F9 开始，再按一次结束",
-                                              L"长按 Ctrl + Win，松开结束",    L"长按右 Ctrl + 右 Alt，松开结束",
-                                              L"单击鼠标中键开始，再单击结束", L"按住鼠标中键，松开结束"};
-    const auto &ids = VoiceInput::HotkeyModeIds();
-    REQUIRE(ids.size() == kHotkeyRadios);
-    for (size_t i = 0; i < kHotkeyRadios; ++i)
-    {
-        REQUIRE(radios[i]->GetText() == labels[i]);
-        // 快照里是 ctrl_win：只有它被选中。
-        REQUIRE(radios[i]->IsChecked() == (ids[i] == "ctrl_win"));
-    }
-
-    // 逐个点过去：写进配置的值就是 Server 的取值，任何时候都只有一个被选中。
-    for (size_t i = 0; i < kHotkeyRadios; ++i)
-    {
-        if (radios[i]->IsChecked())
-            continue;
-        scene.sent.clear();
-        const auto rect = radios[i]->GetBounds();
-        scene.harness.Click(rect.x + 14.0f, rect.y + rect.height * 0.5f);
-        REQUIRE(scene.ConfigWritten("voice_input.hotkey_mode", std::string(ids[i])));
-        REQUIRE(scene.Sent("configUpdate").size() == 1);
-        for (size_t j = 0; j < kHotkeyRadios; ++j)
-            REQUIRE(radios[j]->IsChecked() == (j == i));
-    }
-
-    // 旧版那四个独立的开关不再存在，页面不会去写它们。
+    REQUIRE(scene.LabelContaining(L"挪到「快捷键」页"));
+    // 语音页不再写录音快捷键或空格锁定。
     for (const std::string &path : scene.ConfigPathsWritten())
-        REQUIRE(path == "voice_input.hotkey_mode");
-
-    // 空格锁定是独立的复选框，并说明只对长按类方式有效；Esc 取消有一行说明。
-    const auto checks = scene.Visible<CheckOption>();
-    REQUIRE(checks.size() == 1);
-    REQUIRE(checks[0]->IsChecked());
-    REQUIRE(scene.LabelContaining(L"只对「长按」和「按住」的方式有效"));
-    REQUIRE(scene.LabelVisible(L"录音中按 Esc 取消本次录音。"));
-    scene.sent.clear();
-    const auto rect = checks[0]->GetBounds();
-    scene.harness.Click(rect.x + 12.0f, rect.y + rect.height * 0.5f);
-    REQUIRE(scene.ConfigWritten("voice_input.hotkey_hold_space_lock", false));
+    {
+        REQUIRE(path != "voice_input.hotkey_mode");
+        REQUIRE(path != "voice_input.hotkey_hold_space_lock");
+    }
     scene.onScreen = false;
 }
 
@@ -222,16 +183,16 @@ TEST_CASE(voice_page_corrections_import_panel)
     scene.Snapshot(DefaultVoice());
     scene.Receive(CorrectionsResponse(scene.LastCorrectionsRequest("list"), true, "", {{"剪权", "鉴权"}}));
 
-    // 面板默认收着，点「批量导入…」展开。
+    // 面板默认收着，点「批量导入…」展开。录音快捷键已挪到「快捷键」页，语音页上只有 3 个模型单选。
     REQUIRE(scene.FindButton(L"导入") == nullptr);
-    REQUIRE(scene.Visible<RadioOption>().size() == kHotkeyRadios + 3);
+    REQUIRE(scene.Visible<RadioOption>().size() == 3);
     scene.Click(scene.FindButton(L"批量导入…"));
     auto *run = scene.FindButton(L"导入");
     REQUIRE(run != nullptr);
     REQUIRE(scene.LabelContaining(L"每行一条，写成「错词 -> 正词」"));
     REQUIRE(scene.FindPlainButton(L"从文件读取…") != nullptr);
     auto radios = scene.Visible<RadioOption>();
-    REQUIRE(radios.size() == kHotkeyRadios + 3 + 2);
+    REQUIRE(radios.size() == 3 + 2);
     RadioOption *append = radios[radios.size() - 2];
     RadioOption *replace = radios[radios.size() - 1];
     REQUIRE(append->GetText() == L"新增（保留已有，同名的以新的为准）");

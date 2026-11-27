@@ -197,6 +197,7 @@ TEST_CASE(voice_config_templates_ship_only_the_new_keys)
     const std::set<std::string> expected = {
         "voice_input",
         "hotkey_mode",
+        "hotkey_custom",
         "hotkey_hold_space_lock",
         "local_asr_model",
         "local_asr_model_dir",
@@ -261,9 +262,9 @@ TEST_CASE(voice_config_merge_folds_legacy_hotkeys_into_one_mode)
     REQUIRE_EQ(mode_after(legacy(false, true, true, true)), std::string("ctrl_f9"));
     REQUIRE_EQ(mode_after(legacy(false, false, true, true)), std::string("ctrl_win"));
     REQUIRE_EQ(mode_after(legacy(false, false, false, true)), std::string("rctrl_ralt"));
-    // 四个全关的旧配置没有对应的新取值：升级合并逻辑（ime_config_template.cpp，本轮不改）对「有旧键但
-    // 一个都没开」仍折算成 ralt。新出厂默认只影响「完全没有这些旧键」的全新配置（见下一条）。
-    REQUIRE_EQ(mode_after(legacy(false, false, false, false)), std::string("ralt"));
+    // 四个全关的旧配置没有对应的新取值：不再凭空折算成 ralt，而是跟随新出厂默认（鼠标中键单击），
+    // 与「完全没有这些旧键」的全新配置一致。
+    REQUIRE_EQ(mode_after(legacy(false, false, false, false)), std::string("mouse_middle_toggle"));
     // 缺的键按旧版默认值算：只写了 hotkey_ralt = false 的配置，Ctrl+F9 当时是开着的。
     REQUIRE_EQ(mode_after("[voice_input]\nhotkey_ralt = false\n"), std::string("ctrl_f9"));
     // 已经有 hotkey_mode 的配置不再看旧键。
