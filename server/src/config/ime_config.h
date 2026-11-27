@@ -19,7 +19,7 @@ struct VoiceInputConfig
     bool enabled = false;
     // 录音触发方式，单选：ralt | ctrl_f9 | ctrl_win | rctrl_ralt | mouse_middle_toggle | mouse_middle_hold
     // （voice-input/voice_providers.h 的 HotkeyMode）。所有方式下录音中按 Esc 取消本次录音。
-    std::string hotkey_mode = "ralt";
+    std::string hotkey_mode = "mouse_middle_toggle";
     // 长按类方式（ralt / ctrl_win / rctrl_ralt / mouse_middle_hold）录音时按空格锁定，松手不停止。
     bool hotkey_hold_space_lock = true;
     // 语音识别只在本机做。使用的本地模型 id（voice-input/local_asr_catalog.h）；空 = 未选择。

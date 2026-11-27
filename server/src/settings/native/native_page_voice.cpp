@@ -1100,7 +1100,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
             return;
         const SettingsModel &model = context.model;
         enabled->SetChecked(model.GetBool("voice_input.enabled"));
-        hotkeyGroup.SetValue(model.GetString("voice_input.hotkey_mode", "ralt"));
+        hotkeyGroup.SetValue(model.GetString("voice_input.hotkey_mode", "mouse_middle_toggle"));
         SyncModels();
 
         if (const Json *raw = model.Find("voice_input.polish_presets"); raw && raw->is_array())
@@ -1174,7 +1174,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         auto column = std::make_shared<Column>(0.0f);
         column->Add(Heading(L"录音快捷键", L"右 Alt、Ctrl+F9、Ctrl+Win、右 Ctrl+右 Alt、鼠标中键"));
         column->Add(SectionDescription(L"选一种开始录音的方式，同一时间只用一种。"));
-        hotkeyGroup.SetValue("ralt");
+        hotkeyGroup.SetValue("mouse_middle_toggle");
         for (const HotkeyChoice &choice : kHotkeyChoices)
         {
             auto option = hotkeyGroup.Add(choice.label, choice.id);
