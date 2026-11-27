@@ -480,6 +480,7 @@ set(SETTINGS_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_ai_model_list_scroll.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_voice_local_model.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_voice_page.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_meeting_page.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_ai_service_page.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_shortcut_voice.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_voice_host.cpp"
