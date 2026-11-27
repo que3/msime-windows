@@ -154,6 +154,13 @@ Dropdown::Options GridDropdown()
     return options;
 }
 
+std::shared_ptr<Dropdown> MakeGridDropdown(std::vector<DropdownOption> options)
+{
+    auto dropdown = std::make_shared<Dropdown>(std::move(options), GridDropdown());
+    dropdown->SetHeight(40.0f);
+    return dropdown;
+}
+
 // 列表行右侧的小按钮：与相邻页模型行的按钮同款，只是不要 100px 的最小宽度。
 std::shared_ptr<Button> RowButton(const wchar_t *text)
 {
