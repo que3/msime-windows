@@ -2,6 +2,7 @@
 
 #include "config/ime_config.h"
 #include "engine/core/data_path.h"
+#include "msime/voice/audio_capture.h"
 #include "settings/local_asr_download.h"
 #include "voice-input/local_asr_catalog.h"
 
@@ -10,7 +11,9 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
+#include <mutex>
 #include <system_error>
 
 namespace voice_settings_host
@@ -558,5 +561,32 @@ fs::path PromptForCorrectionsFile(HWND owner)
 fs::path PromptForCorrectionsExport(HWND owner)
 {
     return ShowFileDialog(owner, true, false, L"导出纠正词", {}, L"语音纠正词.txt");
+}
+
+std::vector<AudioInputDevice> EnumerateInputDevices()
+{
+    // 快照每次重建都会调它（包括语音页可见时每 2 秒的轮询，和每次写配置）。WASAPI 枚举要起 COM，
+    // 连点几下配置时重复枚举是浪费，所以缓存 ~1.5 秒；插拔设备最多 1.5 秒后反映到列表上，足够。
+    static std::mutex cache_mutex;
+    static std::vector<AudioInputDevice> cached;
+    static std::chrono::steady_clock::time_point cached_at{};
+    static bool has_cache = false;
+
+    const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        if (has_cache && now - cached_at < std::chrono::milliseconds(1500))
+            return cached;
+    }
+
+    std::vector<AudioInputDevice> fresh;
+    for (const auto &device : metasequoia::voice::EnumerateCaptureDevices())
+        fresh.push_back(AudioInputDevice{device.id, device.name, device.is_default});
+
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    cached = fresh;
+    cached_at = now;
+    has_cache = true;
+    return fresh;
 }
 } // namespace voice_settings_host

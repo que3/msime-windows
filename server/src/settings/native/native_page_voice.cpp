@@ -302,6 +302,13 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
     std::shared_ptr<ToggleSwitch> enabled;
     std::shared_ptr<StatusPill> statusPill;
 
+    // 录音设备
+    std::shared_ptr<Dropdown> deviceDropdown;
+    Notice deviceNote; // 所选设备不在列表（未连接）时的小字说明
+    // 上次用来重建下拉选项的指纹（默认设备名 + 枚举列表 + 选中 id + 保存名）。没变就不重建，
+    // 这样 2 秒一次的快照刷新不会让选项或选中项无故跳变。
+    std::string deviceSignature;
+
     // 本地模型
     struct ModelRow
     {
@@ -1194,6 +1201,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
             return;
         const SettingsModel &model = context.model;
         enabled->SetChecked(model.GetBool("voice_input.enabled"));
+        SyncDevices();
         SyncModels();
 
         if (const Json *raw = model.Find("voice_input.polish_presets"); raw && raw->is_array())
@@ -1281,7 +1289,95 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         page.AddSection(column);
     }
 
-    // 3. 本地模型：目录一行、模型列表、浏览器下载的直链。
+    // 3. 录音设备：选用哪个录音端点；默认跟随系统默认设备。设备枚举在设置进程里做，随快照下发。
+    void BuildRecordingDevice(PageBuilder &page)
+    {
+        auto column = std::make_shared<Column>(0.0f);
+        column->Add(Heading(L"录音设备", L"选择麦克风等录音设备"));
+        column->Add(SectionDescription(L"选「跟随系统默认」就用 Windows 当前的默认录音设备。"
+                                       L"选定的设备被拔掉或停用时，录音会自动改用系统默认设备。"));
+        deviceDropdown = MakeGridDropdown({{L"跟随系统默认", "", false, {}}});
+        deviceDropdown->SetOnChanged([this](size_t, const DropdownOption &option) {
+            // 存 id 与显示名：选「跟随系统默认」时两者清空；其余记下名字，设备拔掉后用来在界面上显示它。
+            const std::wstring name = option.value.empty() ? std::wstring() : option.label;
+            Write("voice_input.input_device_name", Narrow(name));
+            Write("voice_input.input_device_id", option.value);
+        });
+        auto grid = std::make_shared<FormGrid>();
+        grid->Add(std::make_shared<Field>(L"录音设备", deviceDropdown), true);
+        column->Add(grid);
+        deviceNote = MakeNotice({0.0f, 6.0f, 0.0f, 0.0f});
+        column->Add(deviceNote.box);
+        page.AddSection(column);
+    }
+
+    // 快照 -> 录音设备下拉。列表来自快照里的枚举结果；选中项始终是配置里的 input_device_id。
+    void SyncDevices()
+    {
+        if (!deviceDropdown)
+            return;
+        // 下拉展开时不打断用户：这一轮跳过，下一份快照（最多 2 秒后）再刷。
+        if (deviceDropdown->IsOpen())
+            return;
+        const SettingsModel &model = context.model;
+        const std::string savedId = model.GetString("voice_input.input_device_id");
+        const std::string savedName = model.GetString("voice_input.input_device_name");
+
+        std::wstring defaultName;
+        std::vector<std::pair<std::string, std::wstring>> devices; // id, 显示名
+        if (const Json *list = model.Find("voice_input.input_devices"); list && list->is_array())
+        {
+            for (const auto &d : *list)
+            {
+                if (!d.is_object())
+                    continue;
+                const std::string id = d.value("id", std::string());
+                const std::wstring name = Widen(d.value("name", std::string()));
+                if (d.value("isDefault", false))
+                    defaultName = name;
+                devices.emplace_back(id, name);
+            }
+        }
+        bool savedPresent = savedId.empty();
+        for (const auto &[id, name] : devices)
+            if (id == savedId)
+                savedPresent = true;
+
+        // 指纹：默认名 + 设备列表 + 选中 id + 保存名。没变就不重建选项，避免刷新时跳变。
+        std::string signature = Narrow(defaultName);
+        signature.push_back('\x1e');
+        for (const auto &[id, name] : devices)
+        {
+            signature += id;
+            signature.push_back('\x1f');
+            signature += Narrow(name);
+            signature.push_back('\x1e');
+        }
+        signature += '|' + savedId + '|' + savedName;
+
+        if (signature != deviceSignature)
+        {
+            deviceSignature = signature;
+            std::vector<DropdownOption> options;
+            std::wstring first = L"跟随系统默认";
+            if (!defaultName.empty())
+                first += L"（" + defaultName + L"）";
+            options.push_back({first, "", false, {}});
+            for (const auto &[id, name] : devices)
+                options.push_back({name, id, false, {}});
+            if (!savedPresent)
+            {
+                // 保存的设备现在不在列表里：多一项「<名字>（未连接）」并保持选中。
+                const std::wstring label = (savedName.empty() ? Widen(savedId) : Widen(savedName)) + L"（未连接）";
+                options.push_back({label, savedId, false, {}});
+            }
+            deviceDropdown->SetOptions(std::move(options));
+        }
+        deviceDropdown->SetValue(savedId);
+        deviceNote.Set(savedPresent ? L"" : L"所选录音设备当前不可用，录音时会改用系统默认设备。", TextRole::Muted);
+    }
+
+    // 4. 本地模型：目录一行、模型列表、浏览器下载的直链。
     void BuildModels(PageBuilder &page)
     {
         SettingsModel *model = &context.model;
@@ -1742,6 +1838,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
 
         BuildMaster(page);
         BuildHotkeyPointer(page);
+        BuildRecordingDevice(page);
         BuildModels(page);
         BuildCorrections(page);
         BuildPolish(page);

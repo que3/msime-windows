@@ -587,6 +587,17 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"hotkey_mode", voice.hotkey_mode},
             {"hotkey_custom", voice.hotkey_custom},
             {"hotkey_hold_space_lock", voice.hotkey_hold_space_lock},
+            {"input_device_id", voice.input_device_id},
+            {"input_device_name", voice.input_device_name},
+            {"input_devices", [] {
+                 // 录音端点列表随快照下发，语音页每 2 秒的轮询据此刷新；枚举带短缓存，不打开任何设备。
+                 nlohmann::json devices = nlohmann::json::array();
+                 for (const auto &device : voice_settings_host::EnumerateInputDevices())
+                     devices.push_back(nlohmann::json{{"id", device.id},
+                                                      {"name", device.name},
+                                                      {"isDefault", device.is_default}});
+                 return devices;
+             }()},
             {"local_asr_model", voice.local_asr_model},
             {"local_asr_model_dir", voice.local_asr_model_dir},
             {"local_asr_dir", [] {
