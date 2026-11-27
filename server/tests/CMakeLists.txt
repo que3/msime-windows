@@ -58,6 +58,81 @@ target_compile_features(test_local_asr PRIVATE cxx_std_17)
 target_compile_definitions(test_local_asr PRIVATE NOMINMAX UNICODE _UNICODE)
 add_test(NAME local_asr COMMAND test_local_asr)
 
+# ---- 会议纪要（包 A3）----
+# 纯逻辑：原文生成、AI 总结分块、模型选择、时间轴、WAV、会话状态。
+add_executable(test_meeting_transcript
+    portable/main.cpp
+    src/test_meeting_transcript.cpp
+    ../src/meeting/meeting_transcript.cpp)
+target_include_directories(test_meeting_transcript PRIVATE "${CMAKE_SOURCE_DIR}" ../src "${MSIME_REPO_ROOT}")
+target_compile_features(test_meeting_transcript PRIVATE cxx_std_17)
+target_compile_definitions(test_meeting_transcript PRIVATE NOMINMAX UNICODE _UNICODE)
+add_test(NAME meeting_transcript COMMAND test_meeting_transcript)
+
+add_executable(test_meeting_summary
+    portable/main.cpp
+    src/test_meeting_summary.cpp
+    ../src/meeting/meeting_summary.cpp)
+target_include_directories(test_meeting_summary PRIVATE "${CMAKE_SOURCE_DIR}" ../src "${MSIME_REPO_ROOT}")
+target_compile_features(test_meeting_summary PRIVATE cxx_std_17)
+target_compile_definitions(test_meeting_summary PRIVATE NOMINMAX UNICODE _UNICODE)
+add_test(NAME meeting_summary COMMAND test_meeting_summary)
+
+add_executable(test_meeting_model_selection
+    portable/main.cpp
+    src/test_meeting_model_selection.cpp)
+target_include_directories(test_meeting_model_selection PRIVATE "${CMAKE_SOURCE_DIR}" ../src "${MSIME_REPO_ROOT}")
+target_compile_features(test_meeting_model_selection PRIVATE cxx_std_17)
+target_compile_definitions(test_meeting_model_selection PRIVATE NOMINMAX UNICODE _UNICODE)
+add_test(NAME meeting_model_selection COMMAND test_meeting_model_selection)
+
+add_executable(test_meeting_timeline
+    portable/main.cpp
+    src/test_meeting_timeline.cpp)
+target_include_directories(test_meeting_timeline PRIVATE "${CMAKE_SOURCE_DIR}" ../src "${MSIME_REPO_ROOT}")
+target_compile_features(test_meeting_timeline PRIVATE cxx_std_17)
+target_compile_definitions(test_meeting_timeline PRIVATE NOMINMAX UNICODE _UNICODE)
+add_test(NAME meeting_timeline COMMAND test_meeting_timeline)
+
+add_executable(test_meeting_wav
+    portable/main.cpp
+    src/test_meeting_wav.cpp)
+target_include_directories(test_meeting_wav PRIVATE "${CMAKE_SOURCE_DIR}" ../src "${MSIME_REPO_ROOT}")
+target_compile_features(test_meeting_wav PRIVATE cxx_std_17)
+target_compile_definitions(test_meeting_wav PRIVATE NOMINMAX UNICODE _UNICODE)
+add_test(NAME meeting_wav COMMAND test_meeting_wav)
+
+add_executable(test_meeting_session_state
+    portable/main.cpp
+    src/test_meeting_session_state.cpp)
+target_include_directories(test_meeting_session_state PRIVATE "${CMAKE_SOURCE_DIR}" ../src "${MSIME_REPO_ROOT}")
+target_compile_features(test_meeting_session_state PRIVATE cxx_std_17)
+target_compile_definitions(test_meeting_session_state PRIVATE NOMINMAX UNICODE _UNICODE)
+target_link_libraries(test_meeting_session_state PRIVATE nlohmann_json::nlohmann_json)
+add_test(NAME meeting_session_state COMMAND test_meeting_session_state)
+
+add_executable(test_speaker_diarizer
+    portable/main.cpp
+    src/test_speaker_diarizer.cpp
+    ../src/meeting/speaker_diarizer.cpp
+    ../src/voice-input/local_asr.cpp)
+target_include_directories(test_speaker_diarizer PRIVATE "${CMAKE_SOURCE_DIR}" ../src "${MSIME_REPO_ROOT}")
+target_compile_features(test_speaker_diarizer PRIVATE cxx_std_17)
+target_compile_definitions(test_speaker_diarizer PRIVATE NOMINMAX UNICODE _UNICODE)
+add_test(NAME speaker_diarizer COMMAND test_speaker_diarizer)
+
+# 真实模型端到端验证工具（SPEC3 §5.6）：手动运行，不进 ctest。见 src/meeting_e2e.cpp 的用法。
+add_executable(meeting_e2e
+    src/meeting_e2e.cpp
+    ../src/meeting/meeting_pipeline.cpp
+    ../src/meeting/meeting_transcript.cpp
+    ../src/meeting/meeting_summary.cpp
+    ../src/meeting/speaker_diarizer.cpp
+    ../src/voice-input/local_asr.cpp)
+target_include_directories(meeting_e2e PRIVATE ../src "${MSIME_REPO_ROOT}")
+target_compile_features(meeting_e2e PRIVATE cxx_std_17)
+target_compile_definitions(meeting_e2e PRIVATE NOMINMAX UNICODE _UNICODE)
+
 # 语音录音自定义快捷键：解析 / 格式化 / 校验 / 冲突检测；纯模块，无系统依赖。
 add_executable(test_voice_hotkey_chord
     portable/main.cpp
