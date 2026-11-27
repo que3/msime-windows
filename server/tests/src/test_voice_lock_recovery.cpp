@@ -12,13 +12,16 @@
 #include <nlohmann/json.hpp>
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -149,6 +152,47 @@ std::mutex g_commit_mutex;
 std::wstring g_inserted_text;
 std::atomic<int> g_insert_text_count{0};
 
+// 「边说边打字」用的假焦点与假注入。假想桌面上有几个输入框（编号 1、2……），g_focused_field 是光标此刻
+// 所在的那个，0 表示光标不在任何可输入的框里（其余用例都是这个默认值：取到的目标不可编辑，结果进卡片）。
+// 服务取目标得到的是当前这个框的快照，注入的字记在当前这个框名下。每次换框把焦点代加一，和真实的 WinEvent
+// 焦点代一样：离开再回到同一个框，旧快照也不再是「当前」。
+std::mutex g_focus_mutex;
+int g_focused_field = 0;
+std::uint64_t g_fake_focus_generation = 1;
+std::map<int, std::wstring> g_field_text;
+
+void FocusField(int field)
+{
+    std::lock_guard<std::mutex> lock(g_focus_mutex);
+    g_focused_field = field;
+    ++g_fake_focus_generation;
+}
+
+std::wstring FieldText(int field)
+{
+    std::lock_guard<std::mutex> lock(g_focus_mutex);
+    const auto found = g_field_text.find(field);
+    return found == g_field_text.end() ? std::wstring() : found->second;
+}
+
+// Call with g_focus_mutex held.
+VoiceInput::Target FocusedFieldTargetLocked()
+{
+    VoiceInput::Target target;
+    if (g_focused_field == 0)
+        return target;
+    target.editable = true;
+    target.foreground = 0x1000;
+    target.focus = 0x2000 + static_cast<std::uintptr_t>(g_focused_field);
+    target.process = 4321;
+    target.focus_process = 4321;
+    target.thread = 8765;
+    target.generation = g_fake_focus_generation;
+    target.window_generation = 1;
+    target.runtime_id = {g_focused_field};
+    return target;
+}
+
 void ResetCommit()
 {
     {
@@ -156,6 +200,10 @@ void ResetCommit()
         g_inserted_text.clear();
     }
     g_insert_text_count = 0;
+    std::lock_guard<std::mutex> lock(g_focus_mutex);
+    g_focused_field = 0;
+    g_fake_focus_generation = 1;
+    g_field_text.clear();
 }
 
 int ResultCount()
@@ -1746,6 +1794,121 @@ void StartRecordingDirectly()
 // The hooks installed follow the master switch and the mode: the keyboard hook
 // whenever voice input is on (Esc and Space need it in every mode), the mouse
 // hook only in the two middle-button modes.
+// ---- 边说边打字：字跟着光标走 ----
+
+// 开始一次「边说边打字」的录音（公开的 Start 入口，没有物理按键）。假识别器是流式的，文字由 EmitPartial 送。
+void StartLiveRecording()
+{
+    VoiceInputConfig config = TestStreamingConfig(true);
+    config.commit_mode = "live";
+    SetConfig(config);
+    ResetCapture();
+    VoiceInput::StartRecording();
+    REQUIRE(WaitCaptureEntered());
+    AllowCaptureStart();
+    REQUIRE(WaitRecording());
+    REQUIRE(InjectAudioFrames(4800));
+}
+
+void StopLiveRecording(const char *final_text)
+{
+    SetAsrText(final_text);
+    VoiceInput::StopRecording();
+    REQUIRE(WaitAsrFinishEntered());
+    ReleaseAsrFinish();
+}
+
+// 没有可打字的目标时，服务重新取目标有节流（250 ms）；用例里换框之后等过这个间隔再出字。
+void WaitOutLiveRecaptureThrottle()
+{
+    std::this_thread::sleep_for(milliseconds(320));
+}
+
+// 在一个框里说了几句，光标换到另一个框接着说，再回到原来的框：每个字只出现在说出它时光标所在的那个框里，
+// 离开的框不再收到任何字，回到原来的框也只接着打新说的；全部送出去了，结束时不弹结果卡片。
+TEST_CASE(live_typing_follows_the_caret_between_fields)
+{
+    ServiceFixture fixture;
+    FocusField(1);
+    StartLiveRecording();
+    REQUIRE(EmitPartial("one "));
+    REQUIRE_EQ(FieldText(1), std::wstring(L"one "));
+
+    FocusField(2);
+    REQUIRE(EmitPartial("one two "));
+    REQUIRE_EQ(FieldText(1), std::wstring(L"one "));
+    REQUIRE_EQ(FieldText(2), std::wstring(L"two "));
+
+    WaitOutLiveRecaptureThrottle();
+    FocusField(1);
+    REQUIRE(EmitPartial("one two three "));
+    REQUIRE_EQ(FieldText(1), std::wstring(L"one three "));
+    REQUIRE_EQ(FieldText(2), std::wstring(L"two "));
+
+    StopLiveRecording("one two three four");
+    REQUIRE(WaitFor([] { return FieldText(1) == L"one three four"; }));
+    REQUIRE_EQ(FieldText(2), std::wstring(L"two "));
+    REQUIRE(WaitFor([] { return !g_actions_visible.load(); }));
+    REQUIRE_EQ(ResultCount(), 0);
+}
+
+// 光标换框之后识别文本改了口：只退格新框里自己打的字，绝不去动留在旧框里的字。
+TEST_CASE(live_typing_revision_after_a_field_change_stays_in_the_new_field)
+{
+    ServiceFixture fixture;
+    FocusField(1);
+    StartLiveRecording();
+    REQUIRE(EmitPartial("first "));
+    FocusField(2);
+    REQUIRE(EmitPartial("first secomd"));
+    REQUIRE_EQ(FieldText(2), std::wstring(L"secomd"));
+    REQUIRE(EmitPartial("first second "));
+    REQUIRE_EQ(FieldText(1), std::wstring(L"first "));
+    REQUIRE_EQ(FieldText(2), std::wstring(L"second "));
+    StopLiveRecording("first second ");
+    REQUIRE(WaitFor([] { return !g_actions_visible.load(); }));
+    REQUIRE_EQ(ResultCount(), 0);
+}
+
+// 光标不在任何可输入的框里时说的话先攒着，等光标进到一个框再补进去；到结束都没送出去的部分才进结果卡片，
+// 已经打进输入框的不在卡片里重复。
+TEST_CASE(live_typing_without_a_focused_field_waits_for_one_and_cards_the_rest)
+{
+    ServiceFixture fixture;
+    StartLiveRecording();
+    REQUIRE(EmitPartial("one "));
+    REQUIRE(FieldText(1).empty());
+
+    WaitOutLiveRecaptureThrottle();
+    FocusField(1);
+    REQUIRE(EmitPartial("one two "));
+    REQUIRE_EQ(FieldText(1), std::wstring(L"one two "));
+
+    FocusField(0);
+    REQUIRE(EmitPartial("one two three "));
+    REQUIRE_EQ(FieldText(1), std::wstring(L"one two "));
+
+    StopLiveRecording("one two three four");
+    REQUIRE(WaitForResult());
+    REQUIRE_EQ(DeliveredText(), std::wstring(L"three four"));
+    REQUIRE_EQ(FieldText(1), std::wstring(L"one two "));
+}
+
+// 结束的那一刻光标在另一个框里：还没打出去的最后一段补进光标此刻所在的框，不进卡片。
+TEST_CASE(live_typing_final_text_goes_to_the_field_focused_at_stop)
+{
+    ServiceFixture fixture;
+    FocusField(1);
+    StartLiveRecording();
+    REQUIRE(EmitPartial("head "));
+    FocusField(2);
+    StopLiveRecording("head tail");
+    REQUIRE(WaitFor([] { return FieldText(2) == L"tail"; }));
+    REQUIRE_EQ(FieldText(1), std::wstring(L"head "));
+    REQUIRE(WaitFor([] { return !g_actions_visible.load(); }));
+    REQUIRE_EQ(ResultCount(), 0);
+}
+
 TEST_CASE(input_hooks_follow_enabled_switch_and_mode)
 {
     {
@@ -2652,6 +2815,26 @@ void InjectKeyUp(WORD)
 {
     ++g_injected_key_ups;
 }
+
+// 注入的字落在光标此刻所在的假输入框里；光标不在任何框里时没人收（返回 0，和注入被拦下一样）。
+std::size_t InjectText(const std::wstring &text)
+{
+    std::lock_guard<std::mutex> lock(g_focus_mutex);
+    if (g_focused_field == 0)
+        return 0;
+    g_field_text[g_focused_field] += text;
+    return text.size();
+}
+
+std::size_t InjectBackspaces(std::size_t count)
+{
+    std::lock_guard<std::mutex> lock(g_focus_mutex);
+    if (g_focused_field == 0)
+        return 0;
+    std::wstring &text = g_field_text[g_focused_field];
+    text.resize(text.size() - (std::min)(count, text.size()));
+    return count;
+}
 } // namespace Detail
 
 void MuteOtherSystemAudio()
@@ -2672,11 +2855,13 @@ void ShutdownTargetTracking()
 }
 Target CaptureTarget()
 {
-    return {};
+    std::lock_guard<std::mutex> lock(g_focus_mutex);
+    return FocusedFieldTargetLocked();
 }
-bool IsTargetCurrentFast(const Target &)
+bool IsTargetCurrentFast(const Target &target)
 {
-    return false;
+    std::lock_guard<std::mutex> lock(g_focus_mutex);
+    return target.editable && g_focused_field != 0 && SameTarget(target, FocusedFieldTargetLocked());
 }
 } // namespace VoiceInput
 

@@ -50,6 +50,9 @@ void ControlQueueCheckpoint(bool idle);
 HHOOK InstallLowLevelHook(int id, HOOKPROC procedure);
 void RemoveLowLevelHook(HHOOK hook);
 void InjectKeyUp(WORD virtual_key);
+// 文字/退格注入（模拟键入、边说边打字的 SendInput 通道）：返回成功注入的码元数 / 退格次数。
+std::size_t InjectText(const std::wstring &text);
+std::size_t InjectBackspaces(std::size_t count);
 } // namespace VoiceInput::Detail
 #endif
 
@@ -77,17 +80,29 @@ VoiceInput::Target g_inline_owner;
 std::uint64_t g_inline_owner_session = 0;
 std::wstring g_last_inline_preedit;
 // 「边说边打字」(commit_mode = "live") 本次录音的状态；守 g_send_mutex。录音期间把识别出的字直接打进
-// 输入框，不走输入法组合、不润色。通道开录时定一次（见 LiveTypeChannel）：本输入法正服务这个框（有活管道
-// 路由）就走 TSF/InsertText（绕过 VK_PACKET 重映射，中英文都原样上屏、不退格），否则走 SendInput（可退格）。
+// 光标所在的输入框，不走输入法组合、不润色。**跟着光标走**：录音中光标换到别的输入框，之后说的字就打进
+// 新框（已经打进旧框的留在旧框，旧框不再收到任何字）；光标不在任何可输入的框里时先攒着，等光标进到一个框
+// 再补上，到结束还没送出去的才进结果卡片。通道每绑定一个框定一次（见 LiveTypeChannel）：本输入法正服务
+// 这个框（有活管道路由）就走 TSF/InsertText（绕过 VK_PACKET 重映射，中英文都原样上屏、不退格），否则走
+// SendInput（可退格）。
 struct LiveTypingState
 {
-    bool active = false;       // 开录时拿到了可打字的编辑目标
-    VoiceInput::Target target; // 开录时绑定的输入目标，每批打字前核对它还是不是当前焦点/活路由
-    VoiceInput::LiveTypist typist; // 增量打字状态机（纯逻辑：退格/打字/detach、退格只删自己打进去的字）
-    std::uint64_t session = 0; // 绑定它的录音会话
+    bool active = false;       // 本次录音是「边说边打字」
+    bool bound = false;        // 当前绑着一个可打字的输入框（target 有效）
+    bool finalizing = false;   // 已经进入结束补齐：之后迟到的中间结果不再处理
+    VoiceInput::Target target; // 当前绑定的输入目标，每批打字前核对它还是不是当前焦点/活路由
+    VoiceInput::LiveTypist typist; // 增量打字状态机（纯逻辑：封存/退格/打字，退格只删打进当前框的字）
+    std::uint64_t session = 0; // 这份状态属于哪次录音
     VoiceInput::LiveTypeChannel channel = VoiceInput::LiveTypeChannel::SendInput;
-    // TSF 通道专用：回退不稳定尾部时要比对的纠正词 from（开录时快照成 UTF-16）。
+    // TSF 通道回退不稳定尾部时要比对的纠正词 from（开录时快照成 UTF-16）。绑到哪条通道录音中会变，所以总是留着。
     std::vector<std::wstring> correction_from;
+    // 最近一版识别文本（已套纠正词）：重新绑定输入框之后立刻用它把攒着的字补上。
+    std::wstring last_desired;
+    // 下一次允许重新取输入目标（跨进程 UIA 查询）的时刻：没有可打字的目标时不必每出一个字都查一次。
+    std::chrono::steady_clock::time_point next_capture{};
+    // 注入被拦下（如 UIPI：以管理员身份运行的窗口）的那个目标：焦点没换之前不再往它身上试。
+    bool has_blocked = false;
+    VoiceInput::Target blocked;
 };
 LiveTypingState g_live;
 std::thread g_control_thread;
@@ -1018,6 +1033,9 @@ std::string Polish(const std::string &text, const VoiceInputConfig &config, std:
 // field.
 std::size_t SendTextViaSendInput(const std::wstring &text)
 {
+#ifdef MSIME_VOICE_CONTROL_TEST
+    return VoiceInput::Detail::InjectText(text);
+#else
     return VoiceInput::SendUnicodeTextWith(text, [](wchar_t ch) -> UINT {
         INPUT input[2]{};
         input[0].type = INPUT_KEYBOARD;
@@ -1027,6 +1045,7 @@ std::size_t SendTextViaSendInput(const std::wstring &text)
         input[1].ki.dwFlags |= KEYEVENTF_KEYUP;
         return SendInput(2, input, sizeof(INPUT));
     });
+#endif
 }
 
 // 发 count 次退格（VK_BACK 的按下/抬起对），返回成功发出的次数。和打字走同一条 SendInput 通道，次数
@@ -1035,6 +1054,9 @@ std::size_t SendTextViaSendInput(const std::wstring &text)
 // 边说边打字时输入框里是已上屏的普通文字、没有组合，所以退格就删普通文字。
 std::size_t SendBackspaces(std::size_t count)
 {
+#ifdef MSIME_VOICE_CONTROL_TEST
+    return VoiceInput::Detail::InjectBackspaces(count);
+#else
     std::size_t sent = 0;
     for (std::size_t i = 0; i < count; ++i)
     {
@@ -1050,6 +1072,7 @@ std::size_t SendBackspaces(std::size_t count)
         ++sent;
     }
     return sent;
+#endif
 }
 
 bool IsLiveCommitMode(const VoiceInputConfig &config)
@@ -1560,64 +1583,168 @@ struct TsfLiveSink : VoiceInput::LiveTypeSink
     const VoiceInput::Target &route_;
 };
 
-// 把 desired 增量地打进输入框。必须在 g_send_mutex 下调用。规划/退格/打字/detach 都在 LiveTypist 里，
-// 这里按本次录音选定的通道接上真实出口、并挡住过期会话。final=true（结束补齐）时 TSF 通道不再回退不稳定
-// 尾部——录音已结束、文字已定稿，要把之前留着的尾巴补上。
-void LiveTypeUpdate(std::uint64_t voice_session, const std::wstring &desired, bool is_final = false)
+// 没有可打字的目标时，两次重新取目标之间至少隔这么久。
+constexpr auto kLiveRecaptureInterval = std::chrono::milliseconds(250);
+
+bool LiveSessionCurrentLocked(std::uint64_t voice_session)
 {
-    if (!g_live.active || g_live.typist.detached() || g_live.session != voice_session ||
-        g_voice_session != voice_session)
+    return g_live.active && g_live.session == voice_session && g_voice_session == voice_session;
+}
+
+// 把刚采集到的目标绑定为「边说边打字」当前的输入框。必须在 g_send_mutex 下调用。目标不可编辑、已经不是
+// 当前焦点、或正是刚被拦下注入的那个，就不绑（返回 false）。通道在这里定：本输入法正通过活管道服务这个框
+// （和 TSF 上屏同一个判据：client/epoch/焦点 token 仍是当前活动路由）就走 TSF/InsertText，否则走 SendInput。
+bool LiveBindTargetLocked(const VoiceInput::Target &target)
+{
+    if (!VoiceInput::IsTargetCurrentFast(target))
     {
-        return;
+        return false;
     }
-    if (g_live.channel == VoiceInput::LiveTypeChannel::Tsf)
+    if (g_live.has_blocked && VoiceInput::SameTarget(g_live.blocked, target))
+    {
+        return false;
+    }
+    const bool has_live_route = target.client != 0 && target.epoch != 0 && IsPipeRouteCurrent(target);
+    g_live.channel = VoiceInput::ChooseLiveChannel(has_live_route);
+    g_live.target = target;
+    g_live.bound = true;
+    g_live.has_blocked = false;
+    // TSF 通道不退格（allow_backspace=false）；SendInput 通道可退格改口。之前打进别的框的字在这里封存。
+    g_live.typist.Bind(g_live.channel != VoiceInput::LiveTypeChannel::Tsf);
+    return true;
+}
+
+void LiveUnbindLocked()
+{
+    g_live.typist.Unbind();
+    g_live.bound = false;
+}
+
+// 把 desired 增量地打进当前绑定的输入框。必须在 g_send_mutex 下调用。封存/退格/打字的规划都在 LiveTypist
+// 里，这里按当前通道接上真实出口。final=true（结束补齐）时 TSF 通道不再回退不稳定尾部——录音已结束、文字
+// 已定稿，要把之前留着的尾巴补上。
+// 返回 false = 现在没有可打字的目标（没绑着，或绑着的已经不是光标所在的框），调用方到锁外重新取目标再试。
+bool LiveTypeLocked(const std::wstring &desired, bool is_final)
+{
+    if (!g_live.bound)
+    {
+        return false;
+    }
+    const bool tsf = g_live.channel == VoiceInput::LiveTypeChannel::Tsf;
+    // 先核对目标：光标已经离开这个框就解绑（哪怕这一版没有新字要打），之后说的字不再往它身上打。
+    if (!(tsf ? OwnerRouteValid(g_live.target) : VoiceInput::IsTargetCurrentFast(g_live.target)))
+    {
+        LiveUnbindLocked();
+        return false;
+    }
+    VoiceInput::LiveTypeOutcome outcome = VoiceInput::LiveTypeOutcome::Idle;
+    if (tsf)
     {
         // TSF 通道不退格：录音期间只打「回退掉不稳定尾部后」的稳定前缀；结束补齐时打全文。
         const std::wstring stable =
             is_final ? desired : VoiceInput::HoldBackUnstableTail(desired, g_live.correction_from);
-        // 诊断：稳定文字若不是「已打入前缀的延长」，就是出了意外的改写（理论上贪心解码 + 回退尾部后不该发
-        // 生）。先按计划判断是不是改写，只记长度和改写类型（退格数 / 是否跨代理对或换行），绝不记转写内容；
-        // 真遇到就照常 detach（TSF 通道从不退格）、剩余文字进结果卡片。
-        const bool was_detached = g_live.typist.detached();
-        const VoiceInput::LiveTypingStep plan = VoiceInput::PlanLiveTyping(g_live.typist.typed(), stable);
-        const bool revision = plan.backspaces > 0 || !plan.safe;
         TsfLiveSink sink(g_live.target);
-        g_live.typist.Update(stable, sink);
-        if (revision && !was_detached && g_live.typist.detached())
-        {
-            DIAG_LOGF(L"voice: live TSF channel stopped on an unexpected revision (inserted={} units, stable={} "
-                      L"units, backspaces={}, cross_pair_or_newline={}); remaining text goes to the result card",
-                      g_live.typist.typed().size(), stable.size(), plan.backspaces, plan.safe ? 0 : 1);
-        }
-        return;
+        outcome = g_live.typist.Update(stable, sink);
     }
-    SendInputLiveSink sink(g_live.target);
-    g_live.typist.Update(desired, sink);
+    else
+    {
+        SendInputLiveSink sink(g_live.target);
+        outcome = g_live.typist.Update(desired, sink);
+    }
+    if (g_live.typist.TakeRevisionDropped())
+    {
+        // 诊断：识别文本改了已经打进去的字，而这条通道改不了口（TSF 不退格；或要删的尾部跨了代理对/换行）。
+        // 已打入的原样留下、新字接着往后打。只记长度，绝不记转写内容。
+        DIAG_LOGF(L"voice: live typing kept an unrevisable span and continued after it (channel={}, sealed={} "
+                  L"units, desired={} units)",
+                  tsf ? L"tsf" : L"sendinput", g_live.typist.sealed(), desired.size());
+    }
+    switch (outcome)
+    {
+    case VoiceInput::LiveTypeOutcome::TargetLost:
+        LiveUnbindLocked();
+        return false;
+    case VoiceInput::LiveTypeOutcome::Blocked:
+        if (!tsf)
+        {
+            // 注入被系统拦下（多半是 UIPI）：这个目标打不进去，焦点换走之前别再试。
+            g_live.blocked = g_live.target;
+            g_live.has_blocked = true;
+        }
+        LiveUnbindLocked();
+        return false;
+    default:
+        return true;
+    }
 }
 
-// 「边说边打字」结束时的收尾：把最后一段文字补齐（和录音期间同一套增量规则），然后收起提示条。
-// 开录时没拿到可打字的目标，或中途目标变了（detached），把全文交给结果卡片兜底——文字不丢。这个方式
-// 不润色、不出现「处理中」。
+// 「边说边打字」每来一版识别文本、以及结束补齐时调用，把还没打出去的字打进**光标此刻所在**的输入框。
+// 不持 g_send_mutex 调用：绑着的框已经不是光标所在的框时，要到锁外重新取目标（跨进程 UIA 查询，慢），取到
+// 可输入的框就绑上并把攒着的字补进去；取不到（光标不在任何可输入的框里）就先攒着。录音期间重新取目标有
+// 节流，结束补齐时不节流、必定再取一次。
+void LiveTypeFollow(std::uint64_t voice_session, const std::wstring &desired, bool is_final)
+{
+    {
+        std::lock_guard<std::mutex> send_lock(g_send_mutex);
+        if (!LiveSessionCurrentLocked(voice_session) || (g_live.finalizing && !is_final))
+        {
+            return;
+        }
+        g_live.last_desired = desired;
+        g_live.finalizing = g_live.finalizing || is_final;
+        if (LiveTypeLocked(desired, is_final))
+        {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (!is_final && now < g_live.next_capture)
+        {
+            return;
+        }
+        g_live.next_capture = now + kLiveRecaptureInterval;
+    }
+    // The capture performs the cross-process UIA query and must run outside the send lock.
+    const VoiceInput::Target target = CaptureVoiceTarget();
+    std::lock_guard<std::mutex> send_lock(g_send_mutex);
+    if (!LiveSessionCurrentLocked(voice_session))
+    {
+        return;
+    }
+    if (!g_live.bound && !LiveBindTargetLocked(target))
+    {
+        return;
+    }
+    LiveTypeLocked(g_live.last_desired, g_live.finalizing);
+}
+
+bool IsBlankText(const std::wstring &text)
+{
+    return std::all_of(text.begin(), text.end(), [](wchar_t unit) {
+        return unit == L' ' || unit == L'\t' || unit == L'\r' || unit == L'\n' || unit == 0x3000;
+    });
+}
+
+// 「边说边打字」结束时的收尾：把最后一段文字补到光标所在的输入框里（和录音期间同一套增量规则），然后收起
+// 提示条。到结束都没能送进任何输入框的部分（光标一直不在可输入的框里，或注入被系统拦下）交给结果卡片——
+// 文字不丢；已经打进输入框的不再在卡片里重复。这个方式不润色、不出现「处理中」。
 void FlushLiveTyping(const std::string &utf8, std::uint64_t voice_session)
 {
     const std::wstring text = string_to_wstring(utf8);
+    LiveTypeFollow(voice_session, text, /*is_final=*/true);
     std::lock_guard<std::mutex> send_lock(g_send_mutex);
     if (g_voice_session != voice_session)
     {
         return;
     }
-    if (g_live.active && !g_live.typist.detached())
-    {
-        LiveTypeUpdate(voice_session, text, /*is_final=*/true);
-    }
-    const bool to_card = !g_live.active || g_live.typist.detached();
+    const std::wstring undelivered =
+        g_live.active && g_live.session == voice_session ? g_live.typist.Undelivered(text) : text;
     g_overlay.set_compact_status(WaveOverlay::CompactStatus::None);
     g_overlay.set_actions_visible(false);
     g_overlay.hide();
     g_overlay.set_transcript(L"");
-    if (to_card && !text.empty())
+    if (!IsBlankText(undelivered))
     {
-        g_result_card.show(voice_session, text);
+        g_result_card.show(voice_session, undelivered);
     }
 }
 
@@ -1908,9 +2035,10 @@ bool StartRecording()
     }
     if (live)
     {
-        // 「边说边打字」：绑定开录时的输入目标。拿不到可打字的目标（不可编辑、未知）时 active 保持 false，
-        // 整段录音照常进行，结束后把全文交给结果卡片兜底。用 CaptureVoiceTarget 取，TSF 可认证的目标
-        // 后续按窗口代校验，能扛住 Chromium 的焦点抖动。
+        // 「边说边打字」：先绑定开录时光标所在的输入框；录音中光标换到别的框，LiveTypeFollow 会跟过去。
+        // 这一刻光标不在可输入的框里（不可编辑、未知）也照常录，等光标进到一个框再把攒着的字补上，到结束
+        // 都没有才把剩下的交给结果卡片。用 CaptureVoiceTarget 取，TSF 可认证的目标后续按窗口代校验，能扛住
+        // Chromium 的焦点抖动。
         const VoiceInput::Target target = CaptureVoiceTarget();
         // 纠正词 from 的快照放在锁外取（读磁盘），再在锁内装进会话状态。
         std::vector<std::wstring> correction_from;
@@ -1921,20 +2049,11 @@ bool StartRecording()
         std::lock_guard<std::mutex> send_lock(g_send_mutex);
         g_live = LiveTypingState{};
         g_live.session = voice_session;
-        if (g_voice_session == voice_session && VoiceInput::IsTargetCurrentFast(target))
+        if (g_voice_session == voice_session)
         {
-            // 通道开录时定一次：本输入法正通过活管道服务这个框（和 TSF 上屏同一个判据：client/epoch/焦点
-            // token 仍是当前活动路由）就走 TSF/InsertText，否则走 SendInput。录音期间每次动作前再核对。
-            const bool has_live_route = target.client != 0 && target.epoch != 0 && IsPipeRouteCurrent(target);
-            g_live.channel = VoiceInput::ChooseLiveChannel(has_live_route);
             g_live.active = true;
-            g_live.target = target;
-            // TSF 通道不退格、要靠 allow_backspace=false 的状态机在改口时 detach；SendInput 通道可退格。
-            g_live.typist = VoiceInput::LiveTypist(g_live.channel != VoiceInput::LiveTypeChannel::Tsf);
-            if (g_live.channel == VoiceInput::LiveTypeChannel::Tsf)
-            {
-                g_live.correction_from = std::move(correction_from);
-            }
+            g_live.correction_from = std::move(correction_from);
+            LiveBindTargetLocked(target);
         }
     }
     // 边说边打字只显示录音状态，不在提示条上重复显示文字（字已经直接打进输入框了）。
@@ -1961,11 +2080,10 @@ bool StartRecording()
                 // 回改、英文词只会由 BPE 子词往后拼长，所以 full 只增不改；TSF 通道据此逐字上屏，HoldBack-
                 // UnstableTail 只挡住拼接处仍会被改写的尾部（正在拼的词、尾部 ASCII 空格/标点、纠正词 from 的
                 // 真前缀）。整句/伪流式（VAD）模型的草稿每半秒大改，只打已定稿的 finalized。纠正词先套用在识别
-                // 文本上，再做增量。两条通道同源，区别只在 TSF 通道回退尾部且从不退格（见 LiveTypeUpdate）。
-                std::lock_guard<std::mutex> send_lock(g_send_mutex);
-                if (g_voice_session != voice_session)
-                    return;
-                LiveTypeUpdate(voice_session, string_to_wstring(ApplyCorrections(true_streaming ? full : finalized)));
+                // 文本上，再做增量。两条通道同源，区别只在 TSF 通道回退尾部且从不退格（见 LiveTypeLocked）。
+                // 字打进光标此刻所在的输入框：光标换了框就跟过去（LiveTypeFollow 自己取锁，这里不能持锁）。
+                LiveTypeFollow(voice_session, string_to_wstring(ApplyCorrections(true_streaming ? full : finalized)),
+                               /*is_final=*/false);
                 return;
             }
             // 纠正词在显示和写进 inline 预编辑之前套用：用户看到的、最后留在输入框里的都是改过的字。
