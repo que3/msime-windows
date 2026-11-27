@@ -4081,8 +4081,9 @@ class HelpTip::Bubble : public msimeui::Visual
     msimeui::ShadowCache shadow_;
 };
 
-HelpTip::HelpTip(std::wstring text)
-    : text_(std::move(text)), bubble_(std::make_shared<Bubble>()), shared_(std::make_shared<Shared>())
+HelpTip::HelpTip(std::wstring text, Variant variant)
+    : text_(std::move(text)), variant_(variant), bubble_(std::make_shared<Bubble>()),
+      shared_(std::make_shared<Shared>())
 {
     shared_->owner = this;
 }
@@ -4147,16 +4148,19 @@ void HelpTip::Arrange(const RectF &finalRect)
 void HelpTip::Render(msimeui::DeviceResources &dr)
 {
     const Palette &p = CurrentPalette();
+    const bool attention = variant_ == Variant::Attention;
     const bool hot = hovered_ || pressed_ || IsOpen();
-    const D2D1_COLOR_F color = hot ? p.accent : p.textMuted;
     const RectF ring = Snap(dr, IconRect());
-    if (hot)
+    // Attention 默认就是实心强调圆加「!」，让「开了会怎样」的注意事项一眼可见；Help 是空心中性圆加
+    // 「?」，悬停才点亮。两种都只用 --accent-* 主题 token，深浅主题由主题层给值，这里不写死颜色。
+    const D2D1_COLOR_F color = attention ? (hot ? p.accentStrong : p.accent) : (hot ? p.accent : p.textMuted);
+    if (attention || hot)
         FillRounded(dr, ring, ring.width * 0.5f, p.accentSoft);
     StrokeRounded(dr, ring, ring.width * 0.5f, color, std::max(CssBorder(), 1.2f));
     TextStyle glyph;
     glyph.size = 11.0f;
     glyph.weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
-    DrawTextInRect(dr, L"?", glyph, ring, color, true);
+    DrawTextInRect(dr, attention ? L"!" : L"?", glyph, ring, color, true);
 }
 
 bool HelpTip::IsFocusable() const

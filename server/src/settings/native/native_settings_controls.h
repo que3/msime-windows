@@ -1025,7 +1025,16 @@ class BitmapImage : public msimeui::Visual
 class HelpTip : public msimeui::Visual
 {
   public:
-    explicit HelpTip(std::wstring text);
+    // 图标样式：Help 是空心圆加「?」（中性色，悬停转强调色），给一句话的补充说明用；
+    // Attention 是实心强调色圆加「!」，更醒目，给「开了之后会怎样」这类需要先提醒一句的注意事项用。
+    // 两种变体的行为（悬停/点击/键盘打开、不抢焦点、滚动收起、DPI、主题 token 配色）完全一样。
+    enum class Variant
+    {
+        Help,
+        Attention,
+    };
+
+    explicit HelpTip(std::wstring text, Variant variant = Variant::Help);
     ~HelpTip() override;
 
     void SetText(std::wstring text);
@@ -1058,6 +1067,7 @@ class HelpTip : public msimeui::Visual
     RectF IconRect() const;
 
     std::wstring text_;
+    Variant variant_ = Variant::Help;
     std::shared_ptr<Bubble> bubble_;
     // 弹出层的关闭回调和延时器都可能比这个控件活得久，它们只拿这份共享状态。
     std::shared_ptr<Shared> shared_;

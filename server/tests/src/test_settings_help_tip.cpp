@@ -37,10 +37,11 @@ void Pump(ULONGLONG milliseconds)
 
 struct TipScene
 {
-    TipScene(float dpi, float x, float y, std::wstring text = L"边说边出字，中英文混着说也准，占内存最少")
+    TipScene(float dpi, float x, float y, std::wstring text = L"边说边出字，中英文混着说也准，占内存最少",
+             HelpTip::Variant variant = HelpTip::Variant::Help)
         : harness(dpi, {kWidth, kHeight})
     {
-        tip = std::make_shared<HelpTip>(std::move(text));
+        tip = std::make_shared<HelpTip>(std::move(text), variant);
         tip->SetHoverDelay(0);
         input = std::make_shared<InputBox>(InputBox::Options{});
         input->SetWidth(160.0f);
@@ -257,4 +258,43 @@ TEST_CASE(help_tip_closes_when_its_page_scrolls)
     tip->SetText(L"体积最小、下载最快");
     REQUIRE(!tip->IsOpen());
     REQUIRE(tip->GetText() == L"体积最小、下载最快");
+}
+
+// 「注意」变体（圆圈里是「!」）：除了图标画法不同，开合时机、摆放、尺寸命中区、不抢焦点都和「?」一样。
+// 语音页「语音润色」分区标题旁用的就是它。
+TEST_CASE(help_tip_attention_variant_behaves_like_help)
+{
+    for (const float dpi : {96.0f, 144.0f, 192.0f})
+    {
+        TipScene scene(dpi, 300.0f, 200.0f,
+                       L"开启后，每次说完话要等你填的接口把文字处理完才上屏，通常要等几秒。"
+                       L"「边说边打字」方式不经过语音润色。",
+                       HelpTip::Variant::Attention);
+        // 命中区仍是 24 DIP 见方，不随文字长短变。
+        REQUIRE(scene.tip->GetBounds().width == 24.0f);
+        REQUIRE(scene.tip->GetBounds().height == 24.0f);
+        REQUIRE(!scene.tip->IsOpen());
+
+        // 悬停弹出，提示框在图标正上方、完整落在窗口里、不压图标。
+        scene.Hover();
+        REQUIRE(scene.tip->IsOpen());
+        const auto bubble = scene.tip->GetTipBounds();
+        REQUIRE(Inside(bubble, kWidth, kHeight));
+        REQUIRE(!Overlaps(bubble, scene.tip->GetBounds()));
+
+        // 提示框不参与命中测试、不抢焦点。
+        const float x = bubble.x + bubble.width * 0.5f;
+        const float y = bubble.y + bubble.height * 0.5f;
+        REQUIRE(dynamic_cast<HelpTip *>(scene.harness.VisualAt(x, y)) == nullptr);
+        REQUIRE(scene.harness.Window().GetScene()->FindFocusableAt({x, y}) == nullptr);
+
+        scene.Leave();
+        REQUIRE(!scene.tip->IsOpen());
+
+        // 点一下开、再点一下关，和「?」一样。
+        scene.ClickIcon();
+        REQUIRE(scene.tip->IsOpen());
+        scene.ClickIcon();
+        REQUIRE(!scene.tip->IsOpen());
+    }
 }
