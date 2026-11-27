@@ -1206,31 +1206,21 @@ void VoiceHotkeyStartRecording()
     VoiceHotkeyRefreshUnset();
 }
 
-// 按当前快照刷新：单选值、录键框是否显示、已录的快捷键、冲突名单。
-void VoiceHotkeySync()
+// 规范化并加进冲突名单（空串 / 不能解析的跳过）。
+void AddCanonicalChord(std::vector<VoiceHotkeyChord::Reserved> &reserved, const std::string &binding,
+                       const std::wstring &label)
 {
-    VoiceHotkeyState &s = VoiceHotkey();
-    if (s.localWrites > 0)
-        return;
-    const SettingsModel &model = s.context->model;
-    s.mode = model.GetString("voice_input.hotkey_mode", "mouse_middle_toggle");
-    s.chord = model.GetString("voice_input.hotkey_custom");
-    s.modeGroup.SetValue(s.mode);
-    s.recorderBox->SetVisible(IsCustomVoiceMode(s.mode));
-    if (!s.recording)
-        VoiceHotkeyRefreshButton();
+    if (const std::optional<VoiceHotkeyChord::Chord> chord = VoiceHotkeyChord::Parse(binding); chord && !chord->empty())
+        reserved.push_back({VoiceHotkeyChord::Format(*chord), label});
+}
 
-    // 冲突名单：输入法自己已占用的快捷键。先取「输入状态切换」那几条用户可改的（含系统保留的 Ctrl+Space
-    // 等），再补上语音预设与几个固定的全局快捷键。全部规范化成统一的串形式再比对。
-    s.reserved.clear();
-    const auto addCanonical = [&s](const std::string &binding, const std::wstring &label) {
-        if (const std::optional<VoiceHotkeyChord::Chord> chord = VoiceHotkeyChord::Parse(binding);
-            chord && !chord->empty())
-            s.reserved.push_back({VoiceHotkeyChord::Format(*chord), label});
-    };
-    const auto addCode = [&s](const char *code, unsigned mods, const wchar_t *label) {
+// 输入法自己已占用的快捷键（输入状态切换里用户可改的那几条 + 语音预设 + 固定的全局快捷键），语音自定义
+// 快捷键和会议纪要快捷键两处录键都拿它当冲突基线。
+void CollectImeReserved(const SettingsModel &model, std::vector<VoiceHotkeyChord::Reserved> &reserved)
+{
+    const auto addCode = [&reserved](const char *code, unsigned mods, const wchar_t *label) {
         if (const std::optional<VoiceHotkeyChord::Chord> chord = VoiceHotkeyChord::FromCode(code, mods))
-            s.reserved.push_back({VoiceHotkeyChord::Format(*chord), label});
+            reserved.push_back({VoiceHotkeyChord::Format(*chord), label});
     };
     if (const Json *value = model.Find("keybindings.input_state_shortcuts"); value)
     {
@@ -1238,9 +1228,9 @@ void VoiceHotkeySync()
         if (ParseMetadata(*value, metadata))
         {
             for (const ShortcutRule &rule : metadata.reserved)
-                addCanonical(rule.binding, rule.label.empty() ? L"系统快捷键" : rule.label);
+                AddCanonicalChord(reserved, rule.binding, rule.label.empty() ? L"系统快捷键" : rule.label);
             for (const ShortcutAction &action : metadata.actions)
-                addCanonical(action.binding, action.label.empty() ? L"输入法快捷键" : action.label);
+                AddCanonicalChord(reserved, action.binding, action.label.empty() ? L"输入法快捷键" : action.label);
         }
     }
     using namespace VoiceHotkeyChord;
@@ -1257,6 +1247,26 @@ void VoiceHotkeySync()
         const std::string code = std::string("Digit") + digit;
         addCode(code.c_str(), Ctrl | Shift | Alt, L"删除候选项");
     }
+}
+
+// 按当前快照刷新：单选值、录键框是否显示、已录的快捷键、冲突名单。
+void VoiceHotkeySync()
+{
+    VoiceHotkeyState &s = VoiceHotkey();
+    if (s.localWrites > 0)
+        return;
+    const SettingsModel &model = s.context->model;
+    s.mode = model.GetString("voice_input.hotkey_mode", "mouse_middle_toggle");
+    s.chord = model.GetString("voice_input.hotkey_custom");
+    s.modeGroup.SetValue(s.mode);
+    s.recorderBox->SetVisible(IsCustomVoiceMode(s.mode));
+    if (!s.recording)
+        VoiceHotkeyRefreshButton();
+
+    // 冲突名单：输入法已占用的快捷键 + 会议纪要快捷键（语音自定义不能和纪要撞）。
+    s.reserved.clear();
+    CollectImeReserved(model, s.reserved);
+    AddCanonicalChord(s.reserved, model.GetString("meeting_minutes.hotkey"), L"会议纪要");
     VoiceHotkeyRefreshUnset();
 }
 
@@ -1356,6 +1366,200 @@ VisualPtr BuildVoiceHotkeySection(PageContext &context)
     context.OnConfig([]() { VoiceHotkeySync(); });
     return std::make_shared<FlatSection>(column);
 }
+
+// ---------------------------------------------------------------------------------
+// 会议纪要分区：一项「开始 / 结束会议纪要」，录键框复用语音那套；可清除，默认未设置。
+// ---------------------------------------------------------------------------------
+struct MeetingHotkeyState
+{
+    PageContext *context = nullptr;
+    std::shared_ptr<RecordButton> record;
+    std::shared_ptr<ActionButton> clear;
+    std::shared_ptr<Label> status;
+    std::shared_ptr<Hideable> statusBox;
+    std::string chord; // 当前 meeting_minutes.hotkey
+    std::vector<VoiceHotkeyChord::Reserved> reserved;
+    bool recording = false;
+    int localWrites = 0;
+};
+
+MeetingHotkeyState &MeetingHotkey()
+{
+    static MeetingHotkeyState state;
+    return state;
+}
+
+void MeetingHotkeyWrite(const std::string &path, Json value)
+{
+    MeetingHotkeyState &s = MeetingHotkey();
+    ++s.localWrites;
+    s.context->model.Update(path, std::move(value));
+    --s.localWrites;
+}
+
+void MeetingHotkeySetStatus(const std::wstring &message)
+{
+    MeetingHotkeyState &s = MeetingHotkey();
+    s.status->SetText(message);
+    s.statusBox->SetVisible(!message.empty());
+    s.status->InvalidateMeasure();
+}
+
+void MeetingHotkeyRefreshButton()
+{
+    MeetingHotkeyState &s = MeetingHotkey();
+    if (s.recording)
+    {
+        s.record->SetText(L"请按下快捷键…");
+        return;
+    }
+    const std::wstring label = VoiceHotkeyChord::DisplayLabel(s.chord);
+    s.record->SetText(label.empty() ? L"点此录制快捷键" : label);
+}
+
+void MeetingHotkeyFinishRecording(const std::wstring &message = {})
+{
+    MeetingHotkeyState &s = MeetingHotkey();
+    s.recording = false;
+    MeetingHotkeyRefreshButton();
+    MeetingHotkeySetStatus(message);
+}
+
+void MeetingHotkeySaveChord(const std::string &canonical)
+{
+    MeetingHotkeyState &s = MeetingHotkey();
+    s.chord = canonical;
+    MeetingHotkeyWrite("meeting_minutes.hotkey", canonical);
+}
+
+bool MeetingHotkeyOnKey(WPARAM vk, LPARAM lparam)
+{
+    MeetingHotkeyState &s = MeetingHotkey();
+    if (!s.recording)
+        return false;
+    if (vk == VK_TAB)
+    {
+        MeetingHotkeyFinishRecording();
+        return false;
+    }
+    if (vk == VK_ESCAPE)
+    {
+        MeetingHotkeyFinishRecording();
+        return true;
+    }
+    if (IsModifierVk(vk))
+        return true;
+    if ((lparam & (1 << 30)) != 0)
+        return true;
+    unsigned mods = 0;
+    if (GetKeyState(VK_CONTROL) & 0x8000)
+        mods |= VoiceHotkeyChord::Ctrl;
+    if (GetKeyState(VK_MENU) & 0x8000)
+        mods |= VoiceHotkeyChord::Alt;
+    if (GetKeyState(VK_SHIFT) & 0x8000)
+        mods |= VoiceHotkeyChord::Shift;
+    if (((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0)
+        mods |= VoiceHotkeyChord::Win;
+    const std::string code = VoiceHotkeyChord::CodeOf(static_cast<unsigned>(vk));
+    if (code.empty())
+    {
+        MeetingHotkeySetStatus(L"这个键不能作为快捷键，换一个试试。");
+        return true;
+    }
+    const std::optional<VoiceHotkeyChord::Chord> chord = VoiceHotkeyChord::FromCode(code, mods);
+    if (!chord)
+    {
+        MeetingHotkeySetStatus(L"这个键不能作为快捷键，换一个试试。");
+        return true;
+    }
+    const std::string canonical = VoiceHotkeyChord::Format(*chord);
+    const VoiceHotkeyChord::Validation validation = VoiceHotkeyChord::Validate(canonical, s.reserved);
+    if (!validation.ok)
+    {
+        MeetingHotkeySetStatus(validation.reason);
+        return true;
+    }
+    MeetingHotkeySaveChord(canonical);
+    MeetingHotkeyFinishRecording(L"已设为 " + VoiceHotkeyChord::DisplayLabel(canonical) + L"。");
+    return true;
+}
+
+void MeetingHotkeyStartRecording()
+{
+    MeetingHotkeyState &s = MeetingHotkey();
+    if (s.recording)
+    {
+        MeetingHotkeyFinishRecording();
+        return;
+    }
+    s.recording = true;
+    MeetingHotkeyRefreshButton();
+    MeetingHotkeySetStatus(
+        L"按下要用的组合键：Ctrl / Alt / Shift / Win 加一个键，或者单独的 F1–F24；Esc 取消，Tab 离开。");
+}
+
+void MeetingHotkeySync()
+{
+    MeetingHotkeyState &s = MeetingHotkey();
+    if (s.localWrites > 0)
+        return;
+    const SettingsModel &model = s.context->model;
+    s.chord = model.GetString("meeting_minutes.hotkey");
+    if (!s.recording)
+        MeetingHotkeyRefreshButton();
+    // 冲突名单：输入法已占用的快捷键 + 语音自定义快捷键（纪要不能和语音撞）。
+    s.reserved.clear();
+    CollectImeReserved(model, s.reserved);
+    AddCanonicalChord(s.reserved, model.GetString("voice_input.hotkey_custom"), L"语音录音（自定义）");
+}
+
+VisualPtr BuildMeetingHotkeySection(PageContext &context)
+{
+    MeetingHotkeyState &state = MeetingHotkey();
+    state = MeetingHotkeyState{};
+    state.context = &context;
+
+    auto column = std::make_shared<Column>(0.0f);
+    column->Add(Heading(L"会议纪要", L"开始 / 结束会议纪要的快捷键", std::make_shared<Badge>(L"纪要")));
+
+    auto recorder = std::make_shared<Column>(0.0f);
+    recorder->SetPadding({24.0f, 2.0f, 24.0f, 4.0f});
+    auto label = std::make_shared<Label>(L"开始 / 结束会议纪要", Font(kFontBody));
+    IndexSettingTitle(label, L"开始 / 结束会议纪要", L"会议纪要快捷键");
+    recorder->Add(label);
+    auto hint = MakeDescription(L"按一次开始，再按一次结束。用 Ctrl / Alt / Shift / Win 里的一个或多个加一个主键，"
+                                L"或者单独的功能键 F1–F24；不能和语音输入或输入法已有的快捷键冲突。");
+    hint->SetMargin({0.0f, 2.0f, 0.0f, 8.0f});
+    recorder->Add(hint);
+
+    state.record = std::make_shared<RecordButton>(L"点此录制快捷键");
+    state.record->SetOnClick([]() { MeetingHotkeyStartRecording(); });
+    state.record->SetOnKey([](WPARAM key, LPARAM lParam) { return MeetingHotkeyOnKey(key, lParam); });
+    state.record->SetOnBlur([]() {
+        if (MeetingHotkey().recording)
+            MeetingHotkeyFinishRecording();
+    });
+    state.clear = std::make_shared<ActionButton>(L"清空");
+    state.clear->SetOnClick([]() {
+        MeetingHotkeySaveChord("");
+        MeetingHotkeyFinishRecording();
+    });
+    auto buttons = std::make_shared<Row>(6.0f);
+    buttons->SetWrap(true, 6.0f);
+    buttons->SetAlign(Row::Align::Start);
+    buttons->Add(state.record);
+    buttons->Add(state.clear);
+    recorder->Add(buttons);
+    state.status =
+        std::make_shared<Label>(L"", Font(kFontCaption, DWRITE_FONT_WEIGHT_NORMAL, 0.0f, true), TextRole::Muted);
+    state.statusBox = std::make_shared<Hideable>(state.status, false);
+    state.statusBox->SetMargin({0.0f, 6.0f, 0.0f, 0.0f});
+    recorder->Add(state.statusBox);
+    column->Add(recorder);
+
+    context.OnConfig([]() { MeetingHotkeySync(); });
+    return std::make_shared<FlatSection>(column);
+}
 } // namespace
 
 VisualPtr BuildShortcutPage(PageContext &context)
@@ -1450,6 +1654,9 @@ VisualPtr BuildShortcutPage(PageContext &context)
 
     // 语音输入（从语音页挪过来的录音快捷键整块 + 自定义快捷键）
     page.AddRaw(BuildVoiceHotkeySection(context), 18.0f);
+
+    // 会议纪要（开始 / 结束快捷键）
+    page.AddRaw(BuildMeetingHotkeySection(context), 18.0f);
 
     // 提交
     {

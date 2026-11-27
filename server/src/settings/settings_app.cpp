@@ -11,6 +11,9 @@
 #include "settings/voice_settings_host.h"
 #include "settings/neural_model.h"
 #include "voice-input/local_asr_catalog.h"
+#include "meeting/meeting_model_selection.h"
+#include "meeting/meeting_summary.h"
+#include <shlobj.h>
 #include "settings/default_input_method.h"
 #include "settings/game_compat_name.h"
 #include "settings/profile_icon.h"
@@ -73,6 +76,7 @@ constexpr UINT kQuitSettings = WM_APP + 5;
 // 模型更新探测线程完成：UI 线程重新取一份快照，探测线程不碰 g_worker。
 constexpr UINT kModelUpdateChecked = WM_APP + 6;
 // Server 的语音提示框点了「打开设置」：激活并停在语音输入页。与 settings_launcher.cpp 同值。
+constexpr UINT kOpenMeetingSection = WM_APP + 9;
 constexpr UINT kOpenVoiceSection = WM_APP + 7;
 // 阶段 B 的气泡「打开设置」停在「AI 服务」页。与 settings_launcher.cpp 同值。
 constexpr UINT kOpenAiServiceSection = WM_APP + 8;
@@ -326,6 +330,115 @@ nlohmann::json BuildInputStateShortcutMetadata()
             {"reserved", std::move(reserved)},
             {"warnings", std::move(warnings)},
             {"keys", std::move(keys)}};
+}
+
+// ---- 会议纪要：识别模型目录、准入解析、说话人模型、保存位置（设置页 meeting-minutes 用）----
+
+// 会议纪要的识别模型根目录：meeting_minutes.model_dir 非空就用它（UTF-8 → 路径要按 UTF-8 转，见 SPEC3
+// §7.4：std::filesystem::path(std::string) 在中文 Windows 上按 GBK 解，中文路径会乱码），否则跟随语音输入。
+std::filesystem::path MeetingModelRoot(const MeetingMinutesConfig &meeting)
+{
+    if (!meeting.model_dir.empty())
+        return metasequoia::path_from_utf8(meeting.model_dir.c_str());
+    return local_asr::Root();
+}
+
+// 文档\水杉会议纪要：输出目录为空时的默认位置。
+std::filesystem::path DefaultMeetingOutputDir()
+{
+    PWSTR documents = nullptr;
+    std::filesystem::path base;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)) && documents)
+        base = documents;
+    if (documents)
+        CoTaskMemFree(documents);
+    if (base.empty())
+        return {};
+    return base / L"水杉会议纪要";
+}
+
+// 会议纪要的「实际用哪个模型 / 目录」解析（meeting/meeting_model_selection.h 的纯函数），磁盘状态按目录查。
+MeetingModel::Selection ResolveMeetingModel(const VoiceInputConfig &voice, const MeetingMinutesConfig &meeting)
+{
+    MeetingModel::DiskQuery q;
+    q.model_known = [](const std::filesystem::path &root, const std::string &id) {
+        return local_asr::FindModel(root, id) != nullptr;
+    };
+    q.model_files_installed = [](const std::filesystem::path &root, const std::string &id) {
+        const local_asr::ModelEntry *m = local_asr::FindModel(root, id);
+        return m && local_asr::ModelFilesInstalled(root, *m);
+    };
+    q.meeting_eligible = [](const std::string &id) {
+        // 内置模型的准入与根目录无关；自定义按类型（FindModel 用默认根能认出内置，自定义的在准入解析里
+        // 已经按其目录判过类型）。
+        const local_asr::ModelEntry *m = local_asr::FindModel(id);
+        return m && local_asr::MeetingEligible(*m);
+    };
+    q.needs_vad = [](const std::string &id) {
+        const local_asr::ModelEntry *m = local_asr::FindModel(id);
+        return m ? local_asr::NeedsVad(*m) : true;
+    };
+    q.runtime_installed = [](const std::filesystem::path &root) { return local_asr::RuntimeInstalled(root); };
+    q.vad_installed = [](const std::filesystem::path &root) { return local_asr::VadInstalled(root); };
+    q.speaker_installed = [](const std::filesystem::path &root) { return local_asr::SpeakerModelInstalled(root); };
+    q.title_of = [](const std::string &id) {
+        const local_asr::ModelEntry *m = local_asr::FindModel(id);
+        return m ? std::string(m->title) : id;
+    };
+
+    MeetingModel::Inputs in;
+    in.voice_root = local_asr::Root();
+    in.voice_model = voice.local_asr_model;
+    in.has_dir_override = !meeting.model_dir.empty();
+    if (in.has_dir_override)
+        in.meeting_dir_override = metasequoia::path_from_utf8(meeting.model_dir.c_str());
+    in.meeting_model = meeting.model;
+    // 合格内置模型按推荐顺序（meeting_rank 小的在前）。
+    std::vector<std::pair<int, std::string>> ranked;
+    for (const local_asr::ModelEntry &entry : local_asr::Catalog())
+    {
+        if (local_asr::MeetingEligible(entry))
+            ranked.emplace_back(entry.meeting_rank, entry.id);
+    }
+    std::sort(ranked.begin(), ranked.end());
+    for (const auto &[rank, id] : ranked)
+        in.fallback_candidates.push_back(id);
+    return MeetingModel::Resolve(in, q);
+}
+
+// 会议纪要识别模型列表（只列合格的内置 + 合格的自定义），每行的「?」用 MeetingModelHelp 的整段文案。
+nlohmann::json MeetingModelCatalog(const std::filesystem::path &root)
+{
+    nlohmann::json catalog = nlohmann::json::array();
+    for (const local_asr::ModelEntry &entry : local_asr::Catalog())
+    {
+        if (!local_asr::MeetingEligible(entry))
+            continue;
+        catalog.push_back(nlohmann::json{{"id", entry.id},
+                                         {"title", entry.title},
+                                         {"advantage", local_asr::MeetingModelHelp(entry)},
+                                         {"sizeHint", entry.size_hint},
+                                         {"memoryHint", entry.memory_hint},
+                                         {"url", local_asr::SourceUrl(entry.archive)},
+                                         {"needsVad", local_asr::NeedsVad(entry)},
+                                         {"custom", false}});
+    }
+    for (const local_asr::ModelEntry *custom : local_asr::DiscoverCustomModels(root))
+    {
+        if (!local_asr::MeetingEligible(*custom))
+            continue;
+        const std::string_view id_view(custom->id);
+        const std::string folder(id_view.substr(sizeof(local_asr::kCustomIdPrefix) - 1));
+        catalog.push_back(nlohmann::json{{"id", custom->id},
+                                         {"title", custom->title},
+                                         {"custom", true},
+                                         {"folder", folder},
+                                         {"typeText", local_asr::HumanModelType(custom->kind)},
+                                         {"sizeBytes", local_asr::ModelFilesDiskSize(root, *custom)},
+                                         {"needsVad", local_asr::NeedsVad(*custom)},
+                                         {"advantage", local_asr::MeetingModelHelp(*custom)}});
+    }
+    return catalog;
 }
 
 std::wstring BuildConfigMessage(bool refresh_skin_catalog)
@@ -746,6 +859,11 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
     {
         // 会议纪要。模型目录与模型默认跟随语音输入；页面（阶段 B）据这些值与磁盘状态解析「实际在用」。
         const MeetingMinutesConfig meeting = GetConfiguredMeetingMinutes();
+        const std::filesystem::path meeting_root = MeetingModelRoot(meeting);
+        const MeetingModel::Selection selection = ResolveMeetingModel(voice, meeting);
+        const local_asr_download::ModelStatus speaker = local_asr_download::SpeakerStatus(meeting_root);
+        // 跟随行文字：跟随时用 Selection.note（含「当前：X」或「改用 Y」的说明），自定时就是「跟随语音输入」。
+        const std::string follow_label = selection.following_model ? selection.note : std::string("跟随语音输入");
         payload["data"]["meeting_minutes"] = {
             {"capture_sources", meeting.capture_sources},
             {"model_dir", meeting.model_dir},
@@ -755,11 +873,65 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"ai_summary", meeting.ai_summary},
             {"summary_model", meeting.summary_model},
             {"summary_prompt", meeting.summary_prompt},
+            {"summary_default_prompt", MeetingSummary::DefaultSummaryPrompt()},
             {"output_dir", meeting.output_dir},
+            {"default_output_dir", metasequoia::path_to_utf8(DefaultMeetingOutputDir())},
             {"file_format", meeting.file_format},
             {"keep_audio", meeting.keep_audio},
             {"hotkey", meeting.hotkey},
+            // 识别模型（目录行 + 列表由共用控件 AsrModelList 画，字段名与 voice_input 的一组对齐）。
+            {"local_asr_busy", local_asr_download::IsBusy()},
+            {"local_asr_catalog", MeetingModelCatalog(meeting_root)},
+            {"local_asr_runtime_url", local_asr::SourceUrl(local_asr::RuntimeArchive())},
+            {"local_asr_vad_url", local_asr::SourceUrl(local_asr::VadModel())},
+            {"local_asr_dir",
+             {{"path", metasequoia::path_to_utf8(meeting_root)},
+              // isDefault 对纪要页表示「跟随语音输入」（model_dir 为空）。
+              {"isDefault", meeting.model_dir.empty()},
+              {"writable", voice_settings_host::CanWriteDirectory(meeting_root)}}},
+            {"model_resolution",
+             {{"follow_label", follow_label},
+              {"note", selection.note},
+              {"error", selection.error},
+              {"fell_back", selection.fell_back_model},
+              {"following_model", selection.following_model},
+              {"speaker_available", selection.speaker_available}}},
+            {"speaker",
+             {{"state", speaker.state},
+              {"progress", speaker.progress},
+              {"error", speaker.error},
+              {"modelInstalled", speaker.model_installed}}},
         };
+        {
+            // 运行库与 VAD 在纪要目录里没有、但语音输入目录里有时，纪要仍能用（选择规则会回退到语音输入
+            // 目录那份），所以这类「模型文件齐、只差共用组件」的模型要显示为「已安装」而不是「未装全」。
+            const std::filesystem::path voice_root = local_asr::Root();
+            const bool runtime_either =
+                local_asr::RuntimeInstalled(meeting_root) || local_asr::RuntimeInstalled(voice_root);
+            const bool vad_either = local_asr::VadInstalled(meeting_root) || local_asr::VadInstalled(voice_root);
+            nlohmann::json statuses = nlohmann::json::object();
+            for (const auto &[model_id, status] : local_asr_download::GetStatuses(meeting_root))
+            {
+                std::string state = status.state;
+                std::string detail = status.detail;
+                if (state == "absent" && status.model_installed)
+                {
+                    const local_asr::ModelEntry *entry = local_asr::FindModel(meeting_root, model_id);
+                    const bool needs_vad = entry ? local_asr::NeedsVad(*entry) : true;
+                    if (runtime_either && (!needs_vad || vad_either))
+                    {
+                        state = "ready";
+                        detail.clear();
+                    }
+                }
+                statuses[model_id] = nlohmann::json{{"state", state},
+                                                    {"progress", state == "ready" ? 100 : status.progress},
+                                                    {"error", status.error},
+                                                    {"detail", detail},
+                                                    {"modelInstalled", status.model_installed}};
+            }
+            payload["data"]["meeting_minutes"]["local_asr_status"] = std::move(statuses);
+        }
     }
     payload["data"]["helpcode"]["custom_schemas"] = CustomHelpcodeSchemasJson();
     payload["data"]["helpcode"]["custom_directory"] = GetCustomHelpcodeDirectory();
@@ -1485,6 +1657,171 @@ void HandleLocalAsrModelDirectoryRequest(HWND hwnd, const json::object &data)
     });
 }
 
+// 会议纪要页「识别模型目录」一行的按钮：更改 = 写 meeting_minutes.model_dir；恢复跟随 = 置空；
+// 打开 / openCustom 在 UI 线程开资源管理器。目录的 UTF-8 → 路径按 UTF-8 转。
+void HandleMeetingModelDirectoryRequest(HWND hwnd, const json::object &data)
+{
+    const std::string request_id = json::value_to<std::string>(data.at("requestId"));
+    const std::string action = json::value_to<std::string>(data.at("action"));
+    const auto respond = [request_id, action](bool ok, const std::string &message, bool cancelled) {
+        json::value response = {{"type", "meetingAsrModelDirectoryResponse"},
+                                {"requestId", request_id},
+                                {"action", action},
+                                {"ok", ok},
+                                {"message", message},
+                                {"cancelled", cancelled},
+                                {"protocolVersion", metasequoia::webview::Version}};
+        if (metasequoia::webview::Validate(response, "server"))
+            PostToPage(string_to_wstring(json::serialize(response)));
+    };
+    const MeetingMinutesConfig meeting = GetConfiguredMeetingMinutes();
+    const std::filesystem::path root = MeetingModelRoot(meeting);
+    if (action == "open")
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(root, ec);
+        ShellExecuteW(hwnd, L"open", root.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        respond(true, "", false);
+        return;
+    }
+    if (action == "openCustom")
+    {
+        const std::string model_id =
+            data.contains("modelId") ? json::value_to<std::string>(data.at("modelId")) : std::string();
+        const std::string prefix = local_asr::kCustomIdPrefix;
+        const std::string folder = model_id.rfind(prefix, 0) == 0 ? model_id.substr(prefix.size()) : std::string();
+        if (folder.empty())
+        {
+            respond(false, "找不到这个模型的目录。", false);
+            return;
+        }
+        const std::filesystem::path dir = local_asr::CustomModelDirectory(root, folder);
+        ShellExecuteW(hwnd, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        respond(true, "", false);
+        return;
+    }
+    std::string directory;
+    const bool reset = action == "reset";
+    if (action == "choose")
+    {
+        const std::filesystem::path chosen = voice_settings_host::PromptForMeetingModelDirectory(hwnd, root);
+        if (chosen.empty())
+        {
+            respond(false, "", true);
+            return;
+        }
+        directory = metasequoia::path_to_utf8(chosen);
+    }
+    if (!g_worker || g_closing)
+        return;
+    g_worker->Submit([directory, reset, respond]() -> SerialTaskQueue::Completion {
+        bool ok = false;
+        std::string message;
+        if (reset || directory.empty())
+        {
+            SetConfiguredMeetingMinutesString("model_dir", "");
+            ok = true;
+            message = "已恢复跟随语音输入。";
+        }
+        else if (local_asr_download::IsBusy())
+        {
+            message = "正在下载或导入模型，等它完成后再更改目录。";
+        }
+        else
+        {
+            const std::filesystem::path dir = metasequoia::path_from_utf8(directory.c_str());
+            if (!dir.is_absolute() || !voice_settings_host::EnsureWritableDirectory(dir))
+            {
+                message = "这个文件夹无法写入，请换一个。";
+            }
+            else
+            {
+                SetConfiguredMeetingMinutesString("model_dir", metasequoia::path_to_utf8(dir.lexically_normal()));
+                ok = true;
+                message = "纪要模型目录已更改。新目录里没有的模型会显示为未安装。";
+            }
+        }
+        auto completion = ConfigCompletion();
+        return [ok, message, respond, completion = std::move(completion)] {
+            completion();
+            respond(ok, message, false);
+        };
+    });
+}
+
+// 会议纪要页「保存位置」一行的按钮：更改 = 写 meeting_minutes.output_dir；恢复默认 = 置空；打开资源管理器。
+void HandleMeetingOutputDirRequest(HWND hwnd, const json::object &data)
+{
+    const std::string request_id = json::value_to<std::string>(data.at("requestId"));
+    const std::string action = json::value_to<std::string>(data.at("action"));
+    const auto respond = [request_id, action](bool ok, const std::string &message, bool cancelled) {
+        json::value response = {{"type", "meetingOutputDirResponse"},
+                                {"requestId", request_id},
+                                {"action", action},
+                                {"ok", ok},
+                                {"message", message},
+                                {"cancelled", cancelled},
+                                {"protocolVersion", metasequoia::webview::Version}};
+        if (metasequoia::webview::Validate(response, "server"))
+            PostToPage(string_to_wstring(json::serialize(response)));
+    };
+    const MeetingMinutesConfig meeting = GetConfiguredMeetingMinutes();
+    const std::filesystem::path current = meeting.output_dir.empty()
+                                              ? DefaultMeetingOutputDir()
+                                              : metasequoia::path_from_utf8(meeting.output_dir.c_str());
+    if (action == "open")
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(current, ec);
+        ShellExecuteW(hwnd, L"open", current.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        respond(true, "", false);
+        return;
+    }
+    std::string directory;
+    const bool reset = action == "reset";
+    if (action == "choose")
+    {
+        const std::filesystem::path chosen = voice_settings_host::PromptForMeetingOutputDirectory(hwnd, current);
+        if (chosen.empty())
+        {
+            respond(false, "", true);
+            return;
+        }
+        directory = metasequoia::path_to_utf8(chosen);
+    }
+    if (!g_worker || g_closing)
+        return;
+    g_worker->Submit([directory, reset, respond]() -> SerialTaskQueue::Completion {
+        bool ok = false;
+        std::string message;
+        if (reset || directory.empty())
+        {
+            SetConfiguredMeetingMinutesString("output_dir", "");
+            ok = true;
+            message = "已恢复默认保存位置。";
+        }
+        else
+        {
+            const std::filesystem::path dir = metasequoia::path_from_utf8(directory.c_str());
+            if (!dir.is_absolute() || !voice_settings_host::EnsureWritableDirectory(dir))
+            {
+                message = "这个文件夹无法写入，请换一个。";
+            }
+            else
+            {
+                SetConfiguredMeetingMinutesString("output_dir", metasequoia::path_to_utf8(dir.lexically_normal()));
+                ok = true;
+                message = "保存位置已更改。";
+            }
+        }
+        auto completion = ConfigCompletion();
+        return [ok, message, respond, completion = std::move(completion)] {
+            completion();
+            respond(ok, message, false);
+        };
+    });
+}
+
 // 语音页的纠正词：读写 <DataDir>\voice_corrections.txt。对话框在 UI 线程上开，文件读写在工作队列里。
 void HandleVoiceCorrectionsRequest(HWND hwnd, const json::object &data)
 {
@@ -1687,6 +2024,58 @@ void HandleClientMessage(HWND hwnd, const std::string &raw)
         else if (type == "voiceCorrectionsRequest")
         {
             HandleVoiceCorrectionsRequest(hwnd, value.at("data").as_object());
+        }
+        // ---- 会议纪要：识别模型下载到纪要目录（可能与语音输入目录不同），说话人模型、保存位置 ----
+        else if (type == "meetingAsrModelDownload")
+        {
+            const std::filesystem::path root = MeetingModelRoot(GetConfiguredMeetingMinutes());
+            local_asr_download::StartDownload(root, json::value_to<std::string>(value.at("data").at("modelId")));
+            PostConfig(false);
+        }
+        else if (type == "meetingAsrModelImport")
+        {
+            const std::filesystem::path root = MeetingModelRoot(GetConfiguredMeetingMinutes());
+            const std::string model_id = json::value_to<std::string>(value.at("data").at("modelId"));
+            const std::filesystem::path source = local_asr_download::PromptForFile(hwnd);
+            if (!source.empty())
+                local_asr_download::Import(root, model_id, source);
+            PostConfig(false);
+        }
+        else if (type == "meetingAsrModelDelete")
+        {
+            const std::filesystem::path root = MeetingModelRoot(GetConfiguredMeetingMinutes());
+            local_asr_download::Delete(root, json::value_to<std::string>(value.at("data").at("modelId")));
+            PostConfig(false);
+        }
+        else if (type == "meetingAsrModelStatusRequest")
+        {
+            PostConfig(false);
+        }
+        else if (type == "meetingAsrModelDirectoryRequest")
+        {
+            HandleMeetingModelDirectoryRequest(hwnd, value.at("data").as_object());
+        }
+        else if (type == "meetingSpeakerModelDownload")
+        {
+            local_asr_download::StartSpeakerDownload(MeetingModelRoot(GetConfiguredMeetingMinutes()));
+            PostConfig(false);
+        }
+        else if (type == "meetingSpeakerModelImport")
+        {
+            const std::filesystem::path root = MeetingModelRoot(GetConfiguredMeetingMinutes());
+            const std::filesystem::path source = local_asr_download::PromptForFile(hwnd);
+            if (!source.empty())
+                local_asr_download::ImportSpeaker(root, source);
+            PostConfig(false);
+        }
+        else if (type == "meetingSpeakerModelDelete")
+        {
+            local_asr_download::DeleteSpeaker(MeetingModelRoot(GetConfiguredMeetingMinutes()));
+            PostConfig(false);
+        }
+        else if (type == "meetingOutputDirRequest")
+        {
+            HandleMeetingOutputDirRequest(hwnd, value.at("data").as_object());
         }
         else if (type == "neuralModelDownload")
         {
@@ -2419,6 +2808,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w_param, LPARAM l_pa
         ActivateWindow(hwnd);
         ShowSection("ai-service");
         return 0;
+    case kOpenMeetingSection:
+        ActivateWindow(hwnd);
+        ShowSection("meeting-minutes");
+        return 0;
     case kScanSkinCatalog:
         PostConfig(true);
         return 0;
@@ -2585,6 +2978,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show_
     {
         g_initial_page = "ai-service";
         open_section_message = kOpenAiServiceSection;
+    }
+    else if (arguments.find(L"--meeting-minutes") != std::wstring::npos)
+    {
+        g_initial_page = "meeting-minutes";
+        open_section_message = kOpenMeetingSection;
     }
     else if (arguments.find(L"--voice") != std::wstring::npos)
     {

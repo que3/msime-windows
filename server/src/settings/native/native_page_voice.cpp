@@ -1,5 +1,6 @@
 #include "settings/native/native_page_voice.h"
 
+#include "settings/native/native_asr_model_list.h"
 #include "settings/native/native_page_model_combo.h"
 #include "settings/native/native_page_voice_fields.h"
 #include "settings/native/native_settings_pill.h"
@@ -169,80 +170,8 @@ std::shared_ptr<Button> RowButton(const wchar_t *text)
     return button;
 }
 
-// 模型列表的一行：左边是名称与状态，右边是按钮，最右是「?」图标。窗口宽度够时排成一行；
-// 窄到左边不足 kMinInfoWidth 时，把按钮挪到名称下面，「?」留在第一行的右端，两边不会叠在一起
-// （设置窗口最窄能拖到 600 DIP，这时卡片里只剩 300 来宽）。
-class ModelRowLayout : public msimeui::Panel
-{
-  public:
-    static constexpr float kGap = 10.0f;
-    static constexpr float kStackGap = 6.0f;
-    static constexpr float kMinInfoWidth = 250.0f;
-
-    ModelRowLayout(VisualPtr info, VisualPtr actions, VisualPtr tip, float stackedIndent)
-        : stackedIndent_(stackedIndent)
-    {
-        AddChild(std::move(info));
-        AddChild(std::move(actions));
-        AddChild(std::move(tip));
-    }
-
-    bool IsStacked() const
-    {
-        return stacked_;
-    }
-
-    SizeF Measure(const SizeF &availableSize) override
-    {
-        const float width = availableSize.width;
-        tip_ = children_[2]->MeasureInLayout(availableSize);
-        actions_ = children_[1]->MeasureInLayout(availableSize);
-        // 这一行正在下载时按钮全部隐藏，宽度是 0，不必为它留间距。
-        const float actionsSpace = actions_.width > 0.0f ? actions_.width + kGap : 0.0f;
-        const float beside = width - tip_.width - kGap - actionsSpace;
-        stacked_ = actions_.width > 0.0f && beside < kMinInfoWidth;
-        const float infoWidth = std::max(stacked_ ? width - tip_.width - kGap : beside, 0.0f);
-        info_ = {infoWidth, children_[0]->MeasureInLayout({infoWidth, availableSize.height}).height};
-        const float height = stacked_ ? std::max(info_.height, tip_.height) + kStackGap + actions_.height
-                                      : std::max({info_.height, actions_.height, tip_.height});
-        return {width, height};
-    }
-
-    void Arrange(const RectF &finalRect) override
-    {
-        bounds_ = finalRect;
-        const float right = finalRect.x + finalRect.width;
-        if (stacked_)
-        {
-            children_[0]->ArrangeInLayout({finalRect.x, finalRect.y, info_.width, info_.height});
-            children_[2]->ArrangeInLayout({right - tip_.width, finalRect.y, tip_.width, tip_.height});
-            children_[1]->ArrangeInLayout({finalRect.x + stackedIndent_,
-                                           finalRect.y + std::max(info_.height, tip_.height) + kStackGap,
-                                           actions_.width, actions_.height});
-            return;
-        }
-        const auto centered = [&finalRect](const SizeF &size) {
-            return finalRect.y + (finalRect.height - size.height) * 0.5f;
-        };
-        children_[0]->ArrangeInLayout({finalRect.x, centered(info_), info_.width, info_.height});
-        children_[2]->ArrangeInLayout({right - tip_.width, centered(tip_), tip_.width, tip_.height});
-        children_[1]->ArrangeInLayout(
-            {right - tip_.width - kGap - actions_.width, centered(actions_), actions_.width, actions_.height});
-    }
-
-    void Render(msimeui::DeviceResources &dr) override
-    {
-        for (const auto &child : children_)
-            child->Render(dr);
-    }
-
-  private:
-    float stackedIndent_ = 0.0f;
-    bool stacked_ = false;
-    SizeF info_ = {};
-    SizeF actions_ = {};
-    SizeF tip_ = {};
-};
+// 模型列表的行布局（ModelRowLayout）与「目录行 + 模型列表」整段已抽到 native_asr_model_list.*，由本页与
+// 会议纪要页共用；本页只保留摘要（页首状态条、所选模型不可用时的提醒）。
 
 // ---------------------------------------------------------------------------------
 // 页面根：把「页面被显示」「页面被画了一帧」告诉页面。
@@ -302,58 +231,14 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
     // 这样 2 秒一次的快照刷新不会让选项或选中项无故跳变。
     std::string deviceSignature;
 
-    // 本地模型
-    struct ModelRow
-    {
-        std::string id;
-        std::wstring title;
-        std::string url;
-        bool needsVad = false;
-        bool custom = false; // 用户自己放进目录的模型（custom:<目录名>）
-        std::string folder;  // custom 时：目录名，用于「打开文件夹」
-        std::wstring meta;
-        std::shared_ptr<RadioOption> radio;
-        std::shared_ptr<Label> state;
-        std::shared_ptr<Label> metaLabel;
-        std::shared_ptr<Hideable> customTag; // 「自定义」标签
-        Notice detail;
-        std::shared_ptr<Button> download;
-        std::shared_ptr<Button> import;
-        std::shared_ptr<Button> install;    // 「已找到压缩包」时一键安装
-        std::shared_ptr<Button> openFolder; // custom 的「打开文件夹」
-        std::shared_ptr<Button> remove;
-        std::shared_ptr<Hideable> downloadBox;
-        std::shared_ptr<Hideable> importBox;
-        std::shared_ptr<Hideable> installBox;
-        std::shared_ptr<Hideable> openFolderBox;
-        std::shared_ptr<Hideable> removeBox;
-        std::shared_ptr<HelpTip> tip;
-        std::shared_ptr<Hideable> rowBox; // 整行（含上分隔线）的显隐：自定义模型目录增删时随磁盘跟着变
-    };
-    std::shared_ptr<Label> directoryPath;
-    std::shared_ptr<Hideable> directoryDefaultTag;
-    std::shared_ptr<Button> directoryChange;
-    std::shared_ptr<Hideable> directoryResetBox;
-    Notice directoryWarning;
-    std::shared_ptr<StatusText> directoryStatus;
-    std::string pendingDirectoryRequest;
+    // 本地模型：目录行 + 模型列表由共用的 AsrModelList 控件管（native_asr_model_list.*）。
+    std::shared_ptr<AsrModelList> models;
     Notice selectionWarning;
     // 选中「边说边打字」时在上屏方式下拉下面显示的提示（这种方式不经过语音润色）。
     Notice commitModeNotice;
-    std::shared_ptr<Column> modelList;
-    std::vector<ModelRow> modelRows;
-    std::string selectedModel;
-    bool anyBusy = false;
-    std::string linkModelUrl;
-    std::string linkRuntimeUrl;
-    std::string linkVadUrl;
-    std::shared_ptr<Hideable> linkVadBox;
 
-    // 模型状态轮询
-    UINT_PTR pollTimer = 0;
-    ULONGLONG lastStatusRequest = 0;
+    // 纠正词 / 显示时机的轮询节流（模型状态轮询在 AsrModelList 里）。
     ULONGLONG lastShown = 0;
-    bool windowWasActive = false;
 
     // 纠正词
     std::shared_ptr<InputBox> correctionFrom;
@@ -392,471 +277,66 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         --localWrites;
     }
 
-    // ---- 页面是否在屏幕上、模型状态轮询 ----
-
-    bool OnScreen() const
-    {
-        if (options.onScreen)
-            return options.onScreen();
-        msimeui::Window *window = context.host.Window();
-        const HWND hwnd = window ? window->GetHandle() : nullptr;
-        if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd))
-            return false;
-        // 缓存着没显示的页面不挂在任何父节点下面（窗口换页时把它从页面容器里摘掉了）。
-        return root && root->GetParentVisual() != nullptr;
-    }
-
-    // 让宿主重新看一遍磁盘并推一份快照；内容没变时宿主不推。短时间内的重复请求合并掉。
-    void RequestStatus()
-    {
-        const ULONGLONG now = GetTickCount64();
-        if (lastStatusRequest != 0 && now - lastStatusRequest < 250)
-            return;
-        lastStatusRequest = now;
-        context.model.Post("localAsrModelStatusRequest");
-    }
-
-    void ArmPoll()
-    {
-        if (pollTimer)
-            return;
-        std::weak_ptr<VoicePage> weak = weak_from_this();
-        pollTimer = SetTimeout(options.statusPollMs, [weak]() {
-            if (auto page = weak.lock())
-            {
-                page->pollTimer = 0;
-                page->OnPollTick();
-            }
-        });
-    }
-
-    // 模型被别的程序删掉、拷进来，页面都要跟着变：在屏幕上时每隔一会儿问一次；有下载在跑时
-    // 不管在不在屏幕上都问，回到这一页时进度是新的。两样都不是就停下，等下次显示或重绘再续上。
-    // 宿主只在快照有变化时才推送，所以不能指望回包来续约，这里按自己的节奏续。
-    void OnPollTick()
-    {
-        if (!anyBusy && !OnScreen())
-            return;
-        RequestStatus();
-        ArmPoll();
-    }
+    // ---- 页面显示 / 重绘：转给共用控件做磁盘状态轮询，另把纠正词刷新挂在显示时 ----
 
     // 窗口显示这一页（也包括窗口第一次打开时）。
     void OnShown()
     {
+        models->OnShown();
         const ULONGLONG now = GetTickCount64();
         // 换页时窗口会连着 Attach 两次。
         if (lastShown != 0 && now - lastShown < 250)
             return;
         lastShown = now;
-        RequestStatus();
         RequestCorrections();
-        ArmPoll();
     }
 
-    // 页面被画了一帧：说明它在屏幕上。窗口重新激活时会整窗重绘，借这一帧立刻刷新一次，
-    // 用户在资源管理器里删掉模型再切回来，不用等下一轮轮询。
     void OnRendered()
     {
-        msimeui::Window *window = context.host.Window();
-        const HWND hwnd = window ? window->GetHandle() : nullptr;
-        const bool active = hwnd && GetForegroundWindow() == hwnd;
-        if (active && !windowWasActive)
-        {
-            // 不在绘制过程中发消息。
-            std::weak_ptr<VoicePage> weak = weak_from_this();
-            SetTimeout(0, [weak]() {
-                if (auto page = weak.lock())
-                    page->RequestStatus();
-            });
-        }
-        windowWasActive = active;
-        ArmPoll();
+        models->OnRendered();
     }
 
-    // ---- 语音输入 ----
+    // ---- 页首状态条与「所选模型不可用」的提醒（摘要用共用控件的选中态算）----
 
-    const ModelRow *FindRow(const std::string &id) const
-    {
-        for (const ModelRow &row : modelRows)
-        {
-            if (row.id == id)
-                return &row;
-        }
-        return nullptr;
-    }
-
-    const Json *StatusOf(const std::string &id) const
-    {
-        const Json *statuses = context.model.Find("voice_input.local_asr_status");
-        if (!statuses || !statuses->is_object() || !statuses->contains(id))
-            return nullptr;
-        const Json &status = (*statuses)[id];
-        return status.is_object() ? &status : nullptr;
-    }
-
-    static std::string StateOf(const Json *status)
-    {
-        return status ? status->value("state", std::string("absent")) : std::string("absent");
-    }
-
-    static bool IsBusyState(const std::string &state)
-    {
-        return state == "downloading" || state == "extracting" || state == "importing";
-    }
-
-    // 页首的一句话状态，和「本地模型」里的提醒：当前选中的模型不能用时说清楚为什么。
     void UpdateSummary()
     {
         const bool on = context.model.GetBool("voice_input.enabled");
-        const ModelRow *row = FindRow(selectedModel);
-        // 行还在列表里但已经隐藏（自定义模型目录被删 / 改名）：对用户来说这个模型就是「不在了」。
-        if (row && row->rowBox && !row->rowBox->IsVisible())
-            row = nullptr;
-        const std::string state = row ? StateOf(StatusOf(row->id)) : std::string();
+        const std::string selected = models->SelectedModel();
+        const bool present = models->SelectedRowPresent();
+        const std::string state = present ? models->SelectedModelState() : std::string();
+        const std::wstring title = models->SelectedModelTitle();
         std::wstring warning;
-        const bool selectedIsCustom = selectedModel.rfind("custom:", 0) == 0;
-        if (modelRows.empty())
+        const bool selectedIsCustom = selected.rfind("custom:", 0) == 0;
+        if (models->RowCount() == 0)
         {
             statusPill->Set(on ? L"已启用" : L"未启用", on ? "success" : "pending");
         }
-        else if (!row && selectedIsCustom)
+        else if (!present && selectedIsCustom)
         {
             // 选中的是一个自定义模型，但它的目录已经不在了（被删或改名）。与内置模型「未安装」同等对待。
             warning = L"当前选择的自定义模型已经不在了（可能目录被删除或改名）。请在下面重新选择一个。";
             statusPill->Set(on ? L"所选模型未安装" : L"未启用", on ? "error" : "pending");
         }
-        else if (!row)
+        else if (!present)
         {
             warning = L"还没有选择模型。请在下面选一个，没安装的先点「下载」。";
             statusPill->Set(on ? L"还没有选择模型" : L"未启用", on ? "error" : "pending");
         }
         else if (state == "ready")
         {
-            statusPill->Set(on ? L"已就绪：" + row->title : L"未启用", on ? "success" : "pending");
+            statusPill->Set(on ? L"已就绪：" + title : L"未启用", on ? "success" : "pending");
         }
-        else if (IsBusyState(state))
+        else if (AsrModelList::IsBusyState(state))
         {
-            warning = L"当前选择的模型「" + row->title + L"」正在安装，装好后就能用。";
+            warning = L"当前选择的模型「" + title + L"」正在安装，装好后就能用。";
             statusPill->Set(on ? L"模型正在安装" : L"未启用", "pending");
         }
         else
         {
-            warning = L"当前选择的模型「" + row->title + L"」还没有安装，语音输入暂时用不了。请点它右边的「下载」。";
+            warning = L"当前选择的模型「" + title + L"」还没有安装，语音输入暂时用不了。请点它右边的「下载」。";
             statusPill->Set(on ? L"所选模型未安装" : L"未启用", on ? "error" : "pending");
         }
-        selectionWarning.Set(warning, row && IsBusyState(state) ? TextRole::Muted : TextRole::Danger);
-    }
-
-    // ---- 本地模型 ----
-
-    void PostDirectory(const char *action)
-    {
-        if (!pendingDirectoryRequest.empty())
-            return;
-        pendingDirectoryRequest = context.model.NewRequestId("model-dir");
-        directoryStatus->Clear();
-        context.model.Post("localAsrModelDirectoryRequest",
-                           Json{{"requestId", pendingDirectoryRequest}, {"action", action}});
-    }
-
-    void OnDirectoryResponse(const Json &message)
-    {
-        if (pendingDirectoryRequest.empty() || message.value("requestId", std::string()) != pendingDirectoryRequest)
-            return;
-        pendingDirectoryRequest.clear();
-        if (message.value("cancelled", false))
-            return;
-        const bool ok = message.value("ok", false);
-        const std::string text = message.value("message", std::string());
-        // 打开文件夹成功时没什么可说的。
-        if (text.empty())
-            directoryStatus->Clear();
-        else
-            directoryStatus->Set(Widen(text), ok ? "success" : "error");
-    }
-
-    void SelectModel(const std::string &id)
-    {
-        selectedModel = id;
-        for (ModelRow &row : modelRows)
-            row.radio->SetChecked(row.id == id);
-        Write("voice_input.local_asr_model", id);
-        UpdateModels();
-    }
-
-    static std::wstring HumanSize(long long bytes)
-    {
-        if (bytes <= 0)
-            return L"0 MB";
-        const double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
-        if (mb < 1.0)
-            return std::to_wstring(std::max<long long>(1, bytes / 1024)) + L" KB";
-        if (mb < 1024.0)
-            return std::to_wstring(static_cast<long long>(mb + 0.5)) + L" MB";
-        wchar_t buffer[32];
-        swprintf(buffer, 32, L"%.1f GB", mb / 1024.0);
-        return buffer;
-    }
-
-    void AddModelRow(const Json &entry)
-    {
-        ModelRow row;
-        row.id = entry["id"].get<std::string>();
-        row.title = Widen(entry.value("title", row.id));
-        row.url = entry.value("url", std::string());
-        row.needsVad = entry.value("needsVad", false);
-        row.custom = entry.value("custom", false);
-        row.folder = entry.value("folder", std::string());
-        if (row.custom)
-        {
-            // 自定义模型：类型（流式 / 整句 · 家族）+ 磁盘占用。
-            row.meta = Widen(entry.value("typeText", std::string()));
-            const long long bytes = entry.value("sizeBytes", 0LL);
-            if (bytes > 0)
-                row.meta += (row.meta.empty() ? L"" : L" · ") + HumanSize(bytes);
-        }
-        else
-        {
-            const std::string size = entry.value("sizeHint", std::string());
-            const std::string memory = entry.value("memoryHint", std::string());
-            if (!size.empty())
-                row.meta = L"下载" + Widen(size);
-            if (!memory.empty())
-                row.meta += (row.meta.empty() ? L"" : L" · ") + (L"运行时内存" + Widen(memory));
-        }
-
-        const std::string id = row.id;
-        const std::wstring title = row.title;
-        const bool custom = row.custom;
-        SettingsModel *model = &context.model;
-        row.radio = std::make_shared<RadioOption>(row.title, false);
-        row.radio->SetOnSelected([this, id]() { SelectModel(id); });
-
-        // 单选圈占 5 + 20 + 3，再隔 10 才是标题：第二行跟标题左对齐。
-        constexpr float kTextIndent = 38.0f;
-        TextStyle stateStyle = CaptionStyle();
-        stateStyle.wrap = false;
-        row.state = std::make_shared<Label>(L"未安装", stateStyle, TextRole::Muted);
-        // 大小与内存那一段占剩下的宽度，窄窗口里自己折行，不伸到右边的按钮下面去。
-        row.metaLabel = std::make_shared<Label>(row.meta.empty() ? std::wstring() : L"· " + row.meta, CaptionStyle(),
-                                                TextRole::Muted);
-        auto second = std::make_shared<Row>(6.0f);
-        second->SetAlign(Row::Align::Start);
-        second->SetMargin({kTextIndent, 0.0f, 0.0f, 0.0f});
-        // 自定义模型在状态前加一个「自定义」小标签。
-        TextStyle tagStyle = CaptionStyle();
-        tagStyle.wrap = false;
-        auto tag = std::make_shared<Label>(L"自定义", tagStyle, TextRole::Accent);
-        row.customTag = std::make_shared<Hideable>(tag, custom);
-        second->Add(row.customTag);
-        second->Add(row.state);
-        second->Add(row.metaLabel, 1.0f);
-        row.detail = MakeNotice({kTextIndent, 0.0f, 0.0f, 0.0f});
-
-        auto info = std::make_shared<Column>(0.0f);
-        info->Add(row.radio);
-        info->Add(second);
-        info->Add(row.detail.box);
-
-        row.download = RowButton(L"下载");
-        row.download->SetOnClick([this, model, id]() {
-            // 还没选过模型时，下载哪个就用哪个，免得装好了还要回来再点一次。
-            if (!FindRow(selectedModel))
-                SelectModel(id);
-            model->Post("localAsrModelDownload", Json{{"modelId", id}});
-        });
-        // 「安装」：目录里已有压缩包时，走与下载相同的导入 / 解压流程（会优先用目录里的那份，不再联网）。
-        row.install = RowButton(L"安装");
-        row.install->SetOnClick([this, model, id]() {
-            if (!FindRow(selectedModel))
-                SelectModel(id);
-            model->Post("localAsrModelDownload", Json{{"modelId", id}});
-        });
-        row.import = RowButton(L"导入…");
-        row.import->SetOnClick([model, id]() { model->Post("localAsrModelImport", Json{{"modelId", id}}); });
-        // 自定义模型的「打开文件夹」：打开它自己的目录。
-        row.openFolder = RowButton(L"打开文件夹");
-        row.openFolder->SetOnClick([this, model, id]() {
-            model->Post(
-                "localAsrModelDirectoryRequest",
-                Json{{"requestId", model->NewRequestId("open-custom")}, {"action", "openCustom"}, {"modelId", id}});
-        });
-        row.remove = RowButton(L"删除");
-        row.remove->SetOnClick([this, model, id, title]() {
-            context.host.Confirm(L"删除本地语音模型“" + title + L"”？以后要用需要重新下载。",
-                                 [model, id](bool confirmed) {
-                                     if (confirmed)
-                                         model->Post("localAsrModelDelete", Json{{"modelId", id}});
-                                 });
-        });
-        row.downloadBox = std::make_shared<Hideable>(row.download, !custom);
-        row.importBox = std::make_shared<Hideable>(row.import, !custom);
-        row.installBox = std::make_shared<Hideable>(row.install, false);
-        row.openFolderBox = std::make_shared<Hideable>(row.openFolder, custom);
-        row.removeBox = std::make_shared<Hideable>(row.remove, false);
-        auto actions = std::make_shared<Row>(8.0f);
-        actions->Add(row.downloadBox);
-        actions->Add(row.installBox);
-        actions->Add(row.importBox);
-        actions->Add(row.openFolderBox);
-        actions->Add(row.removeBox);
-
-        row.tip = std::make_shared<HelpTip>(Widen(entry.value("advantage", std::string())));
-        row.tip->SetHoverDelay(options.tipHoverDelayMs);
-
-        auto line = std::make_shared<ModelRowLayout>(info, actions, row.tip, kTextIndent);
-        // 每行连同它上面的分隔线包进一个 Hideable：自定义模型目录被删 / 改名时整行隐藏，同名再出现时恢复。
-        auto block = std::make_shared<Column>(0.0f);
-        if (!modelRows.empty())
-            block->Add(std::make_shared<Divider>(Divider::Kind::Option));
-        block->Add(std::make_shared<MinHeight>(line, 0.0f, Thickness{0.0f, 9.0f, 0.0f, 9.0f}));
-        row.rowBox = std::make_shared<Hideable>(block, true);
-        modelList->Add(row.rowBox);
-        modelRows.push_back(std::move(row));
-    }
-
-    // 按当前快照刷新每一行：状态文字、哪些按钮可见、哪些能点。
-    void UpdateModels()
-    {
-        const bool hostBusy = context.model.GetBool("voice_input.local_asr_busy");
-        anyBusy = hostBusy;
-        for (const ModelRow &row : modelRows)
-            anyBusy = anyBusy || IsBusyState(StateOf(StatusOf(row.id)));
-
-        for (ModelRow &row : modelRows)
-        {
-            const Json *status = StatusOf(row.id);
-            const std::string state = StateOf(status);
-            const bool installed = status && status->value("modelInstalled", false);
-            const bool busy = IsBusyState(state);
-            std::wstring text = L"未安装";
-            std::wstring detail;
-            TextRole role = TextRole::Muted;
-            if (state == "ready")
-            {
-                text = L"已安装";
-                role = TextRole::Primary;
-            }
-            else if (state == "downloading")
-            {
-                text = L"下载中 " + std::to_wstring(status->value("progress", 0)) + L"%";
-                role = TextRole::Accent;
-            }
-            else if (state == "extracting")
-            {
-                text = L"解压中…";
-                role = TextRole::Accent;
-            }
-            else if (state == "importing")
-            {
-                text = L"导入中…";
-                role = TextRole::Accent;
-            }
-            else if (state == "error")
-            {
-                text = L"出错";
-                role = TextRole::Danger;
-                const std::string error = status->value("error", std::string());
-                // 宿主给的是一句原因；后面接上「接下来能做什么」。
-                detail = (error.empty() ? std::wstring(L"原因不明") : Widen(error)) +
-                         L"。可以再试一次，或者用浏览器下好压缩包后点「导入…」。";
-            }
-            else if (state == "crashed")
-            {
-                // 自定义模型上次加载时让进程异常退出：已暂停自动加载。
-                text = L"已暂停";
-                role = TextRole::Danger;
-                detail = L"上次加载这个模型时程序异常退出，已暂停使用。请检查模型文件是否完整；确认没问题后，"
-                         L"删除它目录里的 .load-crashed 标记文件（或整个目录）再试。";
-            }
-            else if (state == "archive")
-            {
-                // 没解压的压缩包就放在模型目录里：可以一键安装，不必联网。
-                text = L"已找到压缩包";
-                role = TextRole::Accent;
-                detail = L"模型目录里已有这个模型的压缩包，点「安装」会校验并解压，不需要联网。";
-            }
-            else if (installed)
-            {
-                // 模型文件在，但各模型共用的运行库或断句模型不在（比如只手动拷进了模型）：还用不了。
-                // 反过来——共用的部分在、这个模型自己不在——对用户来说就是「未安装」。
-                text = L"未装全";
-                const std::string missing = status->value("detail", std::string());
-                detail = (missing.empty() ? std::wstring(L"还缺运行库或断句模型") : Widen(missing)) +
-                         (row.custom ? L"。先下载任意一个内置模型就会把它们一起装好。" : L"，点「下载」补齐。");
-            }
-            else if (row.custom)
-            {
-                text = L"不可用";
-                role = TextRole::Muted;
-            }
-            row.state->SetText(text);
-            row.state->SetRole(role);
-            row.detail.Set(detail, (state == "error" || state == "crashed") ? TextRole::Danger : TextRole::Muted);
-            row.radio->SetChecked(row.id == selectedModel);
-
-            // 这一行正在下载或导入时没有可做的动作；别的行在忙时按钮留着但点不了（同一时刻只跑一个任务）。
-            // 自定义模型没有下载 / 导入 / 删除，只有「打开文件夹」（始终可见）。
-            row.downloadBox->SetVisible(!row.custom && state != "ready" && state != "archive" && !busy);
-            row.installBox->SetVisible(!row.custom && state == "archive" && !busy);
-            row.importBox->SetVisible(!row.custom && state != "ready" && state != "archive" && !busy);
-            row.removeBox->SetVisible(!row.custom && installed && !busy);
-            row.download->SetDisabled(anyBusy);
-            row.install->SetDisabled(anyBusy);
-            row.import->SetDisabled(anyBusy);
-        }
-
-        // 浏览器下载用的直链跟着所选模型走；没选时指向第一个。
-        const ModelRow *link = FindRow(selectedModel);
-        if (!link && !modelRows.empty())
-            link = &modelRows.front();
-        linkModelUrl = link ? link->url : std::string();
-        linkVadBox->SetVisible(link && link->needsVad);
-
-        directoryChange->SetDisabled(anyBusy);
-        UpdateSummary();
-        if (anyBusy)
-            ArmPoll();
-    }
-
-    void SyncModels()
-    {
-        const SettingsModel &model = context.model;
-        // 目录里现有的模型（内置 + 自定义）同步成行：新出现的加一行；消失的隐藏（同名目录再出现则恢复显示）。
-        // 内置模型永远在目录里，所以它们的行一直在；自定义模型随磁盘增删，靠 2 秒轮询推来的新快照跟着变。
-        std::set<std::string> present;
-        if (const Json *catalog = model.Find("voice_input.local_asr_catalog"); catalog && catalog->is_array())
-        {
-            for (const Json &entry : *catalog)
-            {
-                if (!entry.is_object() || !entry.contains("id") || !entry["id"].is_string())
-                    continue;
-                const std::string id = entry["id"].get<std::string>();
-                present.insert(id);
-                if (!FindRow(id))
-                    AddModelRow(entry);
-            }
-        }
-        for (ModelRow &row : modelRows)
-        {
-            if (row.rowBox)
-                row.rowBox->SetVisible(present.count(row.id) != 0);
-        }
-        linkRuntimeUrl = model.GetString("voice_input.local_asr_runtime_url");
-        linkVadUrl = model.GetString("voice_input.local_asr_vad_url");
-        selectedModel = model.GetString("voice_input.local_asr_model");
-
-        const std::string path = model.GetString("voice_input.local_asr_dir.path");
-        const bool isDefault = model.GetBool("voice_input.local_asr_dir.isDefault", true);
-        directoryPath->SetText(Widen(path));
-        directoryDefaultTag->SetVisible(isDefault);
-        directoryResetBox->SetVisible(!isDefault);
-        const Json *writable = model.Find("voice_input.local_asr_dir.writable");
-        directoryWarning.Set(writable && writable->is_boolean() && !writable->get<bool>()
-                                 ? L"这个文件夹无法写入，模型下载不进去。请点「更改…」换一个。"
-                                 : L"");
-        UpdateModels();
+        selectionWarning.Set(warning, present && AsrModelList::IsBusyState(state) ? TextRole::Muted : TextRole::Danger);
     }
 
     // ---- 纠正词 ----
@@ -1077,7 +557,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         const SettingsModel &model = context.model;
         enabled->SetChecked(model.GetBool("voice_input.enabled"));
         SyncDevices();
-        SyncModels();
+        models->Sync();
 
         if (const Json *raw = model.Find("voice_input.polish_presets"); raw && raw->is_array())
         {
@@ -1244,100 +724,18 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         deviceNote.Set(savedPresent ? L"" : L"所选录音设备当前不可用，录音时会改用系统默认设备。", TextRole::Muted);
     }
 
-    // 4. 本地模型：目录一行、模型列表、浏览器下载的直链。
+    // 4. 本地模型：目录一行 + 模型列表都由共用控件 AsrModelList 出；本页只加页首状态提醒与分区说明。
     void BuildModels(PageBuilder &page)
     {
-        SettingsModel *model = &context.model;
         auto column = std::make_shared<Column>(0.0f);
         column->Add(Heading(L"本地模型", L"离线识别模型的下载、导入、删除与存放目录"));
         column->Add(
             SectionDescription(L"模型下载一次就保存在这台电脑上，之后不用联网。第一次下载时会顺带装好"
                                L"运行库（约 7 MB）。下载慢的话，可以先用浏览器下好压缩包，再点「导入…」选中它。"));
-
-        // 模型目录
-        auto directoryTitle = RowText(L"模型目录", L"模型保存位置");
-        TextStyle tagStyle = CaptionStyle();
-        tagStyle.wrap = false;
-        directoryDefaultTag =
-            std::make_shared<Hideable>(std::make_shared<Label>(L"默认", tagStyle, TextRole::Muted), true);
-        auto titleRow = std::make_shared<Row>(8.0f);
-        titleRow->Add(directoryTitle);
-        titleRow->Add(directoryDefaultTag);
-        directoryChange = RowButton(L"更改…");
-        directoryChange->SetOnClick([this]() { PostDirectory("choose"); });
-        auto reset = RowButton(L"恢复默认");
-        reset->SetOnClick([this]() { PostDirectory("reset"); });
-        directoryResetBox = std::make_shared<Hideable>(reset, false);
-        auto open = RowButton(L"打开文件夹");
-        open->SetOnClick([this]() { PostDirectory("open"); });
-        auto directoryActions = std::make_shared<Row>(8.0f);
-        directoryActions->SetWrap(true, 6.0f);
-        directoryActions->Add(directoryChange);
-        directoryActions->Add(directoryResetBox);
-        directoryActions->Add(open);
-        // 宽度够时标题在左、按钮在右；窄窗口里按钮折到标题下面一行，不压在标题上。
-        auto directoryHead = std::make_shared<Row>(12.0f);
-        directoryHead->SetWrap(true, 8.0f);
-        directoryHead->SetJustify(Row::Justify::SpaceBetween);
-        directoryHead->Add(titleRow);
-        directoryHead->Add(directoryActions);
-        column->Add(directoryHead);
-
-        TextStyle pathStyle = BodyStyle();
-        pathStyle.size = 13.0f;
-        pathStyle.wrap = true;
-        directoryPath = std::make_shared<Label>(L"", pathStyle, TextRole::Secondary);
-        directoryPath->SetMargin({0.0f, 6.0f, 0.0f, 0.0f});
-        column->Add(directoryPath);
-        auto directoryNote = MakeDescription(L"更改后不会移动已下载的模型；新文件夹里找不到的模型会显示为未安装。");
-        directoryNote->SetMargin({0.0f, 4.0f, 0.0f, 0.0f});
-        column->Add(directoryNote);
-        directoryWarning = MakeNotice({0.0f, 6.0f, 0.0f, 0.0f});
-        column->Add(directoryWarning.box);
-        directoryStatus = std::make_shared<StatusText>();
-        directoryStatus->SetMargin({0.0f, 6.0f, 0.0f, 0.0f});
-        column->Add(directoryStatus);
-
-        auto divider = std::make_shared<Divider>(Divider::Kind::Option);
-        divider->SetMargin({0.0f, 14.0f, 0.0f, 6.0f});
-        column->Add(divider);
-
+        column->Add(models->BuildDirectoryRow());
         selectionWarning = MakeNotice({0.0f, 6.0f, 0.0f, 4.0f});
         column->Add(selectionWarning.box);
-        modelList = std::make_shared<Column>(0.0f);
-        column->Add(modelList);
-
-        // 自定义模型的识别规则：把 sherpa-onnx 模型目录放进上面的模型目录即可自动识别（标「自定义」）。
-        auto rules = MakeDescription(
-            L"把别的 sherpa-onnx 模型目录直接放进上面的模型目录，也会自动出现在这个列表里（标「自定义」）。"
-            L"识别靠目录里的文件和目录名：含 encoder、decoder、joiner 和 tokens.txt 的按 Transducer（目录名带 "
-            L"streaming 为流式，否则整句）；含 model 和 tokens.txt、且目录名带 sense-voice 或 paraformer 的，"
-            L"分别按 SenseVoice、Paraformer。认不出来的目录不会列出。");
-        rules->SetMargin({0.0f, 10.0f, 0.0f, 0.0f});
-        column->Add(rules);
-
-        // 浏览器下载的备用通道：模型、运行库、断句模型各一个直链，下好后用任意一行的「导入…」。
-        auto link = [model](const wchar_t *text, std::string *url) {
-            TextStyle style = CaptionStyle();
-            style.wrap = false;
-            auto label = std::make_shared<Label>(text, style, TextRole::Accent);
-            label->SetOnClick([model, url]() {
-                if (!url->empty())
-                    model->Post("openExternalUrl", *url);
-            });
-            return label;
-        };
-        TextStyle linkCaption = CaptionStyle();
-        linkCaption.wrap = false;
-        auto links = std::make_shared<Row>(14.0f);
-        links->SetWrap(true, 2.0f);
-        links->SetMargin({0.0f, 10.0f, 0.0f, 0.0f});
-        links->Add(std::make_shared<Label>(L"浏览器下载：", linkCaption, TextRole::Muted));
-        links->Add(link(L"所选模型的压缩包", &linkModelUrl));
-        links->Add(link(L"运行库", &linkRuntimeUrl));
-        linkVadBox = std::make_shared<Hideable>(link(L"断句模型 silero_vad.onnx", &linkVadUrl), false);
-        links->Add(linkVadBox);
-        column->Add(links);
+        column->Add(models->BuildModelList());
         page.AddSection(column);
     }
 
@@ -1618,10 +1016,22 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         PageBuilder page(L"语音输入");
         std::weak_ptr<VoicePage> weak = shared_from_this();
 
-        context.OnMessage("localAsrModelDirectoryResponse", [weak](const Json &message) {
+        // 本地模型的目录行 + 模型列表用共用控件（voice_input.* 键、localAsrModel* 消息）。
+        AsrModelList::Options modelOptions;
+        modelOptions.onScreen = options.onScreen;
+        modelOptions.statusPollMs = options.statusPollMs;
+        modelOptions.tipHoverDelayMs = options.tipHoverDelayMs;
+        models = std::make_shared<AsrModelList>(context, AsrModelList::Bindings{}, modelOptions);
+        models->SetOnAfterSync([weak]() {
             if (auto page = weak.lock())
-                page->OnDirectoryResponse(message);
+                page->UpdateSummary();
         });
+        models->SetWriter([weak](const std::string &path, Json value) {
+            if (auto page = weak.lock())
+                page->Write(path, std::move(value));
+        });
+        models->RegisterMessages();
+
         context.OnMessage("voiceCorrectionsResponse", [weak](const Json &message) {
             if (auto page = weak.lock())
                 page->OnCorrectionsResponse(message);

@@ -722,6 +722,7 @@ class RadioOption : public msimeui::Visual
     {
         return text_.Text();
     }
+    void SetText(std::wstring text);
     void SetOnSelected(std::function<void()> handler);
     void SetChecked(bool checked);
     bool IsChecked() const;
