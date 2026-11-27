@@ -1397,5 +1397,69 @@
     "direction": "server",
     "surface": "settings",
     "valid": false
+  },
+  {
+    "name": "meeting asr model download",
+    "message": {
+      "type": "meetingAsrModelDownload",
+      "protocolVersion": 1,
+      "data": {
+        "modelId": "x-asr-zh-en-offline"
+      }
+    },
+    "valid": true,
+    "surface": "settings",
+    "direction": "client"
+  },
+  {
+    "name": "meeting asr model directory request",
+    "message": {
+      "type": "meetingAsrModelDirectoryRequest",
+      "protocolVersion": 1,
+      "data": {
+        "requestId": "meeting-dir-1",
+        "action": "choose"
+      }
+    },
+    "valid": true,
+    "surface": "settings",
+    "direction": "client"
+  },
+  {
+    "name": "meeting asr model directory response",
+    "message": {
+      "type": "meetingAsrModelDirectoryResponse",
+      "requestId": "meeting-dir-1",
+      "action": "choose",
+      "ok": true,
+      "message": ""
+    },
+    "valid": true,
+    "surface": "settings",
+    "direction": "server"
+  },
+  {
+    "name": "meeting output dir request",
+    "message": {
+      "type": "meetingOutputDirRequest",
+      "protocolVersion": 1,
+      "data": {
+        "requestId": "meeting-out-1",
+        "action": "reset"
+      }
+    },
+    "valid": true,
+    "surface": "settings",
+    "direction": "client"
+  },
+  {
+    "name": "meeting speaker model download",
+    "message": {
+      "type": "meetingSpeakerModelDownload",
+      "protocolVersion": 1
+    },
+    "valid": true,
+    "surface": "settings",
+    "direction": "client"
   }
 ]

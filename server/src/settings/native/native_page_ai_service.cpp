@@ -303,7 +303,13 @@ struct AiServicePage : std::enable_shared_from_this<AiServicePage>
         IndexSettingTitle(polishLink, L"语音润色");
         polishLink->SetOnClick([this]() { context.host.NavigateTo("voice"); });
         column->Add(polishLink);
-        // 「会议纪要总结」那一行由阶段 B 在注册 meeting-minutes 页时加上。
+
+        auto meetingLink = std::make_shared<Label>(L"会议纪要总结（在「会议纪要」页打开开关、设置提示词）", linkStyle,
+                                                   TextRole::Accent);
+        IndexSettingTitle(meetingLink, L"会议纪要总结");
+        meetingLink->SetMargin({0.0f, 6.0f, 0.0f, 0.0f});
+        meetingLink->SetOnClick([this]() { context.host.NavigateTo("meeting-minutes"); });
+        column->Add(meetingLink);
         return column;
     }
 

@@ -2689,6 +2689,15 @@ void RadioOption::SetOnSelected(std::function<void()> handler)
     onSelected_ = std::move(handler);
 }
 
+void RadioOption::SetText(std::wstring text)
+{
+    if (text == text_.Text())
+        return;
+    text_.SetText(std::move(text));
+    InvalidateMeasure();
+    InvalidateVisual();
+}
+
 void RadioOption::SetChecked(bool checked)
 {
     if (checked_ == checked)
