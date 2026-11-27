@@ -48,7 +48,11 @@ void ReplayDeferredClientActivation();
 void PrepareCandidateList(uint64_t client_id, uint64_t activation_epoch);
 void ClearState();
 void RegisterStatusSnapshotWindow(HWND toolbar_window);
-void EnqueueAiCandidate(const std::string &candidate, const std::string &identity, uint64_t generation);
+// AI 联想线程拿到一组建议后调：排进任务队列，由任务线程存成当前输入的「AI 行」（见 event_listener_ai_row.cpp）。
+// 建议不进候选列表。
+void EnqueueAiSuggestions(const std::vector<std::string> &candidates, const std::string &identity, uint64_t generation);
+// 鼠标点了候选窗 AI 行的第 index 条（从 0 起），expected_text 是界面当时画的文字，任务线程核对后上屏。
+void EnqueueAiRowCommit(int index, std::wstring expected_text);
 // 神经整句重排的后台线程算完一批后调这个；见 event_listener_async_candidates.cpp 的 ApplyRescoredOrder。
 void EnqueueRescoredCandidates();
 void EnqueueEnglishCandidates(std::vector<WordItem> candidates, const std::string &input, uint64_t generation);

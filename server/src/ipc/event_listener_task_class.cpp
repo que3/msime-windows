@@ -31,6 +31,7 @@ TaskClass ClassifyTask(TaskType type)
     case TaskType::LangbarRightClick:
     case TaskType::UiCommitCandidate:
     case TaskType::UiCommitCandidateAt:
+    case TaskType::UiCommitAiRowItem:
     case TaskType::UiPageUp:
     case TaskType::UiPageDown:
     // Keep indexed edits and session changes ahead of later keys and page moves.
@@ -51,7 +52,7 @@ TaskClass ClassifyTask(TaskType type)
         return TaskClass::UserAction;
 
     // 后台算完的富化结果：晚一轮就可能随下一次按键失效，但绝不能挡住下一次按键。
-    case TaskType::ApplyAiCandidate:
+    case TaskType::ApplyAiRow:
     case TaskType::ApplyEnglishCandidates:
     case TaskType::ApplyMixedCandidates:
     case TaskType::ApplyRescoredOrder:

@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 #include "ipc.h"
+#include "ipc/ai_row.h"
 #include "ipc/async_request_origin.h"
 #include "ipc/candidate_pages.h"
 #include "ipc/candidate_selection_policy.h"
@@ -137,12 +138,6 @@ std::vector<WordItem> WithTraditionalVariantsFor(std::vector<WordItem> items, co
 // ui.items；不做简转繁时等于直接 reorder(items)。
 void ReorderCandidatesAsOneItemPerWord(std::vector<WordItem> &items,
                                        const std::function<void(std::vector<WordItem> &)> &reorder);
-// 当前候选列表组页时的字形、方案、U 模式拆字列表状态与繁体写法地区，交给 FanyImeIpc 里填写法与判定
-// 异步插入的纯函数。
-FanyImeIpc::CandidateSpellingSettings CandidateListSpellingSettings();
-// 当前候选列表是按繁体组的页时，给一条要插进列表的 AI 候选填上排序后的第一写法；否则原样返回
-// （规则见 FanyImeIpc::WithFirstTraditionalSpellingOf）。
-WordItem WithFirstTraditionalSpelling(WordItem item);
 // 一段简体文字整串的第一写法：ShownCandidateCharacterSet 是繁体时取排序后的第一种写法，
 // 否则原样返回。不看 U 模式：造词前缀不来自拆字结果。
 std::string FirstSpellingOfText(const std::string &text);
@@ -171,14 +166,36 @@ void RefreshCandidatePageUi(bool show_window);
 // 异步来源（混输、重排、AI、专用英文）的结果：重新组页并立即请求显示。不设合并窗口、不限帧数，
 // 调用方只在可见内容真的变了时才来，内容没变的回包在调用方就返回了。
 void RefreshCandidatePageUiAsync();
+// AI 行到达：重新组页并请求显示。候选与上一次发布的一模一样，所以用户正指着这一页（锁定）时也照样
+// 画出来；候选若有不同则与 RefreshCandidatePageUiAsync 一样被锁定拦下。UI-less 宿主不显示 AI 行，什么都不做。
+void RefreshCandidatePageUiForAiRow();
 // 已经静默发布过重建页（PrepareCandidateList）时，异步来源用它请求把那一页画出来。
 void RequestShowCandidateWindowDeferred();
+
+// event_listener_ai_row.cpp — 候选窗的「AI 行」，状态只在任务线程上读写。
+// 当前页上该画出来的 AI 行。行只属于算出它的那次组合：输入串或拼音切分变了、进了造词 / 日期页 / 英文 /
+// 辅助码 / 光标前缀这些 AI 联想不适用的状态、联想被关掉、宿主自绘候选（UI-less）时，行被清掉并返回空。
+// 卷轴展开面板开着或本页没有候选时只是不画，行留着。组页与按键两处都以它为准。
+struct AiRowView
+{
+    std::vector<FanyImeIpc::AiRowEntry> entries;
+    bool focused = false;
+    std::uint64_t serial = 0;
+};
+AiRowView CurrentAiRowView();
+// 丢掉 AI 行并把焦点还给候选行：上屏、取消、候选窗隐藏、组合被清掉时调。
+void ClearAiRow();
+// 这次会话里候选窗可能出现 AI 行：联想可用（总开关、地址、模型）、方案是全拼 / 双拼、不是英文状态、
+// 宿主不自绘候选。只看会话级的状态，同一段输入里不随按键变来变去——候选窗据此决定放在光标下方还是
+// 上方时给 AI 行预留一行的高度，行到达时卡片不必翻到另一边。
+bool AiRowMayAppearInSession();
 
 // event_listener.cpp — CandidatePages runtime. Worker-thread calls are serialized by the task queue; Painted,
 // Gesture and Visibility are the only UI-thread entries.
 void PublishCandidatePage(FanyImeIpc::CandidatePage page);
 void ShowCandidatePage(FanyImeIpc::CandidatePage page);
 void UpdateCandidatePage(FanyImeIpc::CandidatePage page);
+bool UpdateCandidatePageKeepingCandidates(FanyImeIpc::CandidatePage page);
 bool UpdateCurrentCandidatePage();
 void ShowPublishedCandidatePage();
 void HideCandidatePages();
@@ -305,14 +322,21 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
                          bool count_first_word = true, bool resolve_live_page = false);
 void WaitForCandidateRenderSync(UINT keycode);
 void ApplyRescoredOrder();
-// 用当前会话状态重查一次候选，保留只活在 series cache 里的 AI 候选；首屏没变就不请求重画，
-// 但内部列表仍会更新（翻页要读到新结果）。调用方负责前置守卫（选词中/造词/子页、owner 有效性）。
-// 返回是否请求了新的首屏帧。
-bool RequeryCandidatesPreservingOnline(const FanyImeIpc::CandidateUiOwner &owner);
+// 用当前会话状态重查一次候选；首屏没变就不请求重画，但内部列表仍会更新（翻页要读到新结果）。
+// 调用方负责前置守卫（选词中/造词/子页、owner 有效性）。返回是否请求了新的首屏帧。
+bool RequeryCandidates(const FanyImeIpc::CandidateUiOwner &owner);
 // 组合边界（提交、隐藏、清理）重置重排重查额度；同一串重新输入时不得继承上一段用掉的次数。
 void ResetRescoreRequeryBudget();
-void ApplyAiCandidate(const std::string &candidate, const std::string &identity, uint64_t generation,
-                      const std::optional<metasequoia::OnlineQuery> &query);
+// event_listener_ai_row.cpp — 候选窗的「AI 行」。
+// AI 联想的结果回到任务线程：输入没变、引擎判定请求未过期时，存成当前组合的 AI 行并把它补进当前页重新发布。
+// 候选列表一个字都不动。candidates 是模型给的全部建议，这里按 candidate_limit 截断。
+void ApplyAiRow(const std::vector<std::string> &candidates, const std::string &identity, uint64_t generation,
+                const std::optional<metasequoia::OnlineQuery> &query);
+// 这一键归不归 AI 行（规则见 FanyImeIpc::DecideAiRowKey）：归它就地处理并回复 DLL，返回 true；
+// 否则什么都不做，返回 false，按键照原来的规则走。要在读完按键包、小键盘数字归一之后调。
+bool HandleAiRowKey(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id);
+// 鼠标点了 AI 行第 index 条：与当前 AI 行核对文字后，经工作管道让 DLL 原样上屏并结束组合。
+void CommitAiRowItemFromUi(int index, const std::wstring &expected_text, uint64_t client_id, uint64_t activation_epoch);
 void ApplyEnglishCandidates(std::vector<WordItem> candidates, const std::string &input, uint64_t generation);
 void ApplyMixedCandidates(MixedCandidates::Result result, const std::string &input, uint64_t generation);
 void EnqueueStoreUserPhraseTask(const std::string &pinyin, const std::string &word, bool pinyin_is_canonical = false);

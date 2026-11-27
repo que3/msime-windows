@@ -17,7 +17,7 @@ enum class TaskType
     IMESwitch,
     PuncSwitch,
     DoubleSingleByteSwitch,
-    ApplyAiCandidate,
+    ApplyAiRow,
     ApplyEnglishCandidates,
     ApplyMixedCandidates,
     StoreUserPhrase,
@@ -34,6 +34,8 @@ enum class TaskType
     UiPageDown,
     UiCommitCandidateAt,
     UiExpandCandidates,
+    // 鼠标点了候选窗 AI 行里的一条建议。
+    UiCommitAiRowItem,
     // DR Dict 查预编辑（Ctrl+Alt+Enter），键盘钩子在候选窗显示时投递。
     UiDictionaryPreeditLookup,
     ReloadInputSession,

@@ -117,7 +117,9 @@ int AdjustCandidateWindowPosition(        //
     const std::pair<double, double> &,    //
     std::shared_ptr<std::pair<int, int>>, //
     FLOAT layoutScale = 0.0f,             //
-    double minWidthDip = 0.0              //
+    double minWidthDip = 0.0,             //
+    // 卡片还会长到这么高（候选下方第二行展开途中）：放在光标下方还是上方按它定，位置仍按当前高度算。
+    double decisionHeightDip = 0.0 //
 );
 
 // Drop the "tallest list so far" flip memory. A bogus oversized measure would

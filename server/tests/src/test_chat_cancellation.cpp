@@ -223,7 +223,7 @@ TEST_CASE(ai_assistant_sends_nothing_when_disabled_or_unconfigured)
 {
     LocalChatServer server;
     std::atomic<int> callbacks{0};
-    AiAssistant::Start([&](const std::string &, const std::string &, uint64_t) { ++callbacks; });
+    AiAssistant::Start([&](const std::vector<std::string> &, const std::string &, uint64_t) { ++callbacks; });
     AssistantScope assistant;
 
     auto disabled = UsableAssistantRequest(server, "disabled");
@@ -261,10 +261,10 @@ TEST_CASE(ai_assistant_works_without_a_token_and_with_claude)
         std::mutex mutex;
         std::condition_variable cv;
         std::vector<std::string> callbacks;
-        AiAssistant::Start([&](const std::string &candidate, const std::string &, uint64_t) {
+        AiAssistant::Start([&](const std::vector<std::string> &candidates, const std::string &, uint64_t) {
             {
                 std::lock_guard lock(mutex);
-                callbacks.push_back(candidate);
+                callbacks.push_back(candidates.empty() ? std::string() : candidates.front());
             }
             cv.notify_all();
         });
@@ -288,16 +288,42 @@ TEST_CASE(ai_assistant_works_without_a_token_and_with_claude)
     }
 }
 
+// 候选窗的 AI 行要整组建议：回调带回这次回复的全部候选，多于 candidate_limit 的截掉。
+TEST_CASE(ai_assistant_delivers_every_candidate_up_to_the_limit)
+{
+    LocalChatServer server;
+    server.SetReplyText(
+        R"({"candidates":[{"text":"alpha"},{"text":"beta"},{"text":"beta"},{"text":"gamma"},{"text":"delta"}]})");
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::vector<std::vector<std::string>> callbacks;
+    AiAssistant::Start([&](const std::vector<std::string> &candidates, const std::string &, uint64_t) {
+        {
+            std::lock_guard lock(mutex);
+            callbacks.push_back(candidates);
+        }
+        cv.notify_all();
+    });
+    AssistantScope assistant;
+    auto request = UsableAssistantRequest(server, "several-candidates");
+    request.config.candidate_limit = 3;
+    AiAssistant::OnInputChanged(request);
+    std::unique_lock lock(mutex);
+    REQUIRE(cv.wait_for(lock, 5s, [&] { return !callbacks.empty(); }));
+    // 重复项在解析时就去掉了，截断在去重之后。
+    REQUIRE(callbacks.front() == (std::vector<std::string>{"alpha", "beta", "gamma"}));
+}
+
 TEST_CASE(ai_assistant_discards_stale_transfer_and_retries_same_request)
 {
     LocalChatServer server(true);
     std::mutex mutex;
     std::condition_variable cv;
     std::vector<std::string> callbacks;
-    AiAssistant::Start([&](const std::string &candidate, const std::string &, uint64_t) {
+    AiAssistant::Start([&](const std::vector<std::string> &candidates, const std::string &, uint64_t) {
         {
             std::lock_guard lock(mutex);
-            callbacks.push_back(candidate);
+            callbacks.push_back(candidates.empty() ? std::string() : candidates.front());
         }
         cv.notify_all();
     });
@@ -348,10 +374,10 @@ TEST_CASE(ai_assistant_discards_completed_reply_after_generation_changes)
     std::mutex callback_mutex;
     std::condition_variable callback_cv;
     std::vector<std::string> callbacks;
-    AiAssistant::Start([&](const std::string &candidate, const std::string &, uint64_t) {
+    AiAssistant::Start([&](const std::vector<std::string> &candidates, const std::string &, uint64_t) {
         {
             std::lock_guard lock(callback_mutex);
-            callbacks.push_back(candidate);
+            callbacks.push_back(candidates.empty() ? std::string() : candidates.front());
         }
         callback_cv.notify_all();
     });
@@ -405,11 +431,11 @@ TEST_CASE(ai_assistant_restart_ignores_input_from_before_stop)
     request.config.endpoint = server.Endpoint();
     request.config.model = "test-model";
     // Stop while the worker is still inside the idle debounce, so the request never reaches the network.
-    AiAssistant::Start([&](const std::string &, const std::string &, uint64_t) { ++callbacks; });
+    AiAssistant::Start([&](const std::vector<std::string> &, const std::string &, uint64_t) { ++callbacks; });
     AiAssistant::OnInputChanged(request);
     AiAssistant::Stop();
     // A restarted worker must not pick up the input that belonged to the previous run.
-    AiAssistant::Start([&](const std::string &, const std::string &, uint64_t) { ++callbacks; });
+    AiAssistant::Start([&](const std::vector<std::string> &, const std::string &, uint64_t) { ++callbacks; });
     AssistantScope assistant;
     REQUIRE(!server.WaitForRequests(1, 1500ms));
     REQUIRE(callbacks == 0);
@@ -419,7 +445,7 @@ TEST_CASE(ai_assistant_stop_cancels_active_transfer)
 {
     LocalChatServer server(true);
     std::atomic<int> callbacks{0};
-    AiAssistant::Start([&](const std::string &, const std::string &, uint64_t) { ++callbacks; });
+    AiAssistant::Start([&](const std::vector<std::string> &, const std::string &, uint64_t) { ++callbacks; });
     AssistantScope assistant;
     AiAssistant::Request request;
     request.identity = "test";

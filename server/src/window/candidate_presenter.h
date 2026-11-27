@@ -46,12 +46,23 @@ class CandidatePresenter
     // unset (scale == 0) value makes PlaceAndShow resolve it itself.
     void PlaceAndShow(POINT caret, float widthDip, float heightDip, float cardLeftDip, float cardTopDip,
                       const ResolvedCandidateScale &scale = {});
+    // ShowFromGlobalState 的后半段：排版、摆放、呈现。展开动画的每一帧也走它。
+    void LayoutPlaceAndPresent(POINT caret, const ResolvedCandidateScale &scale, float maxWidthDip, float maxHeightDip);
     // Hide leaves the host cloaked; clearing it keeps the next uncloak from
     // briefly showing the previous card.
     void PresentEmptyFrame();
     void ArmHoverIfPointerMoved();
     void NoteHoverOverItem(POINT clientPoint);
     void CommitItem(size_t pageIndex);
+    // 点了候选下方第二行（AI 行）里的第几项。
+    void CommitSecondaryItem(size_t index);
+    // 按场景当前的内容排一遍版（含「同一输入里卡片只增不减」），给出交给宿主窗口的布局尺寸。
+    void LayoutScene(float maxWidthDip, float maxHeightDip, float &widthDip, float &heightDip);
+    // 第二行的展开动画：新的一行到达时从 0 展开到 1，约 120ms、缓出。windowWasShown 为假（这一行和候选窗
+    // 同一帧出现）或系统关了动画时直接到位；同一行重画不重播。
+    void UpdateRowReveal(bool windowWasShown, float maxWidthDip, float maxHeightDip);
+    void StepRowReveal();
+    void StopRowReveal();
     // 卷轴展开面板：点选网格里的候选、切换展开、滚到底部时再要一批、滚轮。
     void CommitExpandedItem(size_t gridIndex);
     void SetExpanded(bool expanded);
@@ -117,4 +128,32 @@ class CandidatePresenter
     size_t expandRequestedCount_ = 0;
     int expandRows_ = 4;
     float expandRowStepDip_ = 30.0f;
+    // 候选下方第二行（AI 行）。rowWords_ 是最近一次画出来的各项文字，点选时连同下标交给任务线程核对。
+    std::vector<std::wstring> rowWords_;
+    // 最近一次取到的候选页带的行序号（0 = 没有行）；rowSerialShown_ 是已经开始显示的那一行。
+    std::uint64_t pendingRowSerial_ = 0;
+    std::uint64_t rowSerialShown_ = 0;
+    // 展开动画：起始时刻与是否在进行。进行期间宿主窗口按展开完的尺寸留够地方，往上翻不翻也按展开完的高度定，
+    // 途中宿主不再改大小、卡片不会中途从光标下方跳到上方。
+    double rowRevealStartMs_ = 0.0;
+    bool rowRevealRunning_ = false;
+    float rowRevealHostWidthDip_ = 0.0f;
+    float rowRevealHostHeightDip_ = 0.0f;
+    float rowRevealCardWidthDip_ = 0.0f;
+    float rowRevealCardHeightDip_ = 0.0f;
+    // 同一输入里上一帧有没有第二行：行没了卡片要缩回去，不能被「只增不减」留住它占过的地方。
+    bool stickyHadRow_ = false;
+    // 当前这一行排在候选上方（行到达时卡片已经在光标上方）。见 UpdateRowReveal。
+    bool rowAbove_ = false;
+    // 候选页快照说这次会话可能出现 AI 行：决定放在光标哪一边时为它预留一行。
+    bool rowMayAppear_ = false;
+    // 最近一次摆放：卡片是否在光标上方，卡片左沿到屏幕右边还有多宽（DIP）。
+    bool lastPlacedAboveCaret_ = false;
+    float lastCardRoomRightDip_ = 0.0f;
+    // 见过的最高的第二行（含它与候选之间的行距）。只有一行时等于单行的高度，换了行的更高；第二行可能出现时，
+    // 决定放在光标哪一边按它预留。换皮肤、字号、排列方式时清零。
+    float tallestRowExtentDip_ = 0.0f;
+    // 动画帧要重新摆放，用的是这一次显示定下的光标与缩放。
+    POINT lastShowCaret_{};
+    ResolvedCandidateScale lastShowScale_{};
 };

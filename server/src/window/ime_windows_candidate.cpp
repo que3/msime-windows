@@ -22,7 +22,9 @@
 #include "utils/window_utils.h"
 #include "utils/dr_dict_lookup.h"
 #include "utils/dr_dict_lookup_policy.h"
+#include "ipc/ai_row.h"
 #include "ipc/event_listener.h"
+#include "utils/common_utils.h"
 #include "utils/ime_utils.h"
 #include "log/candidate_diag_log.h"
 #include "voice-input/voice_input_service.h"
@@ -323,8 +325,22 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
         // g_candidate_force_layout marks the cases (DPI / display change) where
         // the same content must still be re-laid out, so never dedup through it.
         const std::wstring signaturePreedit = showPreedit ? preedit : std::wstring{};
-        const CandidateFramePageState pageState{candidatePage->selected_index_in_page, candidatePage->page_index,
-                                                candidatePage->has_previous_page, candidatePage->has_next_page};
+        CandidateFramePageState pageState{candidatePage->selected_index_in_page, candidatePage->page_index,
+                                          candidatePage->has_previous_page, candidatePage->has_next_page};
+        if (!candidatePage->ai_row_words.empty())
+        {
+            std::vector<std::string> rowTexts;
+            rowTexts.reserve(candidatePage->ai_row_words.size());
+            for (const std::wstring &word : candidatePage->ai_row_words)
+                rowTexts.push_back(wstring_to_string(word));
+            pageState.secondary_row =
+                FanyImeIpc::AiRowSignature(rowTexts, candidatePage->ai_row_focused, candidatePage->ai_row_serial);
+        }
+        else if (candidatePage->ai_row_possible)
+        {
+            // 行还没来，但放在光标哪一边要为它预留一行：这一项变了，摆放可能跟着变。
+            pageState.secondary_row = "?";
+        }
         const std::wstring frameSignature = CandidateFrameSignature(signaturePreedit, candidatePage->page_views,
                                                                     layoutCaret.x, layoutCaret.y, pageState);
         if (::is_global_wnd_cand_shown && !g_candidate_force_layout.load() &&
@@ -972,6 +988,15 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
     case WM_EXPAND_CANDIDATES:
         FanyNamedPipe::EnqueueCandidateUiExpand();
         break;
+
+    case WM_COMMIT_AI_ROW_ITEM: {
+        std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring *>(lParam));
+        if (text)
+        {
+            FanyNamedPipe::EnqueueAiRowCommit(static_cast<int>(wParam), std::move(*text));
+        }
+        break;
+    }
 
     case WM_DR_DICT_LOOKUP: {
         // DR Dict 查词快捷键：候选窗照常隐藏，弹窗开在候选窗本该在的光标处，拿不到光标才退回鼠标位置。
