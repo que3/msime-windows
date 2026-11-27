@@ -416,6 +416,416 @@ void CandidateExpandBody::Render(msimeui::DeviceResources &deviceResources)
 }
 
 // ---------------------------------------------------------------------------------
+// CandidateSecondaryRow
+// ---------------------------------------------------------------------------------
+CandidateSecondaryRow::CandidateSecondaryRow(std::shared_ptr<msimeui::TextBlock> badge,
+                                             std::shared_ptr<msimeui::CandidateList> list,
+                                             std::shared_ptr<msimeui::TextBlock> hint)
+    : badge_(badge.get()), list_(list.get()), hint_(hint.get())
+{
+    AddChild(std::move(badge));
+    AddChild(std::move(list));
+    AddChild(std::move(hint));
+}
+
+void CandidateSecondaryRow::SetAppearance(const Appearance &appearance)
+{
+    appearance_ = appearance;
+    ResetWidestItemWidth();
+}
+
+void CandidateSecondaryRow::SetParts(bool hasBadge, bool hasHint)
+{
+    if (hasBadge_ == hasBadge && hasHint_ == hasHint)
+    {
+        return;
+    }
+    hasBadge_ = hasBadge;
+    hasHint_ = hasHint;
+    ResetWidestItemWidth();
+}
+
+void CandidateSecondaryRow::SetFocused(bool focused)
+{
+    if (focused_ == focused)
+    {
+        return;
+    }
+    focused_ = focused;
+    InvalidateVisual();
+}
+
+bool CandidateSecondaryRow::IsFocused() const
+{
+    return focused_;
+}
+
+void CandidateSecondaryRow::SetDividerAtBottom(bool bottom)
+{
+    if (dividerAtBottom_ == bottom)
+    {
+        return;
+    }
+    dividerAtBottom_ = bottom;
+    InvalidateArrange();
+    InvalidateVisual();
+}
+
+float CandidateSecondaryRow::LeadingInset() const
+{
+    return dividerAtBottom_ ? appearance_.bottomInset : appearance_.topInset;
+}
+
+float CandidateSecondaryRow::TrailingInset() const
+{
+    return dividerAtBottom_ ? appearance_.topInset : appearance_.bottomInset;
+}
+
+bool CandidateSecondaryRow::HintShown() const
+{
+    return hintShown_;
+}
+
+void CandidateSecondaryRow::ResetWidestItemWidth()
+{
+    widestItemWidth_ = -1.0f;
+    InvalidateMeasure();
+}
+
+float CandidateSecondaryRow::WidestItemWidth()
+{
+    if (widestItemWidth_ >= 0.0f)
+    {
+        return widestItemWidth_;
+    }
+    // 下面这次不限宽度的测量会把列表排成一行。它只发生在内容或外观刚变过的时候，那时这一行本来就要
+    // 重新排版（ResetWidestItemWidth 已经让它失效），紧接着的 Measure 会按真正的宽度把列表排回去。
+    constexpr float kUnbounded = 1000000.0f;
+    const msimeui::SizeF badge = hasBadge_ ? badge_->MeasureInLayout({kUnbounded, kUnbounded}) : msimeui::SizeF{};
+    // 不限宽度量一遍，各项都是自己的自然宽度。
+    list_->MeasureInLayout({kUnbounded, kUnbounded});
+    float widest = 0.0f;
+    for (size_t index = 0; list_->GetItem(index) != nullptr; ++index)
+    {
+        widest = (std::max)(widest, list_->GetItemBounds(index).width);
+    }
+    widestItemWidth_ = (hasBadge_ ? badge.width + appearance_.gap : 0.0f) + widest;
+    return widestItemWidth_;
+}
+
+msimeui::SizeF CandidateSecondaryRow::Measure(const msimeui::SizeF &availableSize)
+{
+    constexpr float kUnbounded = 1000000.0f;
+    const float width = (std::max)(availableSize.width, 1.0f);
+    badgeSize_ = hasBadge_ ? badge_->MeasureInLayout({width, kUnbounded}) : msimeui::SizeF{};
+    hintSize_ = hasHint_ ? hint_->MeasureInLayout({width, kUnbounded}) : msimeui::SizeF{};
+    const float badgeAdvance = hasBadge_ ? badgeSize_.width + appearance_.gap : 0.0f;
+    // 各项在徽标后面排开，放不下的换到下一行；宽度是调用方给定的，这一行不向外要更多。
+    listSize_ = list_->MeasureInLayout({(std::max)(width - badgeAdvance, 1.0f), kUnbounded});
+    // 提示只在各项排成一行、后面还放得下时才画，它不值得为自己多占一行。
+    const bool singleLine = listSize_.height <= appearance_.lineHeight + 0.5f;
+    const float withHint =
+        badgeAdvance + listSize_.width + appearance_.gap * 2.0f + hintSize_.width + appearance_.hintInset;
+    hintShown_ = hasHint_ && singleLine && withHint <= width + 0.01f;
+    measuredWidth_ = width;
+    const float contentWidth = hintShown_ ? withHint : badgeAdvance + listSize_.width;
+    const float contentHeight = (std::max)(listSize_.height, appearance_.lineHeight);
+    return {(std::min)(contentWidth, width), appearance_.topInset + contentHeight + appearance_.bottomInset};
+}
+
+void CandidateSecondaryRow::Arrange(const msimeui::RectF &finalRect)
+{
+    bounds_ = finalRect;
+    // 卡片比量的时候宽（最小宽度、同一输入里保留的宽度）：按最终宽度重排一次，换行与提示都以它为准。
+    if (std::abs(finalRect.width - measuredWidth_) > 0.5f)
+    {
+        Measure({finalRect.width, 1000000.0f});
+    }
+    const float top = finalRect.y + LeadingInset();
+    const float badgeAdvance = hasBadge_ ? badgeSize_.width + appearance_.gap : 0.0f;
+    const auto centered = [&](const msimeui::SizeF &size) {
+        return top + (std::max)(0.0f, (appearance_.lineHeight - size.height) * 0.5f);
+    };
+    badge_->ArrangeInLayout({finalRect.x, centered(badgeSize_), badgeSize_.width, badgeSize_.height});
+    // 列表按量出来的尺寸放：给它别的宽度它会自己重排一遍。
+    list_->ArrangeInLayout({finalRect.x + badgeAdvance, top, listSize_.width, listSize_.height});
+    const float hintWidth = hintShown_ ? hintSize_.width : 0.0f;
+    hint_->ArrangeInLayout({finalRect.x + finalRect.width - hintWidth - appearance_.hintInset, centered(hintSize_),
+                            hintWidth, hintShown_ ? hintSize_.height : 0.0f});
+}
+
+void CandidateSecondaryRow::Render(msimeui::DeviceResources &deviceResources)
+{
+    ID2D1RenderTarget *target = deviceResources.GetRenderTarget();
+    if (!target || bounds_.width <= 0.0f || bounds_.height <= 0.0f)
+    {
+        return;
+    }
+    const float contentTop = bounds_.y + LeadingInset();
+    const float contentBottom = bounds_.y + bounds_.height - TrailingInset();
+    if (focused_)
+    {
+        // 焦点在这一行：整行铺一层强调色的淡底，再描一圈强调色。底色淡到不抢当前项的高亮，
+        // 描边在任何皮肤的底色上都看得出来。
+        const float inset = appearance_.focusStrokeWidth * 0.5f;
+        const D2D1_ROUNDED_RECT band =
+            D2D1::RoundedRect(D2D1::RectF(bounds_.x + inset, contentTop + inset, bounds_.x + bounds_.width - inset,
+                                          contentBottom - inset),
+                              appearance_.cornerRadius, appearance_.cornerRadius);
+        if (ID2D1SolidColorBrush *fill = deviceResources.GetSolidColorBrush(appearance_.focusFill))
+        {
+            target->FillRoundedRectangle(band, fill);
+        }
+        if (ID2D1SolidColorBrush *stroke = deviceResources.GetSolidColorBrush(appearance_.focusStroke))
+        {
+            target->DrawRoundedRectangle(band, stroke, appearance_.focusStrokeWidth);
+        }
+    }
+    else if (appearance_.divider.a > 0.001f)
+    {
+        // 靠候选那一边的分隔线（平时是上沿，排在候选上方时是下沿）：落在整像素上，粗细至少一个物理像素。
+        FLOAT dpiX = 96.0f;
+        FLOAT dpiY = 96.0f;
+        target->GetDpi(&dpiX, &dpiY);
+        const float scale = dpiY > 0.0f ? dpiY / 96.0f : 1.0f;
+        const float thickness = (std::max)(1.0f, std::round(scale)) / scale;
+        const float y = dividerAtBottom_ ? std::round((bounds_.y + bounds_.height) * scale) / scale - thickness
+                                         : std::round(bounds_.y * scale) / scale;
+        if (ID2D1SolidColorBrush *brush = deviceResources.GetSolidColorBrush(appearance_.divider))
+        {
+            target->FillRectangle(D2D1::RectF(bounds_.x, y, bounds_.x + bounds_.width, y + thickness), brush);
+        }
+    }
+    if (hasBadge_)
+    {
+        badge_->Render(deviceResources);
+    }
+    list_->Render(deviceResources);
+    if (hintShown_)
+    {
+        hint_->Render(deviceResources);
+    }
+}
+
+// ---------------------------------------------------------------------------------
+// CandidateBodyWithSecondaryRow
+// ---------------------------------------------------------------------------------
+CandidateBodyWithSecondaryRow::CandidateBodyWithSecondaryRow(std::shared_ptr<msimeui::Visual> body,
+                                                             std::shared_ptr<CandidateSecondaryRow> row)
+    : body_(body.get()), row_(row.get())
+{
+    AddChild(std::move(body));
+    AddChild(std::move(row));
+}
+
+void CandidateBodyWithSecondaryRow::SetRowShown(bool shown)
+{
+    if (rowShown_ == shown)
+    {
+        return;
+    }
+    rowShown_ = shown;
+    InvalidateMeasure();
+}
+
+bool CandidateBodyWithSecondaryRow::RowShown() const
+{
+    return rowShown_;
+}
+
+void CandidateBodyWithSecondaryRow::SetReveal(float progress)
+{
+    progress = (std::clamp)(progress, 0.0f, 1.0f);
+    if (reveal_ == progress)
+    {
+        return;
+    }
+    reveal_ = progress;
+    InvalidateMeasure();
+}
+
+float CandidateBodyWithSecondaryRow::Reveal() const
+{
+    return reveal_;
+}
+
+void CandidateBodyWithSecondaryRow::SetGap(float gap)
+{
+    if (gap_ == gap)
+    {
+        return;
+    }
+    gap_ = gap;
+    InvalidateMeasure();
+}
+
+void CandidateBodyWithSecondaryRow::SetRowWidthFloor(float width)
+{
+    width = (std::max)(width, 0.0f);
+    if (rowWidthFloor_ == width)
+    {
+        return;
+    }
+    rowWidthFloor_ = width;
+    InvalidateMeasure();
+}
+
+void CandidateBodyWithSecondaryRow::SetRowMayWiden(bool mayWiden)
+{
+    if (rowMayWiden_ == mayWiden)
+    {
+        return;
+    }
+    rowMayWiden_ = mayWiden;
+    InvalidateMeasure();
+}
+
+void CandidateBodyWithSecondaryRow::SetRowWidthCap(float width)
+{
+    width = (std::max)(width, 0.0f);
+    if (rowWidthCap_ == width)
+    {
+        return;
+    }
+    rowWidthCap_ = width;
+    InvalidateMeasure();
+}
+
+void CandidateBodyWithSecondaryRow::SetRowAbove(bool above)
+{
+    if (rowAbove_ == above)
+    {
+        return;
+    }
+    rowAbove_ = above;
+    row_->SetDividerAtBottom(above);
+    InvalidateArrange();
+    InvalidateVisual();
+}
+
+bool CandidateBodyWithSecondaryRow::RowAbove() const
+{
+    return rowAbove_;
+}
+
+float CandidateBodyWithSecondaryRow::RowExtent() const
+{
+    return RowParticipates() ? gap_ + rowSize_.height : 0.0f;
+}
+
+bool CandidateBodyWithSecondaryRow::RowParticipates() const
+{
+    return rowShown_ && reveal_ > 0.0f;
+}
+
+msimeui::SizeF CandidateBodyWithSecondaryRow::Measure(const msimeui::SizeF &availableSize)
+{
+    bodySize_ = body_->MeasureInLayout(availableSize);
+    rowSize_ = {};
+    if (!RowParticipates())
+    {
+        return bodySize_;
+    }
+    // 第二行排在 body 的宽度里（卡片有最小宽度时取两者中大的）：横排只让卡片变高，不让它变宽。
+    // 竖排再放宽到最宽一项的自然宽度，免得一条建议在自己里面折成两行。
+    const float limit = (std::max)(availableSize.width, 1.0f);
+    const float base = (std::min)((std::max)(bodySize_.width, rowWidthFloor_), limit);
+    float rowWidth = base;
+    if (rowMayWiden_)
+    {
+        // 上限只限制第二行自己撑出来的那一段，不会让它比 body 还窄。
+        const float cap = rowWidthCap_ > 0.0f ? (std::max)(rowWidthCap_, base) : limit;
+        rowWidth = (std::min)((std::max)(rowWidth, row_->WidestItemWidth()), (std::min)(limit, cap));
+    }
+    rowWidth_ = (std::max)(rowWidth, 1.0f);
+    rowSize_ = row_->MeasureInLayout({rowWidth_, 1000000.0f});
+    // 宽度超出 base 的那一段是第二行撑出来的，随展开进度长出来；base 以内的由 body 和卡片最小宽度决定。
+    const float width = (std::max)(bodySize_.width, base + (rowWidth_ - base) * reveal_);
+    return {width, bodySize_.height + (gap_ + rowSize_.height) * reveal_};
+}
+
+void CandidateBodyWithSecondaryRow::Arrange(const msimeui::RectF &finalRect)
+{
+    bounds_ = finalRect;
+    if (!RowParticipates())
+    {
+        body_->ArrangeInLayout(finalRect);
+        return;
+    }
+    // 展开途中第二行也按最终宽度、紧挨着 body 排好，露出多少由本容器的大小（也就是卡片）决定。
+    const float rowWidth = (std::max)(finalRect.width, rowWidth_);
+    if (rowAbove_)
+    {
+        // 在上方：body 往下让出已经展开的那一段，第二行贴在 body 上面，还没露出的部分落在本容器上沿之外。
+        const float revealed = (gap_ + rowSize_.height) * reveal_;
+        body_->ArrangeInLayout({finalRect.x, finalRect.y + revealed, finalRect.width, bodySize_.height});
+        row_->ArrangeInLayout(
+            {finalRect.x, finalRect.y + revealed - gap_ - rowSize_.height, rowWidth, rowSize_.height});
+        return;
+    }
+    body_->ArrangeInLayout({finalRect.x, finalRect.y, finalRect.width, bodySize_.height});
+    row_->ArrangeInLayout({finalRect.x, finalRect.y + bodySize_.height + gap_, rowWidth, rowSize_.height});
+}
+
+void CandidateBodyWithSecondaryRow::Render(msimeui::DeviceResources &deviceResources)
+{
+    body_->Render(deviceResources);
+    if (!RowParticipates())
+    {
+        return;
+    }
+    // 只画已经露出来的那一段：在下方时是 body 下沿到本容器下沿，在上方时是本容器上沿到 body 上沿。
+    const msimeui::RectF body = body_->GetBounds();
+    const float top = rowAbove_ ? bounds_.y : body.y + body.height;
+    const float bottom = rowAbove_ ? body.y : bounds_.y + bounds_.height;
+    if (bottom - top <= 0.0f)
+    {
+        return;
+    }
+    // 左右各放宽一点，描边不被裁。
+    deviceResources.PushClip({bounds_.x - 2.0f, top, bounds_.width + 4.0f, bottom - top});
+    row_->Render(deviceResources);
+    deviceResources.PopClip();
+}
+
+msimeui::Visual *CandidateBodyWithSecondaryRow::FindVisualAt(const msimeui::PointF &point)
+{
+    // 还没露出来的那部分第二行在本容器之外，点不到。
+    if (!HitTest(point))
+    {
+        return nullptr;
+    }
+    if (RowParticipates())
+    {
+        if (msimeui::Visual *hit = row_->FindVisualAt(point))
+        {
+            return hit;
+        }
+    }
+    if (msimeui::Visual *hit = body_->FindVisualAt(point))
+    {
+        return hit;
+    }
+    return this;
+}
+
+msimeui::Visual *CandidateBodyWithSecondaryRow::FindFocusableAt(const msimeui::PointF &point)
+{
+    if (!HitTest(point))
+    {
+        return nullptr;
+    }
+    if (RowParticipates())
+    {
+        if (msimeui::Visual *hit = row_->FindFocusableAt(point))
+        {
+            return hit;
+        }
+    }
+    return body_->FindFocusableAt(point);
+}
+
+// ---------------------------------------------------------------------------------
 // CandidateSkinScene
 // ---------------------------------------------------------------------------------
 CandidateSkinScene::CandidateSkinScene(Callbacks callbacks) : callbacks_(std::move(callbacks))
@@ -510,7 +920,21 @@ void CandidateSkinScene::Build(bool horizontal, bool pageArrows, bool expandPane
     brush.radiusY = 6.0f;
     card_ = std::make_shared<msimeui::Card>(brush, 5.0f);
     card_->SetHorizontalAlignment(msimeui::HorizontalAlignment::Leading);
-    card_->AddChild(body_);
+    // 候选下方的第二行。平时不显示，body 外面这层容器量出来的就是 body 自己。
+    secondaryBadge_ = std::make_shared<msimeui::TextBlock>(L"", 14.0f, D2D1::ColorF(0xE9E8E8));
+    secondaryBadge_->SetTextLayoutPadding({0.0f, 0.0f, 0.0f, 0.0f});
+    secondaryHint_ = std::make_shared<msimeui::TextBlock>(L"", 12.0f, D2D1::ColorF(0xE9E8E8));
+    secondaryHint_->SetTextLayoutPadding({0.0f, 0.0f, 0.0f, 0.0f});
+    secondaryList_ = std::make_shared<msimeui::CandidateList>(28.0f);
+    secondaryList_->SetOrientation(msimeui::CandidateList::Orientation::Horizontal);
+    secondaryList_->SetOnItemActivated([this](size_t index) {
+        if (callbacks_.secondaryItemActivated)
+            callbacks_.secondaryItemActivated(index);
+    });
+    secondaryRow_ = std::make_shared<CandidateSecondaryRow>(secondaryBadge_, secondaryList_, secondaryHint_);
+    bodyHost_ = std::make_shared<CandidateBodyWithSecondaryRow>(body_, secondaryRow_);
+    secondaryFocusApplied_ = false;
+    card_->AddChild(bodyHost_);
     root_->SetHorizontalContentAlignment(msimeui::HorizontalAlignment::Leading);
     overlayGrid_ = std::make_shared<msimeui::Grid>();
     overlayGrid_->AddRow(msimeui::GridLength{msimeui::GridUnitType::Auto, 1.0f});
@@ -702,6 +1126,51 @@ CandidateSkinScene::Result CandidateSkinScene::Apply(const Settings &settings)
     list_->SetAppearance(appearance);
     list_->SetOrientation(horizontalLayout ? msimeui::CandidateList::Orientation::Horizontal
                                            : msimeui::CandidateList::Orientation::Vertical);
+    listAppearance_ = appearance;
+    {
+        // 第二行的各项沿用候选的字体、行高与配色，但总是横向排开、按内容收紧，没有选中条；
+        // 焦点不在这一行时也没有选中项，只有悬停与按下的底色。
+        msimeui::CandidateList::Appearance rowList = appearance;
+        rowList.fitContent = true;
+        rowList.contentPadRight = rowList.contentPadLeft + rowList.textPadLeft;
+        rowList.minItemWidth = 0.0f;
+        rowList.gridColumns = 0;
+        rowList.justifyHorizontalRows = false;
+        rowList.outerCornerRadius = 0.0f;
+        rowList.showSelectedBar = false;
+        rowList.selectable = false;
+        rowList.rowFillPressed = tokens.selected.a > 0.001f ? tokens.selected : tokens.hover;
+        secondaryListAppearance_ = rowList;
+
+        const D2D1_COLOR_F accent = tokens.selectedBar.a > 0.001f ? tokens.selectedBar : tokens.accent;
+        CandidateSecondaryRow::Appearance rowAppearance;
+        rowAppearance.gap = std::round(fontSize * 0.25f);
+        rowAppearance.lineHeight = appearance.itemHeight;
+        // 贴角皮肤的卡片没有内边距，这一行的下面两个角就是卡片的角，焦点框跟卡片同圆角才不会顶出去。
+        rowAppearance.cornerRadius = (std::max)(tokens.itemRadius, tokens.outerItemRadius);
+        rowAppearance.divider = WithAlpha(tokens.number, 0.3f);
+        rowAppearance.focusFill = D2D1::ColorF(accent.r, accent.g, accent.b, 0.16f);
+        rowAppearance.focusStroke = D2D1::ColorF(accent.r, accent.g, accent.b, 0.95f);
+        secondaryRow_->SetAppearance(rowAppearance);
+        secondaryRowAppearance_ = rowAppearance;
+        for (msimeui::TextBlock *label : {secondaryBadge_.get(), secondaryHint_.get()})
+        {
+            label->SetFontFamily(appearance.fontFamily);
+            label->SetFallbackFontFamilies(appearance.fallbackFontFamilies);
+        }
+        // 徽标比候选字略小；提示用序号的颜色和差不多的字号，是这一行里最不抢眼的东西。
+        secondaryBadge_->SetFontSize(fontSize * 0.9f);
+        secondaryBadge_->SetColor(tokens.number);
+        secondaryHint_->SetFontSize((std::max)(10.0f, fontSize * 0.72f));
+        secondaryHint_->SetColor(tokens.number);
+        bodyHost_->SetGap(kCandidateBodyRowSpacingDip);
+        bodyHost_->SetRowMayWiden(!horizontalLayout);
+        bodyHost_->SetReveal(secondaryRowReveal_);
+        bodyHost_->SetRowAbove(secondaryRowAbove_);
+        // 场景重建或换皮肤之后把内容与焦点状态放回去。
+        FillSecondaryRow();
+        ApplySecondaryRowFocus(/*force=*/true);
+    }
     if (pager_)
     {
         // 箭头跟着候选字号缩放，与序号差不多大；颜色用序号色，悬停底色沿用候选项的悬停色。
@@ -937,14 +1406,24 @@ CandidateSkinScene::Result CandidateSkinScene::Apply(const Settings &settings)
     if (package && package->schemaVersion >= 2)
     {
         // 内容从面板外缘量起：content_insets_dip，或九宫格边宽加基底内边距，不会压到边框贴图上。
-        card_->SetPadding(
-            ToThickness(CandidateSkinLayers::ResolveContentPadding(*package, tokens.containerPad, skinLayout)));
+        const msimeui::Thickness contentPadding =
+            ToThickness(CandidateSkinLayers::ResolveContentPadding(*package, tokens.containerPad, skinLayout));
+        card_->SetPadding(contentPadding);
+        cardPaddingX_ = contentPadding.left + contentPadding.right;
     }
     else
     {
         card_->SetPadding(tokens.containerPad);
+        cardPaddingX_ = tokens.containerPad * 2.0f;
     }
-    card_->SetMinWidth(cardMinWidthDip);
+    SetCardMinWidth(cardMinWidthDip);
+    SetSecondaryRowCardWidthCap(secondaryRowCardWidthCap_);
+    if (frame_)
+    {
+        msimeui::Thickness margin = frame_->GetMargin();
+        margin.top = leadingSpace_;
+        frame_->SetMargin(margin);
+    }
     if (panelImage)
     {
         // CSS border-image 语义：切片以源图像素计，边宽以 DIP 计，fill 决定是否画中心块，
@@ -967,6 +1446,128 @@ CandidateSkinScene::Result CandidateSkinScene::Apply(const Settings &settings)
     result.tokens = tokens;
     result.palette = palette;
     return result;
+}
+
+void CandidateSkinScene::SetCardMinWidth(float minWidthDip)
+{
+    if (!card_)
+        return;
+    card_->SetMinWidth(minWidthDip);
+    if (bodyHost_)
+        bodyHost_->SetRowWidthFloor(minWidthDip - cardPaddingX_);
+}
+
+void CandidateSkinScene::SetSecondaryRowAbove(bool above)
+{
+    secondaryRowAbove_ = above;
+    if (bodyHost_)
+        bodyHost_->SetRowAbove(above);
+}
+
+void CandidateSkinScene::SetSecondaryRowCardWidthCap(float cardWidthDip)
+{
+    secondaryRowCardWidthCap_ = (std::max)(cardWidthDip, 0.0f);
+    if (bodyHost_)
+        bodyHost_->SetRowWidthCap(
+            secondaryRowCardWidthCap_ > 0.0f ? (std::max)(secondaryRowCardWidthCap_ - cardPaddingX_, 1.0f) : 0.0f);
+}
+
+bool CandidateSkinScene::SetLeadingSpace(float dip)
+{
+    dip = (std::max)(dip, 0.0f);
+    if (std::fabs(leadingSpace_ - dip) < 0.01f)
+        return false;
+    leadingSpace_ = dip;
+    if (frame_)
+    {
+        msimeui::Thickness margin = frame_->GetMargin();
+        margin.top = leadingSpace_;
+        frame_->SetMargin(margin);
+    }
+    return true;
+}
+
+float CandidateSkinScene::SecondaryRowSingleLineExtent() const
+{
+    if (!secondaryRow_)
+        return 0.0f;
+    return kCandidateBodyRowSpacingDip + secondaryRowAppearance_.topInset + secondaryRowAppearance_.lineHeight +
+           secondaryRowAppearance_.bottomInset;
+}
+
+float CandidateSkinScene::SecondaryRowExtent() const
+{
+    return bodyHost_ ? bodyHost_->RowExtent() : 0.0f;
+}
+
+void CandidateSkinScene::SetSecondaryRow(const SecondaryRow &row)
+{
+    secondaryRowData_ = row;
+    FillSecondaryRow();
+    ApplySecondaryRowFocus(/*force=*/false);
+}
+
+void CandidateSkinScene::SetSecondaryRowReveal(float progress)
+{
+    secondaryRowReveal_ = (std::clamp)(progress, 0.0f, 1.0f);
+    if (bodyHost_)
+        bodyHost_->SetReveal(secondaryRowReveal_);
+}
+
+void CandidateSkinScene::FillSecondaryRow()
+{
+    if (!secondaryRow_)
+        return;
+    const SecondaryRow &row = secondaryRowData_;
+    secondaryBadge_->SetText(row.badge);
+    secondaryHint_->SetText(row.hint);
+    std::vector<msimeui::CandidateList::Item> items;
+    items.reserve(row.items.size());
+    for (size_t i = 0; i < row.items.size(); ++i)
+    {
+        msimeui::CandidateList::Item item;
+        item.label = std::to_wstring(i + 1);
+        item.text = row.items[i];
+        items.push_back(std::move(item));
+    }
+    secondaryList_->SetItems(std::move(items));
+    // 焦点在这一行时第一项是当前项（空格选它）。
+    secondaryList_->SetSelectedIndex(0);
+    secondaryRow_->SetParts(!row.badge.empty(), !row.hint.empty());
+    secondaryRow_->ResetWidestItemWidth();
+    bodyHost_->SetRowShown(!row.items.empty());
+    bodyHost_->InvalidateMeasure();
+}
+
+void CandidateSkinScene::ApplySecondaryRowFocus(bool force)
+{
+    if (!secondaryRow_ || !list_)
+        return;
+    const bool focused = secondaryRowData_.focused && !secondaryRowData_.items.empty();
+    if (!force && focused == secondaryFocusApplied_)
+        return;
+    // Apply 刚给候选列表设过完整外观；焦点没在第二行时不必再设一遍（SetAppearance 会清掉文字缓存）。
+    if (focused || secondaryFocusApplied_)
+    {
+        msimeui::CandidateList::Appearance candidates = listAppearance_;
+        if (focused)
+        {
+            // 候选行的高亮减弱：底色变淡、不用选中行的文字色、去掉选中条。尺寸不变，候选不会挪动。
+            candidates.rowFillSelected.a *= 0.4f;
+            candidates.rowTextSelected.a = 0.0f;
+            candidates.rowLabelSelected.a = 0.0f;
+            candidates.rowTranslationSelected.a = 0.0f;
+            candidates.showSelectedBar = false;
+        }
+        list_->SetAppearance(candidates);
+    }
+    secondaryFocusApplied_ = focused;
+    msimeui::CandidateList::Appearance rowList = secondaryListAppearance_;
+    rowList.selectable = focused;
+    secondaryList_->SetAppearance(rowList);
+    // 列表换了外观会自己重排；这一行跟着重排一次，两边的排版状态才一致。
+    secondaryRow_->ResetWidestItemWidth();
+    secondaryRow_->SetFocused(focused);
 }
 
 void CandidateSkinScene::SetDecorationCandidates(const std::vector<PageWord> &page, size_t selectedIndex)
