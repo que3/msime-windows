@@ -133,6 +133,30 @@ target_include_directories(meeting_e2e PRIVATE ../src "${MSIME_REPO_ROOT}")
 target_compile_features(meeting_e2e PRIVATE cxx_std_17)
 target_compile_definitions(meeting_e2e PRIVATE NOMINMAX UNICODE _UNICODE)
 
+# 边录边识别实时链路验证工具（SPEC3 §5.6、§7.4）：手动运行，不进 ctest。把 wav 按块（可加速）经
+# PushMic / PushSystem 喂进管线再 Finish，走和采集回调相同的代码路径。见 src/meeting_realtime.cpp 的用法。
+add_executable(meeting_realtime
+    src/meeting_realtime.cpp
+    ../src/meeting/meeting_pipeline.cpp
+    ../src/meeting/meeting_transcript.cpp
+    ../src/meeting/meeting_summary.cpp
+    ../src/meeting/speaker_diarizer.cpp
+    ../src/voice-input/local_asr.cpp)
+target_include_directories(meeting_realtime PRIVATE ../src "${MSIME_REPO_ROOT}")
+target_compile_features(meeting_realtime PRIVATE cxx_std_17)
+target_compile_definitions(meeting_realtime PRIVATE NOMINMAX UNICODE _UNICODE)
+
+# 会议纪要服务编排内核（状态机、上限、恢复、文案）：全用替身，不碰设备 / 网络。
+add_executable(test_meeting_service_core
+    portable/main.cpp
+    src/test_meeting_service_core.cpp
+    ../src/meeting/meeting_service_core.cpp)
+target_include_directories(test_meeting_service_core PRIVATE "${CMAKE_SOURCE_DIR}" ../src "${MSIME_REPO_ROOT}")
+target_compile_features(test_meeting_service_core PRIVATE cxx_std_17)
+target_compile_definitions(test_meeting_service_core PRIVATE NOMINMAX UNICODE _UNICODE)
+target_link_libraries(test_meeting_service_core PRIVATE nlohmann_json::nlohmann_json)
+add_test(NAME meeting_service_core COMMAND test_meeting_service_core)
+
 # 语音录音自定义快捷键：解析 / 格式化 / 校验 / 冲突检测；纯模块，无系统依赖。
 add_executable(test_voice_hotkey_chord
     portable/main.cpp

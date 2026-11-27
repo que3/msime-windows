@@ -680,6 +680,7 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
             const int previous_preedit_font_size = GetConfiguredCandidateWindowPreeditFontSize();
             const std::string previous_cand_text_color = GetConfiguredCandidateTextColor();
             const VoiceInputConfig previous_voice_input = GetConfiguredVoiceInput();
+            const std::string previous_meeting_hotkey = GetConfiguredMeetingMinutes().hotkey;
             if (ReloadImeConfigIfChanged())
             {
                 // 下面入队的任务会按新字形换写法，切到繁体时先在后台载入转换字典。
@@ -891,6 +892,12 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
                     previous_voice_input.hotkey_custom != voice_input.hotkey_custom)
                 {
                     VoiceInput::RefreshInputHooks();
+                }
+                // 会议纪要快捷键改了：重新解析组合键并按需重装钩子（SetMeetingHotkey 内部会调 RefreshInputHooks）。
+                const std::string meeting_hotkey = GetConfiguredMeetingMinutes().hotkey;
+                if (previous_meeting_hotkey != meeting_hotkey)
+                {
+                    VoiceInput::SetMeetingHotkey(meeting_hotkey);
                 }
             }
             FanyNamedPipe::EnqueueEnsureInputSessionMatchesConfigTask();

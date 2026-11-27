@@ -1326,6 +1326,50 @@ TEST_CASE(custom_mode_switch_releases_recording)
     ReleaseCustomModifiers();
 }
 
+// ---- 会议纪要快捷键接进共用键盘钩子（SPEC3 §6.1）----
+// 测试接缝：只设置会议纪要组合键，不重装系统钩子（钩子在测试里是桩）。
+namespace VoiceInput::Detail
+{
+void SetMeetingHotkeyChord(const std::string &chord);
+}
+namespace
+{
+std::atomic<int> g_meeting_toggle_count{0};
+void MeetingToggleCounter()
+{
+    g_meeting_toggle_count.fetch_add(1);
+}
+} // namespace
+
+// 与语音触发方式无关、语音输入整体关闭时也要能用；按下（不含自动重复）即触发并吞键，抬起成对吞。
+TEST_CASE(meeting_hotkey_toggles_when_voice_disabled)
+{
+    ServiceFixture fixture;
+    UseConfig(TestConfig(false, "ralt")); // 语音输入关闭
+    VoiceInput::SetImeActive(false);      // 输入法未激活
+    g_meeting_toggle_count = 0;
+    VoiceInput::SetMeetingToggleHandler(&MeetingToggleCounter);
+    VoiceInput::Detail::SetMeetingHotkeyChord("Ctrl+Shift+KeyM");
+
+    KeyDown(VK_LCONTROL);
+    KeyDown(VK_LSHIFT);
+    REQUIRE(SendKey('M', true) == 1); // 按下即触发并吞
+    REQUIRE(g_meeting_toggle_count.load() == 1);
+    REQUIRE(SendKey('M', true) == 1); // 自动重复：仍吞，不再触发
+    REQUIRE(g_meeting_toggle_count.load() == 1);
+    REQUIRE(SendKey('M', false) == 1); // 抬起成对吞
+    KeyUp(VK_LSHIFT);
+    KeyUp(VK_LCONTROL);
+
+    // 修饰键不齐（只按 M）：放行、不触发。
+    REQUIRE(SendKey('M', true) != 1);
+    REQUIRE(g_meeting_toggle_count.load() == 1);
+    SendKey('M', false);
+
+    VoiceInput::Detail::SetMeetingHotkeyChord("");
+    VoiceInput::SetMeetingToggleHandler(nullptr);
+}
+
 // All three supported hold shortcuts share the hook's gesture lifecycle.
 TEST_CASE(hold_shortcuts_share_gesture_lifecycle)
 {
