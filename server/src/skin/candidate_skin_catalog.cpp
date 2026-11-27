@@ -636,6 +636,7 @@ bool ReadToolbarColors(const toml::node *node, ToolbarColors &out)
     return table && ReadCssColor(*table, "background", out.background) && ReadCssColor(*table, "border", out.border) &&
            ReadCssColor(*table, "handle", out.handle) && ReadCssColor(*table, "divider", out.divider) &&
            ReadCssColor(*table, "icon", out.icon) && ReadCssColor(*table, "hover", out.hover) &&
+           ReadCssColor(*table, "active", out.active) && ReadCssColor(*table, "active_icon", out.activeIcon) &&
            ReadOptionalBounded(*table, "backdrop_opacity", 1.0, out.backdropOpacity) &&
            ReadOptionalBounded(*table, "backdrop_luminosity", 1.0, out.backdropLuminosity);
 }
@@ -1305,6 +1306,9 @@ const std::vector<std::string> *ToolbarButtonStates(const std::string &key)
     static const std::vector<std::string> fullwidth = {"full", "half"};
     static const std::vector<std::string> punctuation = {"cn", "en"};
     static const std::vector<std::string> characterSet = {"simplified", "traditional"};
+    // 会议纪要：idle / recording（点亮）/ processing（整理中、缓慢呼吸）。语音输入：idle / recording。
+    static const std::vector<std::string> minutes = {"idle", "recording", "processing"};
+    static const std::vector<std::string> voice = {"idle", "recording"};
     static const std::vector<std::string> stateless;
     if (key == "status")
         return &status;
@@ -1312,6 +1316,12 @@ const std::vector<std::string> *ToolbarButtonStates(const std::string &key)
         return &fullwidth;
     if (key == "punctuation")
         return &punctuation;
+    if (key == "minutes")
+        return &minutes;
+    if (key == "voice")
+        return &voice;
+    // character_set / emoji：简繁、表情按钮已从工具栏移除（功能本身仍在），键仍被解析器接受，
+    // 旧皮肤写了不报错，只是不再有对应按钮（与 status 的 ja 状态同样处理）。
     if (key == "character_set")
         return &characterSet;
     if (key == "emoji" || key == "screen_keyboard" || key == "settings")

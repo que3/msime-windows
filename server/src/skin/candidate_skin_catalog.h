@@ -64,6 +64,10 @@ struct ToolbarColors
     std::string divider;
     std::string icon;
     std::string hover;
+    // 按钮点亮状态（会议纪要 / 语音输入）的底色与图标色。留空时回退：active 取 handle，
+    // active_icon 按 active 的亮度取白或近黑（见 FinalizeToolbarActiveColors）。
+    std::string active;
+    std::string activeIcon;
     // candidate_window.backdrop 不是 none 时工具栏（条形）同样垫系统材质，色调取 background。两项含义同
     // CandidateColors::backdropOpacity / backdropLuminosity；不写时沿用同一主题候选框的值。
     std::optional<double> backdropOpacity;

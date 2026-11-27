@@ -216,7 +216,7 @@ translation_separator = "#529cca73"
 悬浮工具栏样式。所有键都可省略，不写的沿用 `base`。
 
 - `corner_radius_dip`：`0`–`32`
-- `[toolbar.dark]` / `[toolbar.light]`：`background`、`border`、`handle`（左侧拖动条）、`divider`、`icon`、`hover`。`handle` 不写时取同一主题的 `[candidate.*].accent`，与选中竖条、预编辑光标同色；`accent` 也没写才沿用 `base`。写的话也请与 `accent` 一致
+- `[toolbar.dark]` / `[toolbar.light]`：`background`、`border`、`handle`（左侧拖动条）、`divider`、`icon`、`hover`、`active`、`active_icon`。`handle` 不写时取同一主题的 `[candidate.*].accent`，与选中竖条、预编辑光标同色；`accent` 也没写才沿用 `base`。写的话也请与 `accent` 一致。`active` 是「会议纪要」/「语音输入」按钮点亮时的圆角底色，不写时取 `handle`；`active_icon` 是点亮时的图标 / 文字色，不写时按 `active` 的亮度自动取白或近黑（取对比度更高的一方）。建议显式写上并用皮肤自己的强调色系，`active` 与工具栏底色、`active_icon` 与 `active` 的对比度都 ≥ 3:1
 - 系统材质：`candidate_window.backdrop` 是 `acrylic` 或 `mica` 时，条形工具栏也垫同一种材质，色调取 `[toolbar.*].background`。`[toolbar.dark]` / `[toolbar.light]` 里可以另写 `backdrop_opacity`、`backdrop_luminosity`（`0`–`1`，含义同 `[candidate.dark]` / `[candidate.light]` 里那两个键），不写时沿用同一主题 `[candidate.*]` 的值。透明效果关闭或系统不支持时 `background` 按不透明画；图片模式不垫材质
 - `mode`：`bar`（默认，矩形条）| `image`（图片模式，见下）
 
@@ -282,10 +282,14 @@ gap_dip = 2
 | `status` | 中 / 英切换 | `cn`（中文）、`en`（英文）、`ja`（日语输入已移除，仍可写但不再显示）、`caps`（大写锁定）、`en-candidate`（英文候选输入） |
 | `fullwidth` | 全 / 半角 | `full`、`half` |
 | `punctuation` | 中 / 英标点 | `cn`、`en` |
-| `character_set` | 简 / 繁 | `simplified`、`traditional` |
-| `emoji` | 表情面板 | 无 |
+| `minutes` | 会议纪要（`纪`） | `idle`、`recording`（录制中，点亮）、`processing`（整理中，缓慢呼吸） |
+| `voice` | 语音输入（麦克风） | `idle`、`recording`（录制中，点亮） |
+| `character_set` | 简 / 繁（已从工具栏移除，键仍可写但不再显示） | `simplified`、`traditional` |
+| `emoji` | 表情面板（已从工具栏移除，键仍可写但不再显示） | 无 |
 | `screen_keyboard` | 屏幕键盘 | 无 |
 | `settings` | 设置 | 无 |
+
+`minutes` / `voice` 的点亮状态在图片模式下也生效：没给对应状态贴图时画内置图标，点亮底按 `[toolbar.*].active` / `active_icon` 画（见下）。
 
 - 设置页「悬浮工具栏」里的缩放会同时放大背景图、按钮位置和尺寸。
 - 用户在设置页关掉某个按钮后：写了坐标的按钮那里就空着；按 `button_flow` 排的按钮后面的会往前补上。打开一个按钮时同理，皮肤没给它写表也会排进队里。
