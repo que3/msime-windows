@@ -73,4 +73,78 @@ inline LiveTypingStep PlanLiveTyping(const std::wstring &typed, const std::wstri
     return step;
 }
 
+// 打字/退格/目标核对的出口。真实实现走 SendInput（Unicode 字符 + VK_BACK）与 IsTargetCurrentFast；
+// 测试替身记录动作、模拟目标变化与注入被截断。打字和退格走同一条有序通道，保证顺序。
+struct LiveTypeSink
+{
+    virtual ~LiveTypeSink() = default;
+    // 目标（焦点窗口/输入框）还是开录时那个吗？
+    virtual bool TargetCurrent() = 0;
+    // 发 count 次退格，返回成功发出的次数（少于请求 = 注入被截断，如 UIPI）。
+    virtual std::size_t SendBackspaces(std::size_t count) = 0;
+    // 打入 text，返回成功打入的码元数。
+    virtual std::size_t SendText(const std::wstring &text) = 0;
+};
+
+// 一次「边说边打字」会话的增量打字状态机。纯逻辑：维护「已打进输入框的文字」，每来一版 desired 就按
+// PlanLiveTyping 退格/打字；目标变了、改口不安全、或注入被截断就 detach（停止继续打字，已打入的留着）。
+// 退格只删自己打进去的字符（typed_），绝不删别的。
+class LiveTypist
+{
+  public:
+    bool detached() const
+    {
+        return detached_;
+    }
+    const std::wstring &typed() const
+    {
+        return typed_;
+    }
+
+    void Update(const std::wstring &desired, LiveTypeSink &sink)
+    {
+        if (detached_)
+        {
+            return;
+        }
+        const LiveTypingStep step = PlanLiveTyping(typed_, desired);
+        if (!step.safe)
+        {
+            return; // 改口跨代理对/换行：保守放弃，已打入的留着
+        }
+        if (step.backspaces == 0 && step.to_type.empty())
+        {
+            return;
+        }
+        if (!sink.TargetCurrent())
+        {
+            detached_ = true;
+            return;
+        }
+        if (step.backspaces != 0)
+        {
+            const std::size_t deleted = sink.SendBackspaces(step.backspaces);
+            typed_.resize(typed_.size() - (deleted <= typed_.size() ? deleted : typed_.size()));
+            if (deleted != step.backspaces)
+            {
+                detached_ = true;
+                return;
+            }
+        }
+        if (!step.to_type.empty())
+        {
+            const std::size_t typed = sink.SendText(step.to_type);
+            typed_.append(step.to_type, 0, typed);
+            if (typed != step.to_type.size())
+            {
+                detached_ = true;
+            }
+        }
+    }
+
+  private:
+    std::wstring typed_;
+    bool detached_ = false;
+};
+
 } // namespace VoiceInput

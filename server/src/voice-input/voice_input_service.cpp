@@ -77,10 +77,9 @@ std::wstring g_last_inline_preedit;
 // 输入框（SendInput），不走输入法组合、不润色。
 struct LiveTypingState
 {
-    bool active = false;   // 开录时拿到了可打字的编辑目标
-    bool detached = false; // 目标变了或注入被截断：停止继续打字，剩余文字结束时给结果卡片
+    bool active = false;       // 开录时拿到了可打字的编辑目标
     VoiceInput::Target target; // 开录时绑定的输入目标，每批打字前核对它还是不是当前焦点
-    std::wstring typed;        // 本次录音已经打进输入框的文字（UTF-16），退格只删这部分
+    VoiceInput::LiveTypist typist; // 增量打字状态机（纯逻辑：退格/打字/detach、退格只删自己打进去的字）
     std::uint64_t session = 0; // 绑定它的录音会话
 };
 LiveTypingState g_live;
@@ -104,10 +103,29 @@ bool g_initialized = false;
 WaveOverlay g_overlay;
 VoiceResultCard g_result_card;
 CuePlayer g_cue_player;
+// 两个低级钩子现在装在一条专用的钩子线程上，由它拥有、安装、卸载并泵消息（见下文 HookThreadLoop）。
+// 这两个句柄只在钩子线程上读写（安装/卸载/CallNextHookEx 都在那条线程），所以保持普通类型即可。
 HHOOK g_keyboard_hook = nullptr;
 // 只在两种鼠标中键方式下安装。
 HHOOK g_mouse_hook = nullptr;
-HWND g_message_window = nullptr;
+// 钩子回调现在跑在钩子线程、而消息窗口由 Initialize/Shutdown 在 UI 线程建/销；两边都要读它，用 atomic。
+// 设值发生在装钩子之前、清值发生在卸钩子之后（都隔着一次同步的 SendMessage），不会并发访问，
+// atomic 只是把这条 happens-before 显式化、并让读写不是数据竞争。
+std::atomic<HWND> g_message_window{nullptr};
+// 专用钩子线程：只拥有两个低级钩子、安装/卸载它们并泵消息，别的什么都不干。低级钩子的回调由安装它的
+// 那条线程的消息循环投递，这条线程一旦被卡住（哪怕 300ms 的 LowLevelHooksTimeout 内），整机每一次按键、
+// 每一次鼠标事件都会被 hold 住。以前这两个钩子装在 Server 的 UI 线程上，而 UI 线程还要用 Direct2D 画
+// 候选窗/工具栏/AI 行、跑分阶段置顶定时器——焦点切换后那一下重绘就会让「切窗后头一两个字母不进输入法」。
+// 搬到这条专用线程后，钩子回调不再和界面重绘抢同一条线程。安装/卸载通过同步的 SendMessage 投到这条
+// 线程做，调用方（Initialize/RefreshInputHooks/Shutdown）拿到的仍是同步更新后的状态。
+std::thread g_hook_thread;
+std::atomic<HWND> g_hook_command_window{nullptr};
+std::atomic<DWORD> g_hook_thread_id{0};
+HANDLE g_hook_ready_event = nullptr;
+constexpr UINT kHookInstallMessage = WM_APP + 190;
+constexpr UINT kHookRemoveMessage = WM_APP + 191;
+constexpr UINT kHookExitMessage = WM_APP + 192;
+constexpr wchar_t kHookCommandWindowClass[] = L"MetasequoiaImeVoiceHookThreadWindow";
 // 当前的录音触发方式。两个低级钩子对系统里每一次按键、每一次鼠标事件都会被调用，所以方式放在
 // atomic 里由 ApplyHotkeyMode 更新，钩子里不去取配置锁。
 std::atomic<VoiceInput::HotkeyMode> g_hotkey_mode{VoiceInput::HotkeyMode::RAlt};
@@ -443,7 +461,7 @@ void PostRecordingControlMessage(UINT message, std::uintptr_t lock_ticket)
 {
     const std::uint64_t session = g_voice_session.load();
     auto posted_session = std::make_unique<std::uint64_t>(g_recording.load() ? session : 0);
-    if (PostMessageW(g_message_window, message, lock_ticket, reinterpret_cast<LPARAM>(posted_session.get())))
+    if (PostMessageW(g_message_window.load(), message, lock_ticket, reinterpret_cast<LPARAM>(posted_session.get())))
         posted_session.release();
 }
 
@@ -458,7 +476,7 @@ void ActivateHoldShortcut(HoldShortcut shortcut)
     if (lock_state != 0)
         PostRecordingControlMessage(kStopRecordingMessage, LockTicketOf(lock_state));
     else
-        PostMessageW(g_message_window, kStartRecordingMessage, 0, 0);
+        PostMessageW(g_message_window.load(), kStartRecordingMessage, 0, 0);
 }
 
 void RequestLock()
@@ -470,7 +488,7 @@ void RequestLock()
     if (!g_lock_state.compare_exchange_strong(expected, lock_ticket, std::memory_order_acq_rel,
                                               std::memory_order_acquire))
         return;
-    if (!PostMessageW(g_message_window, kLockRecordingMessage, lock_ticket, 0))
+    if (!PostMessageW(g_message_window.load(), kLockRecordingMessage, lock_ticket, 0))
         ClearLockForRequest(lock_ticket);
 }
 
@@ -577,7 +595,7 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
         if (down && g_recording.load())
         {
             g_esc_swallowed = true;
-            PostMessageW(g_message_window, kCancelRecordingMessage, CurrentLockTicket(), 0);
+            PostMessageW(g_message_window.load(), kCancelRecordingMessage, CurrentLockTicket(), 0);
             return 1;
         }
         // 取消几乎立刻生效，而按住不放的 Esc 还在自动重复：同一次按下的后续事件不能漏给应用，
@@ -866,49 +884,38 @@ bool IsLiveCommitMode(const VoiceInputConfig &config)
     return config.commit_mode == "live";
 }
 
-// 把 desired 增量地打进输入框。必须在 g_send_mutex 下调用。规划由纯函数 PlanLiveTyping 决定（退格数 +
-// 要打的文字）；目标变了、规划判定改口不安全、或注入被截断，都停止继续打字，已经打进去的文字原样留着。
+// 真实出口：走 SendInput（Unicode + VK_BACK）打字/退格，目标核对走 IsTargetCurrentFast。
+struct SendInputLiveSink : VoiceInput::LiveTypeSink
+{
+    explicit SendInputLiveSink(const VoiceInput::Target &target) : target_(target)
+    {
+    }
+    bool TargetCurrent() override
+    {
+        return VoiceInput::IsTargetCurrentFast(target_);
+    }
+    std::size_t SendBackspaces(std::size_t count) override
+    {
+        return ::SendBackspaces(count);
+    }
+    std::size_t SendText(const std::wstring &text) override
+    {
+        return SendTextViaSendInput(text);
+    }
+    const VoiceInput::Target &target_;
+};
+
+// 把 desired 增量地打进输入框。必须在 g_send_mutex 下调用。规划/退格/打字/detach 都在 LiveTypist 里，
+// 这里只接上真实出口并挡住过期会话。
 void LiveTypeUpdate(std::uint64_t voice_session, const std::wstring &desired)
 {
-    if (!g_live.active || g_live.detached || g_live.session != voice_session || g_voice_session != voice_session)
+    if (!g_live.active || g_live.typist.detached() || g_live.session != voice_session ||
+        g_voice_session != voice_session)
     {
         return;
     }
-    const VoiceInput::LiveTypingStep step = VoiceInput::PlanLiveTyping(g_live.typed, desired);
-    if (!step.safe)
-    {
-        // 改口要删的尾部跨了代理对或换行：保守放弃这次改口，已打入的留着（结束时再补一次）。
-        return;
-    }
-    if (step.backspaces == 0 && step.to_type.empty())
-    {
-        return;
-    }
-    // 目标变了（焦点窗口/输入框不是开录时那个）就停：不再退格、不再打字，已打进去的不删。
-    if (!VoiceInput::IsTargetCurrentFast(g_live.target))
-    {
-        g_live.detached = true;
-        return;
-    }
-    if (step.backspaces != 0)
-    {
-        const std::size_t deleted = SendBackspaces(step.backspaces);
-        g_live.typed.resize(g_live.typed.size() - deleted);
-        if (deleted != step.backspaces)
-        {
-            g_live.detached = true;
-            return;
-        }
-    }
-    if (!step.to_type.empty())
-    {
-        const std::size_t typed = SendTextViaSendInput(step.to_type);
-        g_live.typed.append(step.to_type, 0, typed);
-        if (typed != step.to_type.size())
-        {
-            g_live.detached = true;
-        }
-    }
+    SendInputLiveSink sink(g_live.target);
+    g_live.typist.Update(desired, sink);
 }
 
 bool CopyUnicodeTextToClipboard(const std::wstring &text)
@@ -1380,11 +1387,11 @@ void FlushLiveTyping(const std::string &utf8, std::uint64_t voice_session)
     {
         return;
     }
-    if (g_live.active && !g_live.detached)
+    if (g_live.active && !g_live.typist.detached())
     {
         LiveTypeUpdate(voice_session, text);
     }
-    const bool to_card = !g_live.active || g_live.detached;
+    const bool to_card = !g_live.active || g_live.typist.detached();
     g_overlay.set_compact_status(WaveOverlay::CompactStatus::None);
     g_overlay.set_actions_visible(false);
     g_overlay.hide();
@@ -2083,9 +2090,9 @@ LRESULT CALLBACK MouseHookProc(int code, WPARAM wparam, LPARAM lparam)
 
 namespace
 {
-// 按配置装上需要的钩子，并把触发方式同步给钩子。必须在带消息循环的线程上调用：低级钩子的回调
-// 就投递到安装它的那个线程。键盘钩子装不上算失败；鼠标钩子装不上只记日志——Esc、托盘和提示条
-// 上的按钮仍然可用，不该因此连语音输入都起不来。
+// 按配置装上需要的钩子，并把触发方式同步给钩子。只在钩子线程上调用（经 kHookInstallMessage）：低级钩子
+// 的回调投递到安装它的那条线程，所以安装必须发生在那条线程、它的回调才会在那条线程跑。键盘钩子装不上
+// 算失败；鼠标钩子装不上只记日志——Esc、托盘和提示条上的按钮仍然可用，不该因此连语音输入都起不来。
 bool InstallInputHooks(const VoiceInputConfig &config)
 {
     ApplyHotkeyMode(config);
@@ -2102,6 +2109,117 @@ bool InstallInputHooks(const VoiceInputConfig &config)
             DIAG_LOGF(L"[voice] mouse hook installation failed; the middle-button hotkey is unavailable");
     }
     return true;
+}
+
+// 卸掉两个钩子。只在钩子线程上调用。
+void RemoveInputHooks()
+{
+    RemoveLowLevelHook(g_mouse_hook);
+    RemoveLowLevelHook(g_keyboard_hook);
+}
+
+// 钩子线程的命令窗口过程：收到安装/卸载/退出请求，在这条线程上执行。安装/卸载是同步 SendMessage 送来的，
+// 处理完才返回，调用方据此拿到同步状态。
+LRESULT CALLBACK HookCommandWindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    switch (message)
+    {
+    case kHookInstallMessage: {
+        const auto *config = reinterpret_cast<const VoiceInputConfig *>(lparam);
+        return config && InstallInputHooks(*config) ? 1 : 0;
+    }
+    case kHookRemoveMessage:
+        RemoveInputHooks();
+        return 0;
+    case kHookExitMessage:
+        RemoveInputHooks();
+        PostQuitMessage(0);
+        return 0;
+    default:
+        return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+}
+
+// 钩子线程主体：建一个 message-only 命令窗口，然后只泵消息。钩子的回调就在这个泵里投递过来，所以这条
+// 线程除了安装/卸载和泵消息之外什么都不做，不会被界面重绘拖住。
+void HookThreadLoop()
+{
+    // 这条线程持有全机范围的低级钩子，被饿着会让每一次按键最多延后 LowLevelHooksTimeout（默认 300ms）。
+    // 它平时空转、只在真有键鼠事件时跑一下极轻的回调，略微抬高优先级保证它能及时泵消息，代价可忽略。
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    g_hook_thread_id.store(GetCurrentThreadId(), std::memory_order_release);
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSW window_class{};
+    window_class.lpfnWndProc = HookCommandWindowProc;
+    window_class.hInstance = instance;
+    window_class.lpszClassName = kHookCommandWindowClass;
+    if (!RegisterClassW(&window_class) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+    {
+        if (g_hook_ready_event)
+            SetEvent(g_hook_ready_event);
+        return;
+    }
+    const HWND window =
+        CreateWindowExW(0, kHookCommandWindowClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, instance, nullptr);
+    g_hook_command_window.store(window, std::memory_order_release);
+    if (g_hook_ready_event)
+        SetEvent(g_hook_ready_event);
+    if (!window)
+        return;
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+    {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    // 退出前再保险卸一次（kHookExitMessage 已卸过），别把钩子留在系统里。
+    RemoveInputHooks();
+    g_hook_command_window.store(nullptr, std::memory_order_release);
+    DestroyWindow(window);
+}
+
+// 把安装/卸载请求同步投到钩子线程。返回前请求已处理完，状态同步可见。
+bool RequestInstallHooks(const VoiceInputConfig &config)
+{
+    const HWND window = g_hook_command_window.load(std::memory_order_acquire);
+    if (!window)
+        return false;
+    return SendMessageW(window, kHookInstallMessage, 0, reinterpret_cast<LPARAM>(&config)) != 0;
+}
+
+void RequestRemoveHooks()
+{
+    const HWND window = g_hook_command_window.load(std::memory_order_acquire);
+    if (window)
+        SendMessageW(window, kHookRemoveMessage, 0, 0);
+}
+
+// 起钩子线程并等它的命令窗口建好；失败返回 false。
+bool StartHookThread()
+{
+    if (g_hook_thread.joinable())
+        return g_hook_command_window.load(std::memory_order_acquire) != nullptr;
+    g_hook_ready_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_hook_ready_event)
+        return false;
+    g_hook_thread = std::thread(HookThreadLoop);
+    WaitForSingleObject(g_hook_ready_event, INFINITE);
+    CloseHandle(g_hook_ready_event);
+    g_hook_ready_event = nullptr;
+    return g_hook_command_window.load(std::memory_order_acquire) != nullptr;
+}
+
+// 卸钩子、让钩子线程退出并 join；幂等，可在未起线程时调用。
+void StopHookThread()
+{
+    const HWND window = g_hook_command_window.load(std::memory_order_acquire);
+    if (window)
+        SendMessageW(window, kHookExitMessage, 0, 0);
+    else if (const DWORD id = g_hook_thread_id.load(std::memory_order_acquire))
+        PostThreadMessageW(id, WM_QUIT, 0, 0); // 命令窗口没建起来时的兜底
+    if (g_hook_thread.joinable())
+        g_hook_thread.join();
+    g_hook_thread_id.store(0, std::memory_order_release);
 }
 } // namespace
 
@@ -2121,13 +2239,12 @@ bool VoiceInput::Initialize()
             EnqueueControlCommand(ControlCommand::Exit);
             g_control_thread.join();
         }
-        RemoveLowLevelHook(g_mouse_hook);
-        RemoveLowLevelHook(g_keyboard_hook);
+        StopHookThread(); // 卸钩子并让钩子线程退出、join；未起线程时是空操作。
         ResetKeyboardShortcutState();
-        if (g_message_window)
+        if (const HWND window = g_message_window.load())
         {
-            DestroyWindow(g_message_window);
-            g_message_window = nullptr;
+            DestroyWindow(window);
+            g_message_window.store(nullptr);
         }
         g_cue_player.shutdown();
         g_result_card.shutdown();
@@ -2149,7 +2266,7 @@ bool VoiceInput::Initialize()
             }
             if (g_recording)
             {
-                if (g_message_window)
+                if (g_message_window.load())
                     PostRecordingControlMessage(kStopRecordingMessage, CurrentLockTicket());
                 return;
             }
@@ -2185,15 +2302,16 @@ bool VoiceInput::Initialize()
         cleanup_failed_init();
         return false;
     }
-    g_message_window =
-        CreateWindowExW(0, kMessageWindowClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, instance, nullptr);
-    if (!g_message_window)
+    g_message_window.store(
+        CreateWindowExW(0, kMessageWindowClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, instance, nullptr));
+    if (!g_message_window.load())
     {
         cleanup_failed_init();
         return false;
     }
     g_control_thread = std::thread(ControlLoop);
-    if (!InstallInputHooks(GetConfiguredVoiceInput()))
+    // 先把钩子线程起来（它建好命令窗口才能收装钩请求），再在那条线程上装钩子。
+    if (!StartHookThread() || !RequestInstallHooks(GetConfiguredVoiceInput()))
     {
         cleanup_failed_init();
         return false;
@@ -2211,9 +2329,9 @@ void VoiceInput::RefreshInputHooks()
     const bool release_ralt = g_suppress_ralt_until_up;
     const bool stop_recording = g_active_hold_shortcut != HoldShortcut::None || (!config.enabled && g_recording);
 
-    // 先卸再装：触发方式换了、或语音输入关了，旧方式的钩子连同它攥着的按键状态一起放掉。
-    RemoveLowLevelHook(g_mouse_hook);
-    RemoveLowLevelHook(g_keyboard_hook);
+    // 先卸再装：触发方式换了、或语音输入关了，旧方式的钩子连同它攥着的按键状态一起放掉。卸/装都投到钩子
+    // 线程同步做；卸完再改共享状态，钩子线程上已没有回调在跑（卸钩和回调同在那条单线程，不会并发）。
+    RequestRemoveHooks();
     if (!config.enabled && !g_recording)
     {
         // Cancel covers a Start that is still queued or already marked as
@@ -2230,7 +2348,7 @@ void VoiceInput::RefreshInputHooks()
     if (release_ralt)
         ForceReleaseRAlt();
 
-    InstallInputHooks(config);
+    RequestInstallHooks(config);
 }
 
 void VoiceInput::SetImeActive(bool active)
@@ -2274,8 +2392,8 @@ bool VoiceInput::IsRecording()
 void VoiceInput::Shutdown()
 {
     const bool release_ralt = g_suppress_ralt_until_up;
-    RemoveLowLevelHook(g_mouse_hook);
-    RemoveLowLevelHook(g_keyboard_hook);
+    // 先把钩子卸掉：之后没有钩子回调再往消息窗口投东西。钩子线程本身留到后面干净地退出 + join。
+    RequestRemoveHooks();
     if (g_recording)
         EnqueueControlCommand(ControlCommand::Stop, CurrentLockTicket());
     EnqueueControlCommand(ControlCommand::Exit);
@@ -2290,10 +2408,12 @@ void VoiceInput::Shutdown()
     for (auto &task : g_network_tasks)
         task.wait();
     g_network_tasks.clear();
-    if (g_message_window)
+    // 钩子已卸、控制线程已停，让钩子线程退出并 join，不留悬空线程或已装的钩子。
+    StopHookThread();
+    if (const HWND window = g_message_window.load())
     {
-        DestroyWindow(g_message_window);
-        g_message_window = nullptr;
+        DestroyWindow(window);
+        g_message_window.store(nullptr);
     }
     g_cue_player.shutdown();
     g_overlay.shutdown();

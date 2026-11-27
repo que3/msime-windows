@@ -247,6 +247,14 @@ bool StartRecording()
     g_recording = true;
     return true;
 }
+// 「边说边打字」的替身：这组生命周期用例用默认（tsf）配置，不会真的走 live 分支，给足符号即可。
+bool IsLiveCommitMode(const VoiceInputConfig &config)
+{
+    return config.commit_mode == "live";
+}
+void FlushLiveTyping(const std::string &, std::uint64_t)
+{
+}
 void StopRecording(std::uint64_t, std::uintptr_t = 0);
 void CancelRecording(std::uintptr_t = 0);
 void CancelRecordingForSession(std::uint64_t, std::uintptr_t = 0);
