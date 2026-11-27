@@ -292,7 +292,8 @@ void TestStreamingSession()
     FakeModel(*local_asr::FindModel("x-asr-zh-en-streaming"));
     FakeRuntime(); // 文件名和大小对、内容不对：载入前的 SHA256 校验会拒绝
     bool partial = false;
-    local_asr::StreamingSession session("x-asr-zh-en-streaming", "zh-cn", [&](const std::string &) { partial = true; });
+    local_asr::StreamingSession session("x-asr-zh-en-streaming", "zh-cn",
+                                        [&](const std::string &, const std::string &) { partial = true; });
     CHECK(session.Start());
     const std::vector<float> audio(1600, 0.1f);
     for (int i = 0; i < 5; ++i)
@@ -423,10 +424,14 @@ int TestRealModel()
     {
         // 按录音的节奏 100 ms 一块送：识别中的文字要陆续出来，最终结果与整段识别一致（伪流式见下）。
         std::vector<std::string> partials;
+        std::vector<std::string> finals;
         std::mutex partials_mutex;
-        local_asr::StreamingSession session(model, "zh-cn", [&](const std::string &text) {
+        local_asr::StreamingSession session(model, "zh-cn", [&](const std::string &text, const std::string &finalized) {
             std::lock_guard<std::mutex> lock(partials_mutex);
             partials.push_back(text);
+            finals.push_back(finalized);
+            // 已定稿的前缀必须是「完整识别文字」的前缀：边说边打字的整句模型只打它，绝不能超出已识别内容。
+            CHECK(text.rfind(finalized, 0) == 0);
         });
         CHECK(session.Start());
         const auto stream_started = GetTickCount64();

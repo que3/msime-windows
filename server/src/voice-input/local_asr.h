@@ -41,13 +41,21 @@ std::string ReadinessError(const std::string &model_id);
 // 只看目录，不载入。
 bool SupportsStreaming(const std::string &model_id);
 
+// 是否真正的流式模型（逐字出、可逐字上屏）。只有 OnlineTransducer 为真；SenseVoice / Paraformer /
+// 中英整句这些是 VAD 伪流式（整句模型），草稿会大改，边说边打字只打它们「已定稿」的句子。
+// 只看目录，不载入。
+bool IsTrueStreaming(const std::string &model_id);
+
 // 边录边出字的一次听写（SupportsStreaming 的模型）。Start 立即返回：运行库与模型在工作线程上载入，
 // 载入期间送来的音频先排队，载入后补上，所以冷启动只会让第一段文字晚一点出来，不会丢音频。
 // 识别中的文字（已整理过）每变一次就在工作线程上回调一次。
 class StreamingSession : public StreamingAsr
 {
   public:
-    using PartialCallback = std::function<void(const std::string &)>;
+    // full 是「已定稿的句子 + 正在说的这句草稿」（提示条、逐字上屏用的），finalized 只是「已经定稿、不会
+    // 再改的前缀」（边说边打字的整句模型只打这一段，正在说的草稿不打）。真正的流式模型逐字出，full 与
+    // finalized 的差别只是最后还没断句的那点尾巴。
+    using PartialCallback = std::function<void(const std::string &full, const std::string &finalized)>;
 
     // language 取 voice_input.language，只有 SenseVoice 用得上。
     StreamingSession(std::string model_id, std::string language, PartialCallback on_partial);
@@ -67,7 +75,7 @@ class StreamingSession : public StreamingAsr
     // 取走排队的音频；返回 false 表示已取消。finishing 为真表示这是最后一批。
     bool Take(std::vector<float> &chunk, bool &finishing);
     bool HasPending() const;
-    void Publish(const std::string &text, std::string &shown);
+    void Publish(const std::string &full, const std::string &finalized, std::string &shown);
     void Stop(bool cancel);
 
     std::string model_id_;

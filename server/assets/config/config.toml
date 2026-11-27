@@ -517,7 +517,11 @@ mute_system_audio = false
 # 边说边出字的模型（Fun-ASR-Nano 以外的本地模型）识别时，将已识别文本显示在输入框 inline preedit 中，
 # 结束录音后上屏。仅在 commit_mode = "tsf" 时生效。
 stream_inline_preedit = false
-# 上屏方式: tsf | sendinput | ctrl_v
+# 上屏方式:
+#   tsf       经输入法提交（开 stream_inline_preedit 时说话过程中带下划线预览，结束后上屏）
+#   sendinput 结束后一次性模拟键盘打入
+#   ctrl_v    结束后经剪贴板粘贴
+#   live      边说边打字：说话过程中直接把字打进输入框，结束即完成、不经过语音润色
 commit_mode = "tsf"
 
 #

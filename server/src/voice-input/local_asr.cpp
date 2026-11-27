@@ -579,6 +579,12 @@ class OnlineDecoder
         return JoinSegments(all);
     }
 
+    // 已经断句定稿、不会再改的前缀（不含正在识别的这一段）。流式模型每 0.1 秒断一次句，这个前缀逐字增长。
+    std::string Finalized() const
+    {
+        return JoinSegments(segments_);
+    }
+
     std::string Finish()
     {
         // 尾部补 1.2 秒静音，让最后一块音频越过 encoder 的前瞻再结束输入；松手即停的按住说话没有句末停顿，
@@ -722,6 +728,12 @@ class OfflineSegmenter
         return JoinSegments(all);
     }
 
+    // 已经断句定稿、不会再改的句子（不含草稿）。边说边打字的整句模型只打这一段。
+    std::string Finalized() const
+    {
+        return JoinSegments(segments_);
+    }
+
     std::string Finish()
     {
         if (audio_.size() > fed_)
@@ -862,6 +874,12 @@ bool SupportsStreaming(const std::string &model_id)
                      model->kind == ModelKind::OfflineTransducer || model->kind == ModelKind::OfflineParaformer);
 }
 
+bool IsTrueStreaming(const std::string &model_id)
+{
+    const ModelEntry *model = FindModel(model_id);
+    return model && model->kind == ModelKind::OnlineTransducer;
+}
+
 StreamingSession::StreamingSession(std::string model_id, std::string language, PartialCallback on_partial)
     : model_id_(std::move(model_id)), language_(std::move(language)), on_partial_(std::move(on_partial))
 {
@@ -947,13 +965,15 @@ bool StreamingSession::HasPending() const
     return !pending_.empty() || finishing_;
 }
 
-void StreamingSession::Publish(const std::string &text, std::string &shown)
+void StreamingSession::Publish(const std::string &full, const std::string &finalized, std::string &shown)
 {
-    const std::string tidy = TidyTranscript(text);
+    const std::string tidy = TidyTranscript(full);
+    // shown 以 full 为准判断「有没有变」：草稿一变就回调，边说边显示才跟得上。finalized 单独整理后一并
+    // 送出，供边说边打字的整句模型只打已定稿的部分。
     if (tidy != shown && !tidy.empty() && on_partial_)
     {
         shown = tidy;
-        on_partial_(tidy);
+        on_partial_(tidy, TidyTranscript(finalized));
     }
 }
 
@@ -994,7 +1014,7 @@ void StreamingSession::Run()
             if (!chunk.empty())
             {
                 decoder.Accept(chunk.data(), chunk.size());
-                Publish(decoder.Text(), shown);
+                Publish(decoder.Text(), decoder.Finalized(), shown);
             }
             if (finishing)
             {
@@ -1023,7 +1043,10 @@ void StreamingSession::Run()
             }
             // 草稿要整句重算，比定稿贵；后面还有音频排着时先去切句定稿，追上了再算草稿。
             if (!HasPending())
-                Publish(segmenter.Text(segmenter.Draft()), shown);
+            {
+                const std::string finalized = segmenter.Finalized();
+                Publish(segmenter.Text(segmenter.Draft()), finalized, shown);
+            }
         }
     }
     recognizer->Touch();

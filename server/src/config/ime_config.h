@@ -48,7 +48,7 @@ struct VoiceInputConfig
     bool mute_system_audio = false;
     // 边说边出字的本地模型识别时，把识别中的文字显示成输入框里的 TSF inline 预编辑。
     bool stream_inline_preedit = false;
-    // tsf | sendinput | ctrl_v
+    // tsf | sendinput | ctrl_v | live（live = 边说边打字：录音时直接把识别出的字打进输入框，不润色）
     std::string commit_mode = "tsf";
 };
 
@@ -649,7 +649,7 @@ VoiceInputConfig GetConfiguredVoiceInput();
 // 立即切换 local_asr::Root()）、polish_provider（openai | claude）、
 // polish_endpoint_openai / polish_model_openai / polish_token_openai、
 // polish_endpoint_claude / polish_model_claude / polish_token_claude、polish_prompt_id、polish_prompt、
-// polish_prompt_custom_1..3、language（zh-cn | en | auto）、commit_mode（tsf | sendinput | ctrl_v）。
+// polish_prompt_custom_1..3、language（zh-cn | en | auto）、commit_mode（tsf | sendinput | ctrl_v | live）。
 bool SetConfiguredVoiceInputString(const std::string &key, const std::string &value);
 // 布尔键：voice_input（总开关）、hotkey_hold_space_lock、polish_text、start_sound、end_sound、
 // mute_system_audio、stream_inline_preedit，以及旧设置页的 notification_sound（同时写两个提示音）。
