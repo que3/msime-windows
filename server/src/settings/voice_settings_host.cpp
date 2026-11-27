@@ -408,6 +408,16 @@ fs::path PromptForModelDirectory(HWND owner)
     return ShowFileDialog(owner, false, true, L"选择保存语音模型的文件夹", NearestExisting(local_asr::Root()), nullptr);
 }
 
+fs::path PromptForMeetingModelDirectory(HWND owner, const fs::path &start)
+{
+    return ShowFileDialog(owner, false, true, L"选择会议纪要识别模型的文件夹", NearestExisting(start), nullptr);
+}
+
+fs::path PromptForMeetingOutputDirectory(HWND owner, const fs::path &start)
+{
+    return ShowFileDialog(owner, false, true, L"选择会议纪要的保存位置", NearestExisting(start), nullptr);
+}
+
 // ---------------------------------------------------------------------------------------------
 // 纠正词
 // ---------------------------------------------------------------------------------------------

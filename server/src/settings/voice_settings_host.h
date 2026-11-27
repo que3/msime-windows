@@ -70,6 +70,9 @@ ActionResult OpenModelDirectory(HWND owner);
 ActionResult OpenCustomModelDirectory(HWND owner, const std::string &model_id);
 // 文件夹选择对话框，从当前目录开始；取消时返回空路径。
 std::filesystem::path PromptForModelDirectory(HWND owner);
+// 会议纪要：选识别模型目录 / 保存位置的文件夹对话框，从 start（取最近的已有上级）开始；取消返回空。
+std::filesystem::path PromptForMeetingModelDirectory(HWND owner, const std::filesystem::path &start);
+std::filesystem::path PromptForMeetingOutputDirectory(HWND owner, const std::filesystem::path &start);
 
 // ---- 纠正词 ----
 

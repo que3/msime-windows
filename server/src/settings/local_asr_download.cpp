@@ -53,8 +53,16 @@ enum class State
 std::mutex g_mutex;
 State g_state = State::Idle;
 std::string g_active_id;
+// 当前任务下载 / 安装到哪个根目录（会议纪要页可能用和语音输入页不同的目录）。
+fs::path g_active_root;
 int g_progress = 0;
 std::map<std::string, std::string> g_errors;
+
+bool SameRoot(const fs::path &a, const fs::path &b)
+{
+    std::error_code ec;
+    return fs::equivalent(a, b, ec) || a.lexically_normal() == b.lexically_normal();
+}
 
 class Handle
 {
@@ -161,15 +169,16 @@ void Finish(const std::string &id, std::string error)
     g_state = State::Idle;
     g_progress = 0;
     g_active_id.clear();
+    g_active_root.clear();
     if (error.empty())
         g_errors.erase(id);
     else
         g_errors[id] = std::move(error);
 }
 
-fs::path DownloadDirectory()
+fs::path DownloadDirectory(const fs::path &root)
 {
-    return local_asr::Root() / ".download";
+    return root / ".download";
 }
 
 fs::path StagingFor(const fs::path &target)
@@ -287,9 +296,9 @@ bool ResetStaging(const fs::path &staging, std::string &error)
     return true;
 }
 
-bool InstallRuntime(HANDLE archive, std::string &error)
+bool InstallRuntime(const fs::path &root, HANDLE archive, std::string &error)
 {
-    const fs::path target = local_asr::RuntimeDirectory();
+    const fs::path target = local_asr::RuntimeDirectory(root);
     const fs::path staging = StagingFor(target);
     if (!ResetStaging(staging, error))
         return false;
@@ -318,9 +327,9 @@ bool InstallRuntime(HANDLE archive, std::string &error)
     return Promote(staging, target, error);
 }
 
-bool InstallVad(HANDLE file, std::string &error)
+bool InstallVad(const fs::path &root, HANDLE file, std::string &error)
 {
-    const fs::path target = local_asr::VadDirectory();
+    const fs::path target = local_asr::VadDirectory(root);
     const fs::path staging = StagingFor(target);
     if (!ResetStaging(staging, error))
         return false;
@@ -358,9 +367,9 @@ bool InstallVad(HANDLE file, std::string &error)
     return Promote(staging, target, error);
 }
 
-bool InstallModel(const ModelEntry &model, HANDLE archive, bool imported, std::string &error)
+bool InstallModel(const fs::path &root, const ModelEntry &model, HANDLE archive, bool imported, std::string &error)
 {
-    const fs::path target = local_asr::ModelDirectory(model);
+    const fs::path target = local_asr::ModelDirectory(root, model);
     const fs::path staging = StagingFor(target);
     if (!ResetStaging(staging, error))
         return false;
@@ -392,23 +401,23 @@ bool InstallModel(const ModelEntry &model, HANDLE archive, bool imported, std::s
     return Promote(staging, target, error);
 }
 
-bool Install(const Task &task, HANDLE file, bool imported, std::string &error)
+bool Install(const fs::path &root, const Task &task, HANDLE file, bool imported, std::string &error)
 {
     bool installed = false;
     fs::path target;
     switch (task.component)
     {
     case Component::Runtime:
-        target = local_asr::RuntimeDirectory();
-        installed = InstallRuntime(file, error);
+        target = local_asr::RuntimeDirectory(root);
+        installed = InstallRuntime(root, file, error);
         break;
     case Component::Vad:
-        target = local_asr::VadDirectory();
-        installed = InstallVad(file, error);
+        target = local_asr::VadDirectory(root);
+        installed = InstallVad(root, file, error);
         break;
     case Component::Model:
-        target = local_asr::ModelDirectory(*task.model);
-        installed = InstallModel(*task.model, file, imported, error);
+        target = local_asr::ModelDirectory(root, *task.model);
+        installed = InstallModel(root, *task.model, file, imported, error);
         break;
     }
     if (!installed)
@@ -420,14 +429,14 @@ bool Install(const Task &task, HANDLE file, bool imported, std::string &error)
     return installed;
 }
 
-std::vector<Task> MissingComponents(const ModelEntry &model)
+std::vector<Task> MissingComponents(const fs::path &root, const ModelEntry &model)
 {
     std::vector<Task> tasks;
-    if (!local_asr::RuntimeInstalled())
+    if (!local_asr::RuntimeInstalled(root))
         tasks.push_back({Component::Runtime, &local_asr::RuntimeArchive(), nullptr});
-    if (local_asr::NeedsVad(model) && !local_asr::VadInstalled())
+    if (local_asr::NeedsVad(model) && !local_asr::VadInstalled(root))
         tasks.push_back({Component::Vad, &local_asr::VadModel(), nullptr});
-    if (!local_asr::ModelFilesInstalled(model))
+    if (!local_asr::ModelFilesInstalled(root, model))
         tasks.push_back({Component::Model, &model.archive, &model});
     return tasks;
 }
@@ -520,16 +529,16 @@ bool DownloadFile(const RemoteFile &file, const fs::path &destination,
     return true;
 }
 
-void DownloadThread(const ModelEntry *model)
+void DownloadThread(const ModelEntry *model, fs::path root)
 {
     const std::string id = model->id;
-    const std::vector<Task> tasks = MissingComponents(*model);
+    const std::vector<Task> tasks = MissingComponents(root, *model);
     long long total = 0;
     for (const Task &task : tasks)
         total += task.file->size;
     total = (std::max)(total, 1LL);
     std::error_code ec;
-    fs::create_directories(DownloadDirectory(), ec);
+    fs::create_directories(DownloadDirectory(root), ec);
     if (ec)
     {
         Finish(id, "无法创建模型目录");
@@ -541,25 +550,25 @@ void DownloadThread(const ModelEntry *model)
         std::string error;
         // 组件的压缩包 / 文件已经放在模型目录里（用户自己拷进来、或装第一个模型时随手放的）：校验通过就
         // 直接从本地装，不走网络。坏了（大小对但哈希不对）再退回下载。
-        const fs::path local = local_asr::InstalledArchiveFile(*task.file);
+        const fs::path local = local_asr::InstalledArchiveFile(root, *task.file);
         if (!local.empty())
         {
             Handle file(OpenLocked(local));
             if (file.valid() && Matches(file.get(), task.file->size, task.file->sha256))
             {
                 SetState(State::Extracting, 0);
-                if (Install(task, file.get(), true, error))
+                if (Install(root, task, file.get(), true, error))
                 {
                     done += task.file->size;
                     continue;
                 }
                 std::error_code cleanup;
-                fs::remove_all(DownloadDirectory(), cleanup);
+                fs::remove_all(DownloadDirectory(root), cleanup);
                 Finish(id, error.empty() ? "安装失败" : error);
                 return;
             }
         }
-        const fs::path part = DownloadDirectory() / (std::string(task.file->name) + ".part");
+        const fs::path part = DownloadDirectory(root) / (std::string(task.file->name) + ".part");
         SetState(State::Downloading, static_cast<int>(done * 100 / total));
         const bool downloaded = DownloadFile(
             *task.file, part,
@@ -578,23 +587,23 @@ void DownloadThread(const ModelEntry *model)
             else
             {
                 SetState(State::Extracting, 0);
-                installed = Install(task, file.get(), false, error);
+                installed = Install(root, task, file.get(), false, error);
             }
         }
         fs::remove(part, ec);
         if (!installed)
         {
-            fs::remove_all(DownloadDirectory(), ec);
+            fs::remove_all(DownloadDirectory(root), ec);
             Finish(id, error.empty() ? "安装失败" : error);
             return;
         }
         done += task.file->size;
     }
-    fs::remove_all(DownloadDirectory(), ec);
+    fs::remove_all(DownloadDirectory(root), ec);
     Finish(id, {});
 }
 
-void ImportThread(std::string id, fs::path source)
+void ImportThread(std::string id, fs::path root, fs::path source)
 {
     Handle file(OpenLocked(source));
     if (!file.valid())
@@ -621,7 +630,7 @@ void ImportThread(std::string id, fs::path source)
             continue;
         SetState(State::Extracting, 0);
         std::string error;
-        if (!Install(task, file.get(), true, error))
+        if (!Install(root, task, file.get(), true, error))
         {
             Finish(id, error);
             return;
@@ -633,7 +642,7 @@ void ImportThread(std::string id, fs::path source)
 }
 
 // 占用单槽。已在为同一 id 下载时 satisfied 置 true。
-bool Claim(const std::string &id, State state, bool &satisfied)
+bool Claim(const std::string &id, State state, const fs::path &root, bool &satisfied)
 {
     satisfied = false;
     std::lock_guard lock(g_mutex);
@@ -645,18 +654,19 @@ bool Claim(const std::string &id, State state, bool &satisfied)
     g_state = state;
     g_progress = 0;
     g_active_id = id;
+    g_active_root = root;
     g_errors.erase(id);
     return true;
 }
 
-std::string MissingDetail(const ModelEntry &model)
+std::string MissingDetail(const fs::path &root, const ModelEntry &model)
 {
     std::vector<std::string> missing;
-    if (!local_asr::ModelFilesInstalled(model))
+    if (!local_asr::ModelFilesInstalled(root, model))
         missing.push_back("模型");
-    if (!local_asr::RuntimeInstalled())
+    if (!local_asr::RuntimeInstalled(root))
         missing.push_back("运行库");
-    if (local_asr::NeedsVad(model) && !local_asr::VadInstalled())
+    if (local_asr::NeedsVad(model) && !local_asr::VadInstalled(root))
         missing.push_back("断句模型 silero_vad");
     // 全缺就是「未下载」，不必列。
     if (missing.size() == (local_asr::NeedsVad(model) ? 3u : 2u))
@@ -877,25 +887,29 @@ void ImportSpeakerThread(std::string id, fs::path root, fs::path source)
 
 } // namespace
 
-std::map<std::string, ModelStatus> GetStatuses()
+std::map<std::string, ModelStatus> GetStatuses(const fs::path &root)
 {
     std::map<std::string, ModelStatus> statuses;
     State state;
     std::string active;
+    fs::path active_root;
     int progress;
     std::map<std::string, std::string> errors;
     {
         std::lock_guard lock(g_mutex);
         state = g_state;
         active = g_active_id;
+        active_root = g_active_root;
         progress = g_progress;
         errors = g_errors;
     }
+    // 任务进行中的状态只显示在它实际写入的那个目录上（会议纪要目录与语音输入目录可能不同）。
+    const bool busy_here = state != State::Idle && SameRoot(root, active_root);
     for (const ModelEntry &model : local_asr::Catalog())
     {
         ModelStatus status;
-        status.model_installed = local_asr::ModelFilesInstalled(model);
-        if (state != State::Idle && active == model.id)
+        status.model_installed = local_asr::ModelFilesInstalled(root, model);
+        if (busy_here && active == model.id)
         {
             status.state = state == State::Downloading  ? "downloading"
                            : state == State::Extracting ? "extracting"
@@ -907,12 +921,12 @@ std::map<std::string, ModelStatus> GetStatuses()
             status.state = "error";
             status.error = found->second;
         }
-        else if (local_asr::ModelReady(model))
+        else if (local_asr::ModelReady(root, model))
         {
             status.state = "ready";
             status.progress = 100;
         }
-        else if (!local_asr::InstalledModelArchiveFile(model).empty())
+        else if (!local_asr::InstalledModelArchiveFile(root, model).empty())
         {
             // 没解压的压缩包就放在模型目录里：显示「已找到压缩包」，给一个「安装」按钮走导入 / 解压流程。
             status.state = "archive";
@@ -920,27 +934,27 @@ std::map<std::string, ModelStatus> GetStatuses()
         else
         {
             status.state = "absent";
-            status.detail = MissingDetail(model);
+            status.detail = MissingDetail(root, model);
         }
         statuses[model.id] = std::move(status);
     }
 
     // 用户自己放进目录的自定义模型（custom:<目录名>）。每次看磁盘：目录增删，列表跟着变。
-    for (const local_asr::ModelEntry *custom : local_asr::DiscoverCustomModels())
+    for (const local_asr::ModelEntry *custom : local_asr::DiscoverCustomModels(root))
     {
         ModelStatus status;
-        status.model_installed = local_asr::ModelFilesInstalled(*custom);
+        status.model_installed = local_asr::ModelFilesInstalled(root, *custom);
         if (const auto found = errors.find(custom->id); found != errors.end())
         {
             status.state = "error";
             status.error = found->second;
         }
-        else if (local_asr::HasLoadCrashMarker(*custom))
+        else if (local_asr::HasLoadCrashMarker(root, *custom))
         {
             // 上次加载它导致进程异常退出：不再自动加载，设置页提示用户处理。
             status.state = "crashed";
         }
-        else if (local_asr::ModelReady(*custom))
+        else if (local_asr::ModelReady(root, *custom))
         {
             status.state = "ready";
             status.progress = 100;
@@ -949,11 +963,16 @@ std::map<std::string, ModelStatus> GetStatuses()
         {
             // 模型文件在，但共用的运行库 / 断句模型还没装：先下载一个内置模型把它们带上。
             status.state = "absent";
-            status.detail = MissingDetail(*custom);
+            status.detail = MissingDetail(root, *custom);
         }
         statuses[custom->id] = std::move(status);
     }
     return statuses;
+}
+
+std::map<std::string, ModelStatus> GetStatuses()
+{
+    return GetStatuses(local_asr::Root());
 }
 
 bool IsBusy()
@@ -968,32 +987,42 @@ void ClearErrors()
     g_errors.clear();
 }
 
-bool StartDownload(const std::string &model_id)
+bool StartDownload(const std::filesystem::path &root, const std::string &model_id)
 {
-    const ModelEntry *model = local_asr::FindModel(model_id);
+    const ModelEntry *model = local_asr::FindModel(root, model_id);
     if (!model)
         return false;
-    if (local_asr::ModelReady(*model))
+    if (local_asr::ModelReady(root, *model))
         return true;
     bool satisfied = false;
-    if (!Claim(model_id, State::Downloading, satisfied))
+    if (!Claim(model_id, State::Downloading, root, satisfied))
         return satisfied;
-    std::thread(DownloadThread, model).detach();
+    std::thread(DownloadThread, model, root).detach();
     return true;
 }
 
-bool Import(const std::string &model_id, const std::filesystem::path &source)
+bool StartDownload(const std::string &model_id)
 {
-    if (!local_asr::FindModel(model_id))
+    return StartDownload(local_asr::Root(), model_id);
+}
+
+bool Import(const std::filesystem::path &root, const std::string &model_id, const std::filesystem::path &source)
+{
+    if (!local_asr::FindModel(root, model_id))
         return false;
     std::error_code ec;
     if (!fs::is_regular_file(source, ec) || ec)
         return false;
     bool satisfied = false;
-    if (!Claim(model_id, State::Importing, satisfied))
+    if (!Claim(model_id, State::Importing, root, satisfied))
         return false;
-    std::thread(ImportThread, model_id, source).detach();
+    std::thread(ImportThread, model_id, root, source).detach();
     return true;
+}
+
+bool Import(const std::string &model_id, const std::filesystem::path &source)
+{
+    return Import(local_asr::Root(), model_id, source);
 }
 
 std::filesystem::path PromptForFile(HWND owner)
@@ -1028,9 +1057,9 @@ std::filesystem::path PromptForFile(HWND owner)
     return selected;
 }
 
-bool Delete(const std::string &model_id)
+bool Delete(const std::filesystem::path &root, const std::string &model_id)
 {
-    const ModelEntry *model = local_asr::FindModel(model_id);
+    const ModelEntry *model = local_asr::FindModel(root, model_id);
     if (!model)
         return false;
     {
@@ -1039,13 +1068,18 @@ bool Delete(const std::string &model_id)
             return false;
         g_errors.erase(model_id);
     }
-    const fs::path directory = local_asr::ModelDirectory(*model);
+    const fs::path directory = local_asr::ModelDirectory(root, *model);
     std::error_code ec;
     fs::remove(directory / local_asr::kInstalledMarker, ec);
     fs::remove_all(directory, ec);
     fs::remove_all(StagingFor(directory), ec);
     // 安装状态看的是磁盘上的模型文件：有文件被占用删不掉时，它仍然算装着。
-    return !local_asr::ModelFilesInstalled(*model);
+    return !local_asr::ModelFilesInstalled(root, *model);
+}
+
+bool Delete(const std::string &model_id)
+{
+    return Delete(local_asr::Root(), model_id);
 }
 
 ModelStatus SpeakerStatus(const std::filesystem::path &root)
@@ -1053,18 +1087,20 @@ ModelStatus SpeakerStatus(const std::filesystem::path &root)
     ModelStatus status;
     State state;
     std::string active;
+    fs::path active_root;
     int progress;
     std::map<std::string, std::string> errors;
     {
         std::lock_guard lock(g_mutex);
         state = g_state;
         active = g_active_id;
+        active_root = g_active_root;
         progress = g_progress;
         errors = g_errors;
     }
     const std::string id = local_asr::kSpeakerModelId;
     status.model_installed = local_asr::SpeakerModelInstalled(root);
-    if (state != State::Idle && active == id)
+    if (state != State::Idle && active == id && SameRoot(root, active_root))
     {
         status.state = state == State::Downloading  ? "downloading"
                        : state == State::Extracting ? "extracting"
@@ -1102,7 +1138,7 @@ bool StartSpeakerDownload(const std::filesystem::path &root)
     if (local_asr::SpeakerModelInstalled(root))
         return true;
     bool satisfied = false;
-    if (!Claim(local_asr::kSpeakerModelId, State::Downloading, satisfied))
+    if (!Claim(local_asr::kSpeakerModelId, State::Downloading, root, satisfied))
         return satisfied;
     std::thread(DownloadSpeakerThread, root).detach();
     return true;
@@ -1114,7 +1150,7 @@ bool ImportSpeaker(const std::filesystem::path &root, const std::filesystem::pat
     if (root.empty() || !fs::is_regular_file(source, ec) || ec)
         return false;
     bool satisfied = false;
-    if (!Claim(local_asr::kSpeakerModelId, State::Importing, satisfied))
+    if (!Claim(local_asr::kSpeakerModelId, State::Importing, root, satisfied))
         return false;
     std::thread(ImportSpeakerThread, std::string(local_asr::kSpeakerModelId), root, source).detach();
     return true;
