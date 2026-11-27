@@ -245,6 +245,8 @@ std::string g_theme_voice = "follow";
 // across file I/O or IPC: a hook that blocks on a cross-process wait would stall typing system-wide.
 std::shared_mutex g_voice_input_mutex;
 VoiceInputConfig g_voice_input; // guarded by g_voice_input_mutex
+std::shared_mutex g_meeting_minutes_mutex;
+MeetingMinutesConfig g_meeting_minutes; // guarded by g_meeting_minutes_mutex
 } // namespace ime_config_detail
 
 namespace
@@ -931,6 +933,33 @@ bool LoadImeConfig()
             voice.commit_mode = "tsf";
         }
         PublishVoiceInput(std::move(voice));
+        {
+            // [meeting_minutes]：会议纪要。非法值回落默认，解析不出来的快捷键当「没设」。
+            MeetingMinutesConfig meeting;
+            meeting.capture_sources = tbl["meeting_minutes"]["capture_sources"].value_or(std::string("both"));
+            if (meeting.capture_sources != "both" && meeting.capture_sources != "mic" &&
+                meeting.capture_sources != "system")
+                meeting.capture_sources = "both";
+            meeting.model_dir =
+                NormalizeVoiceModelDirectory(tbl["meeting_minutes"]["model_dir"].value_or(std::string()));
+            meeting.model = tbl["meeting_minutes"]["model"].value_or(std::string());
+            meeting.speaker_separation = tbl["meeting_minutes"]["speaker_separation"].value_or(true);
+            meeting.transcribe_while_recording = tbl["meeting_minutes"]["transcribe_while_recording"].value_or(true);
+            meeting.ai_summary = tbl["meeting_minutes"]["ai_summary"].value_or(false);
+            meeting.summary_model = tbl["meeting_minutes"]["summary_model"].value_or(std::string());
+            meeting.summary_prompt = tbl["meeting_minutes"]["summary_prompt"].value_or(std::string());
+            meeting.output_dir =
+                NormalizeVoiceModelDirectory(tbl["meeting_minutes"]["output_dir"].value_or(std::string()));
+            meeting.file_format = tbl["meeting_minutes"]["file_format"].value_or(std::string("txt"));
+            if (meeting.file_format != "txt" && meeting.file_format != "md")
+                meeting.file_format = "txt";
+            meeting.keep_audio = tbl["meeting_minutes"]["keep_audio"].value_or(false);
+            meeting.hotkey = tbl["meeting_minutes"]["hotkey"].value_or(std::string());
+            if (!meeting.hotkey.empty() && !VoiceHotkeyChord::Parse(meeting.hotkey).has_value())
+                meeting.hotkey.clear();
+            std::unique_lock<std::shared_mutex> meeting_lock(g_meeting_minutes_mutex);
+            g_meeting_minutes = std::move(meeting);
+        }
         g_ai_assistant.enabled = tbl["ai_assistant"]["enabled"].value_or(false);
         // 服务商只有 openai / claude。旧配置里别的 id（deepseek、jev、自建服务商……）一律按 openai 处理。
         const std::string stored_ai_provider = tbl["ai_assistant"]["provider"].value_or(std::string());

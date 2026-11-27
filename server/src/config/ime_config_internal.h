@@ -265,6 +265,9 @@ extern std::string g_theme_handwriting;
 extern std::string g_theme_voice;
 extern std::shared_mutex g_voice_input_mutex;
 extern VoiceInputConfig g_voice_input;
+// 会议纪要配置，和 g_voice_input 一样被 IPC worker 线程改写、被纪要服务 / 采集线程读取，走同一把锁。
+extern std::shared_mutex g_meeting_minutes_mutex;
+extern MeetingMinutesConfig g_meeting_minutes;
 extern AiAssistantConfig g_ai_assistant;
 // config.toml 里 [general] candidate_translations 当前的值：加载时读出，SyncCandidateRowCommitChords 写入后更新。
 extern bool g_candidate_row_commit_chords;
