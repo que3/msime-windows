@@ -139,7 +139,7 @@ struct Task
     uint64_t activation_epoch = 0;
     std::chrono::steady_clock::time_point enqueued_at{};
     uint64_t enqueue_sequence = 0;
-    std::string ai_candidate;
+    std::vector<std::string> ai_candidates;
     std::string ai_identity;
     uint64_t ai_generation = 0;
     std::optional<metasequoia::OnlineQuery> online_query;
@@ -369,7 +369,8 @@ void WorkerThread()
             task.type == TaskType::UiDeleteCandidate || task.type == TaskType::UiFixCandidatePosition ||
             task.type == TaskType::UiClearCandidatePosition || task.type == TaskType::UiPageUp ||
             task.type == TaskType::UiPageDown || task.type == TaskType::UiCommitCandidateAt ||
-            task.type == TaskType::UiExpandCandidates || task.type == TaskType::UiDictionaryPreeditLookup;
+            task.type == TaskType::UiExpandCandidates || task.type == TaskType::UiDictionaryPreeditLookup ||
+            task.type == TaskType::UiCommitAiRowItem;
         if (candidateUiAction && !CandidateUiOwnerIsCurrent({task.client_id, task.activation_epoch}))
         {
             // The page was hidden or replaced after the click was posted.
@@ -527,8 +528,14 @@ void WorkerThread()
             break;
         }
 
-        case TaskType::ApplyAiCandidate: {
-            ApplyAiCandidate(task.ai_candidate, task.ai_identity, task.ai_generation, task.online_query);
+        case TaskType::ApplyAiRow: {
+            ApplyAiRow(task.ai_candidates, task.ai_identity, task.ai_generation, task.online_query);
+            break;
+        }
+
+        case TaskType::UiCommitAiRowItem: {
+            CommitAiRowItemFromUi(task.candidate_absolute_index, task.candidate_expected_text, task.client_id,
+                                  task.activation_epoch);
             break;
         }
 
@@ -1025,7 +1032,7 @@ void WorkerThread()
             // Global::candidate_ui.items 是按键时那份副本，重查后必须重新组页才看得到新的
             // 整句候选；只刷新页面会把旧列表再发一遍。与 ApplyRescoredOrder 共用同一段。
             // 首屏变了才请求重画，没变则不动界面。
-            (void)RequeryCandidatesPreservingOnline(owner);
+            (void)RequeryCandidates(owner);
             break;
         }
         }
@@ -1069,7 +1076,7 @@ void EnqueueRescoredCandidates()
     pipe_queueCv.notify_one();
 }
 
-void EnqueueAiCandidate(const std::string &candidate, const std::string &identity, uint64_t generation)
+void EnqueueAiSuggestions(const std::vector<std::string> &candidates, const std::string &identity, uint64_t generation)
 {
     const AsyncRequestOrigin origin = FindAiRequestOrigin(identity, generation);
     if (origin.client_id == 0 || origin.activation_epoch == 0)
@@ -1077,8 +1084,8 @@ void EnqueueAiCandidate(const std::string &candidate, const std::string &identit
     {
         std::lock_guard lock(queueMutex);
         Task task;
-        task.type = TaskType::ApplyAiCandidate;
-        task.ai_candidate = candidate;
+        task.type = TaskType::ApplyAiRow;
+        task.ai_candidates = candidates;
         task.ai_identity = identity;
         task.ai_generation = generation;
         task.online_query = origin.engine_query;
@@ -1519,6 +1526,30 @@ void EnqueueCandidateUiCommitAt(int absolute_index, std::wstring expected_text)
         task.client_id = owner.client_id;
         task.activation_epoch = owner.activation_epoch;
         task.candidate_absolute_index = absolute_index;
+        task.candidate_expected_text = std::move(expected_text);
+        PushTaskLocked(std::move(task));
+    }
+    pipe_queueCv.notify_one();
+}
+
+void EnqueueAiRowCommit(int index, std::wstring expected_text)
+{
+    if (!pipe_running || index < 0 || expected_text.empty())
+    {
+        return;
+    }
+    const FanyImeIpc::CandidateUiOwner owner = SnapshotCandidateUiOwner();
+    if (!owner)
+    {
+        return;
+    }
+    {
+        std::lock_guard lock(queueMutex);
+        Task task;
+        task.type = TaskType::UiCommitAiRowItem;
+        task.client_id = owner.client_id;
+        task.activation_epoch = owner.activation_epoch;
+        task.candidate_absolute_index = index;
         task.candidate_expected_text = std::move(expected_text);
         PushTaskLocked(std::move(task));
     }

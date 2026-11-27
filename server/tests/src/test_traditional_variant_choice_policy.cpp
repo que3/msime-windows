@@ -426,25 +426,6 @@ TEST_CASE(variant_choice_expansion_looks_up_each_expanded_candidate_that_has_a_k
                           {"tai'wan", "台湾"}, {"tai", "太"}, {"tai'wan'ren", "台湾人"}}));
 }
 
-// AI 候选带全拼键也不查记录，同样带键的词库候选照查。
-TEST_CASE(variant_choice_expansion_does_not_look_up_ai_candidates)
-{
-    const test::TableTraditionalSpellingIndex spellings({{"台湾", {"臺灣", "臺灣", "台灣"}}});
-    const auto expand_counting_lookups = [&](CandidateSource source) {
-        int lookups = 0;
-        const auto expanded = FanyImeIpc::ExpandTraditionalVariants(
-            {WordItem("tai'wan", "台湾", 100, source, "tai'wan")}, spellings, FanyImeIpc::TraditionalRegion::Taiwan,
-            [&lookups](const std::string &, const std::string &) -> std::optional<std::string> {
-                ++lookups;
-                return std::string("台灣");
-            });
-        REQUIRE(!expanded.empty());
-        return std::make_pair(lookups, expanded.front().output_text);
-    };
-    REQUIRE(expand_counting_lookups(CandidateSource::AiSuggestion) == std::make_pair(0, std::string("臺灣")));
-    REQUIRE(expand_counting_lookups(CandidateSource::Database) == std::make_pair(1, std::string("台灣")));
-}
-
 // 没有持有函数的查询函数（{}、nullptr）按没有记录处理：结果与 NoRememberedSpellings() 相同，不抛异常。
 // 候选带全拼键，展开确实会走到查记录那一步。
 TEST_CASE(variant_choice_expansion_treats_an_empty_lookup_as_no_records)

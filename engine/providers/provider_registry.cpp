@@ -52,12 +52,6 @@ int ProviderRegistry::delete_by_pinyin_and_word(SchemeType scheme_type, std::str
     return resolve(scheme_type).delete_by_pinyin_and_word(scheme_type, std::move(pinyin), std::move(word));
 }
 
-int ProviderRegistry::cache_dynamic_candidate(SchemeType scheme_type, const std::string &pinyin,
-                                              const std::string &word, CandidateSource source)
-{
-    return resolve(scheme_type).cache_dynamic_candidate(scheme_type, pinyin, word, source);
-}
-
 std::optional<WordItem> ProviderRegistry::find_candidate(SchemeType scheme_type, const std::string &key,
                                                          const std::string &value)
 {
@@ -73,10 +67,4 @@ bool ProviderRegistry::can_expand_initial_candidates(const QueryRequest &request
 bool ProviderRegistry::expand_initial_candidates(const QueryRequest &request, std::vector<WordItem> &candidates)
 {
     return pinyin_provider_.expand_initial_candidates(request, candidates);
-}
-
-int ProviderRegistry::cache_dynamic_candidate_for_request(const QueryRequest &request, const std::string &word,
-                                                          CandidateSource source)
-{
-    return resolve(request.scheme).cache_dynamic_candidate_for_request(request, word, source);
 }

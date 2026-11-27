@@ -8,6 +8,7 @@
 #include <curl/curl.h>
 #include <Windows.h>
 #include <fmt/format.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -38,7 +39,7 @@ std::string LoggableEndpoint(const std::string &endpoint)
     return endpoint.substr(0, endpoint.find_first_of("?#"));
 }
 
-std::string Fetch(const AiAssistant::Request &request, uint64_t generation)
+std::vector<std::string> Fetch(const AiAssistant::Request &request, uint64_t generation)
 {
     const auto &config = request.config;
     // 没开总开关、地址或模型没填时不联网，见 ShouldRequest。
@@ -70,7 +71,12 @@ std::string Fetch(const AiAssistant::Request &request, uint64_t generation)
     }
     if (!g_running || g_generation.load() != generation)
         return {};
-    return reply.candidate;
+    // 解析侧最多留 kMaxReplyCandidates 条；这里再按用户设的候选数量截断，多给的不显示也不进缓存。
+    const std::size_t limit = static_cast<std::size_t>(
+        std::clamp(config.candidate_limit, AiAssistant::kMinCandidateLimit, AiAssistant::kMaxCandidateLimit));
+    if (reply.candidates.size() > limit)
+        reply.candidates.resize(limit);
+    return std::move(reply.candidates);
 }
 
 // observed 从 Start 时的代数开始：上一轮 Stop 之前留下的输入不属于这个 Worker。
@@ -107,22 +113,22 @@ void WorkerLoop(uint64_t observed)
         lock.unlock();
         if (request.identity.empty())
             continue;
-        const std::string candidate = Fetch(request, observed);
+        const std::vector<std::string> candidates = Fetch(request, observed);
 #if defined(MSIME_AI_ASSISTANT_TEST)
         if (g_after_fetch_hook)
-            g_after_fetch_hook(candidate);
+            g_after_fetch_hook(candidates.empty() ? std::string() : candidates.front());
 #endif
-        if (!candidate.empty() && g_callback)
+        if (!candidates.empty() && g_callback)
         {
             {
                 // 过期的结果不进缓存。回调之后代数仍可能变化，消费方按 observed 自行过滤。
                 std::lock_guard cache_lock(g_mutex);
                 if (!g_running || g_generation.load() != observed)
                     continue;
-                g_candidate_cache.Store(AiAssistant::detail::BuildSuggestionCacheKey(request), candidate);
+                g_candidate_cache.Store(AiAssistant::detail::BuildSuggestionCacheKey(request), candidates);
             }
             (void)0;
-            g_callback(candidate, request.identity, observed);
+            g_callback(candidates, request.identity, observed);
         }
     }
 }

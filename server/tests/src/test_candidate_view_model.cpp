@@ -37,7 +37,7 @@ TEST_CASE(candidate_view_signatures_follow_every_visible_field)
     REQUIRE(CandidateFrameSignature(L"xiao", {annotated}, 10, 20, page) != base_frame);
 
     CandidateViewItem badged = item;
-    badged.badge = AiSuggestionBadge("robot");
+    badged.badge = " [Trigram]";
     REQUIRE(CandidatePageSignature({badged}) != base_signature);
     REQUIRE(CandidateFrameSignature(L"xiao", {badged}, 10, 20, page) != base_frame);
 
@@ -151,40 +151,32 @@ TEST_CASE(fixed_position_candidates_get_pin_badge_visible_in_both_backends)
     REQUIRE_EQ(CandidateViewHtml(plain), std::string("世界"));
 }
 
-TEST_CASE(ai_suggestion_badge_switches_between_robot_and_whale)
+// AI 行行首的徽标跟随 appearance.candidate_ai_badge_style。
+TEST_CASE(ai_row_badge_glyph_switches_between_robot_and_whale)
 {
-    // 出厂默认是 🤖：与改动前的硬编码值逐字节一致，升级不改变默认观感。
-    REQUIRE_EQ(AiSuggestionBadge("robot"), std::string(" \xF0\x9F\xA4\x96"));
-    REQUIRE_EQ(AiSuggestionBadge("whale"), std::string(" \xF0\x9F\x90\xB3"));
+    // 出厂默认是 🤖，可切到 🐳。
+    REQUIRE_EQ(std::string(AiSuggestionBadgeGlyph("robot")), std::string("\xF0\x9F\xA4\x96"));
+    REQUIRE_EQ(std::string(AiSuggestionBadgeGlyph("whale")), std::string("\xF0\x9F\x90\xB3"));
 
-    // 映射表同时是配置层白名单：已知样式有各自的字形，未知样式没有。
-    REQUIRE(AiSuggestionBadgeGlyph("robot") != nullptr);
-    REQUIRE(AiSuggestionBadgeGlyph("whale") != nullptr);
+    // 映射表同时是配置层白名单：已知样式有各自的字形，未知样式没有（调用方按出厂默认处理）。
     REQUIRE(AiSuggestionBadgeGlyph("") == nullptr);
     REQUIRE(AiSuggestionBadgeGlyph("smiley") == nullptr);
+}
 
-    // 未列入白名单的样式按出厂默认处理，手改 TOML 写错也不会让 AI 候选失去来源标识。
-    REQUIRE_EQ(AiSuggestionBadge(""), AiSuggestionBadge("robot"));
-    REQUIRE_EQ(AiSuggestionBadge("smiley"), AiSuggestionBadge("robot"));
-
-    // 徽标经既有 badge 通道渲染进词条文本，两种样式在两个后端都可见。
-    CandidateViewItem whale;
-    whale.text = "联想";
-    whale.badge = AiSuggestionBadge("whale");
-    REQUIRE_EQ(whale.badge, std::string(" \xF0\x9F\x90\xB3"));
-    REQUIRE_EQ(CandidateViewHtml(whale), std::string("联想 \xF0\x9F\x90\xB3"));
-
-    CandidateViewItem robot;
-    robot.text = "联想";
-    robot.badge = AiSuggestionBadge("robot");
-    REQUIRE_EQ(robot.badge, std::string(" \xF0\x9F\xA4\x96"));
-    REQUIRE_EQ(CandidateViewHtml(robot), std::string("联想 \xF0\x9F\xA4\x96"));
-
-    // AI 徽标是覆盖而非追加：同一词条既固定又是 AI 候选时，两个徽标并存且各占一段。
-    CandidateViewItem both;
-    both.text = "联想";
-    both.fixed_position = true;
-    both.badge = AiSuggestionBadge("whale");
-    ApplyFixedPositionBadge(both, true, "paperclip");
-    REQUIRE_EQ(both.badge, std::string(" \xF0\x9F\x90\xB3 \xF0\x9F\x93\x8E"));
+// 候选下方的第二行（AI 行）不在 page_views 里，帧签名靠 secondary_row 才看得出它来了、换了焦点或走了。
+TEST_CASE(candidate_frame_signature_includes_the_secondary_row)
+{
+    CandidateViewItem item;
+    item.text = "candidate";
+    const std::vector<CandidateViewItem> views{item};
+    CandidateFramePageState page{0, 0, false, true};
+    const auto without_row = CandidateFrameSignature(L"preedit", views, 10, 20, page);
+    page.secondary_row = "3f6:nihao";
+    const auto with_row = CandidateFrameSignature(L"preedit", views, 10, 20, page);
+    REQUIRE(with_row != without_row);
+    REQUIRE_EQ(CandidateFrameSignature(L"preedit", views, 10, 20, page), with_row);
+    page.secondary_row = "3F6:nihao";
+    REQUIRE(CandidateFrameSignature(L"preedit", views, 10, 20, page) != with_row);
+    page.secondary_row.clear();
+    REQUIRE_EQ(CandidateFrameSignature(L"preedit", views, 10, 20, page), without_row);
 }

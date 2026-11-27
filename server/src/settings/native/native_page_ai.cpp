@@ -414,8 +414,18 @@ struct AiPage : std::enable_shared_from_this<AiPage>
             ClearFeedback(false);
         });
         auto limitField = std::make_shared<Field>(L"候选数量", limit);
-        limitField->Add(MakeDescription(L"每次输入最多生成几个候选，范围 1-10。"));
+        limitField->Add(MakeDescription(L"每次输入最多要几条建议，范围 1-10；AI 行最多显示 9 条（数字键只有 1-9）。"));
         grid->Add(limitField);
+
+        // AI 建议显示在候选下方单独的一行里，不占候选的位置；这里选用键盘怎么选它。
+        auto rowSelect = BindDropdown(context, "ai_assistant.row_select_mode",
+                                      Options({{"tab", L"Tab 切换"}, {"ctrl", L"Ctrl+Enter / Ctrl+数字"}}));
+        rowSelect->SetHeight(40.0f);
+        auto rowSelectField = std::make_shared<Field>(L"AI 行的选择方式", rowSelect);
+        rowSelectField->Add(MakeDescription(
+            L"AI 建议显示在候选下方单独一行。Tab 切换：这一行出现后按 Tab 切过去，数字键、空格选词，再按 Tab 返回。"
+            L"Ctrl+Enter / Ctrl+数字：直接选第一条 / 第 N 条，候选窗显示期间这两组按键归输入法。鼠标点击随时可选。"));
+        grid->Add(rowSelectField);
 
         auto jsonMode = BindDropdown(context, "ai_assistant.json_mode",
                                      Options({{"auto", L"自动"}, {"force", L"强制 JSON"}, {"off", L"关闭"}}));

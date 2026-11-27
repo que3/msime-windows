@@ -376,3 +376,45 @@ TEST_CASE(candidate_pages_pointer_commit_never_waits)
     REQUIRE(choice->item.word == "跑通");
     REQUIRE(!choice->waited);
 }
+
+// 候选窗的 AI 行晚到时候选本身一个不动：用户正指着这一页（锁定）或刚做过别的操作（阻挡）时，普通的异步结果
+// 被拦下，带着同样候选、只多了 AI 行的那一页照样画出来；候选有任何不同（换词、翻页、换高亮、别的输入）仍被拦下。
+TEST_CASE(candidate_pages_ai_row_update_passes_a_latch_only_when_the_candidates_are_unchanged)
+{
+    FakeSurface surface;
+    auto pages = MakePages(surface);
+    const auto with_ai_row = [](CandidatePage page) {
+        auto snapshot = std::make_shared<Global::CandidatePageSnapshot>(*page.snapshot);
+        snapshot->ai_row_words = {L"AI"};
+        snapshot->ai_row_serial = 7;
+        page.snapshot = std::move(snapshot);
+        return page;
+    };
+
+    pages->Show(MakePage("photon", {"跑通", "炮筒"}));
+    pages->Painted(1, true);
+    pages->Gesture(1);
+    REQUIRE(!pages->Update(with_ai_row(MakePage("photon", {"跑通", "炮筒"}))));
+    REQUIRE(pages->UpdateKeepingCandidates(with_ai_row(MakePage("photon", {"跑通", "炮筒"}))));
+    REQUIRE(surface.show_count == 2);
+    REQUIRE(surface.last.snapshot->ai_row_serial == 7);
+
+    REQUIRE(!pages->UpdateKeepingCandidates(with_ai_row(MakePage("photon", {"炮筒", "跑通"}))));
+    REQUIRE(!pages->UpdateKeepingCandidates(with_ai_row(MakePage("photon", {"跑通", "炮筒"}, 1))));
+    REQUIRE(!pages->UpdateKeepingCandidates(with_ai_row(MakePage("photon", {"跑通", "炮筒"}, 0, 1))));
+    REQUIRE(!pages->UpdateKeepingCandidates(with_ai_row(MakePage("photo", {"跑通", "炮筒"}))));
+    REQUIRE(surface.show_count == 2);
+
+    // 锁定的那一页上的候选照旧能选到。
+    pages->Painted(2, true);
+    const auto choice = pages->CommitSlot(1);
+    REQUIRE(choice);
+    REQUIRE(choice->item.word == "炮筒");
+
+    // 选词后的阻挡同理；没有锁定也没有阻挡时它和 Update 一样直接画。
+    pages->BlockAsyncUpdates();
+    REQUIRE(pages->UpdateKeepingCandidates(MakePage("photon", {"跑通", "炮筒"})));
+    REQUIRE(!pages->UpdateKeepingCandidates(MakePage("photon", {"跑通"})));
+    pages->Show(MakePage("photons", {"跑通"}));
+    REQUIRE(pages->UpdateKeepingCandidates(MakePage("photons", {"炮筒"})));
+}

@@ -192,16 +192,17 @@ int run_test()
         require(public_candidates[index].word == expected_words[index],
                 "The public Session facade did not keep expressive candidates at the end.");
 
-    // The AI slot affects English only; all expressive candidates still follow the local list.
+    // The leading English candidate always follows the first local candidate, however long the
+    // local list is; the remaining English and all expressive candidates still follow the local list.
     metasequoia::CandidateQueries queries(metasequoia::RuntimePaths::legacy(), GetXiaoheShuangpinProfile());
-    const auto with_online = queries.mixed(
-        {WordItem("ni", "你", 200), WordItem("ni", "倪", 100), WordItem("ni", "ai", 0, CandidateSource::AiSuggestion)},
-        "ni", SchemeType::Quanpin, english_options, expressive_options, false, metasequoia::LocalInputMode::None);
-    const std::vector<std::string> expected_online{"你", "倪", "ai", "Ni", "Ninja", "😀", "😁", "(^_^)", "(T_T)"};
-    require(with_online.size() == expected_online.size(), "Online candidates changed mixed deduplication.");
-    for (std::size_t index = 0; index < expected_online.size(); ++index)
-        require(with_online[index].word == expected_online[index],
-                "An AI candidate moved expressive candidates ahead of local candidates.");
+    const auto longer_local = queries.mixed(
+        {WordItem("ni", "你", 200), WordItem("ni", "倪", 100), WordItem("ni", "拟", 50)}, "ni", SchemeType::Quanpin,
+        english_options, expressive_options, false, metasequoia::LocalInputMode::None);
+    const std::vector<std::string> expected_longer{"你", "Ni", "倪", "拟", "Ninja", "😀", "😁", "(^_^)", "(T_T)"};
+    require(longer_local.size() == expected_longer.size(), "A longer local list changed mixed deduplication.");
+    for (std::size_t index = 0; index < expected_longer.size(); ++index)
+        require(longer_local[index].word == expected_longer[index],
+                "A longer local list moved the mixed candidates away from their slots.");
 
     metasequoia::InputSession below_threshold(SchemeType::Quanpin);
     require(below_threshold.set_english_input_options(english_options),

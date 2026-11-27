@@ -189,9 +189,10 @@ int CALLBACK WinMain(_In_ HINSTANCE hInstance, _In_ HINSTANCE /*hPrevInstance*/,
         Sleep(INFINITE);
     }
 
-    AiAssistant::Start([](const std::string &candidate, const std::string &identity, uint64_t generation) {
-        FanyNamedPipe::EnqueueAiCandidate(candidate, identity, generation);
-    });
+    AiAssistant::Start(
+        [](const std::vector<std::string> &candidates, const std::string &identity, uint64_t generation) {
+            FanyNamedPipe::EnqueueAiSuggestions(candidates, identity, generation);
+        });
     // 神经整句重排：打分在引擎自己的后台线程上跑，算完通过这个回调回到任务队列，由队列去重查候选。
     // 不 Start 什么线程——没开这个开关的用户不会平白多一条。
     neural::RescoreWorker::instance().set_ready_callback([] { FanyNamedPipe::EnqueueRescoredCandidates(); });

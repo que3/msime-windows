@@ -266,6 +266,7 @@ AiAssistantMigration g_ai_assistant_migration;
 namespace ime_config_detail
 {
 AiAssistantConfig g_ai_assistant;
+bool g_candidate_row_commit_chords = false;
 std::mutex g_network_proxy_mutex;
 NetworkProxyConfig g_network_proxy;
 FrequencyAdjustmentConfig g_frequency_adjustment;
@@ -974,6 +975,10 @@ bool LoadImeConfig()
             ai_limit >= AiAssistant::kMinCandidateLimit && ai_limit <= AiAssistant::kMaxCandidateLimit
                 ? ai_limit
                 : AiAssistant::kDefaultCandidateLimit;
+        g_ai_assistant.row_select_mode = AiAssistant::NormalizeRowSelectMode(
+            tbl["ai_assistant"]["row_select_mode"].value_or(std::string(AiAssistant::kRowSelectTab)));
+        // 文件里 DLL 读的那个开关此刻的值（上面 NeutralizeRemovedFeatureConfig 已按本文件的内容校正过）。
+        g_candidate_row_commit_chords = tbl["general"]["candidate_translations"].value_or(false);
         g_ai_assistant.json_mode =
             AiAssistant::NormalizeJsonMode(tbl["ai_assistant"]["json_mode"].value_or(std::string("auto")));
         // prompt 键是「自定义一」的出厂内容：用户没改过自定义一时沿用它，改过之后它被清空。

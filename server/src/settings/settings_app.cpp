@@ -650,6 +650,7 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"models", ai.models},
             {"tokens", ai.tokens},
             {"candidate_limit", ai.candidate_limit},
+            {"row_select_mode", ai.row_select_mode},
             {"json_mode", ai.json_mode},
             {"prompt", ai.prompt},
             {"prompt_id", ai.prompt_id},

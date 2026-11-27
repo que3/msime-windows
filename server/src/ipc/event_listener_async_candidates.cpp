@@ -1,4 +1,4 @@
-// 异步候选结果回到任务线程后的合并：AI 联想、神经重排、专用英文，以及混输
+// 异步候选结果回到任务线程后的合并：神经重排、专用英文，以及混输
 // （英文、emoji、颜文字、日期时间）。
 #include "ipc/event_listener_internal.h"
 #include <Windows.h>
@@ -16,7 +16,6 @@
 #include "ipc/traditional_variant_expansion_policy.h"
 #include "global/globals.h"
 #include "engine/user_dictionary/user_dictionary_journal.h"
-#include "ai/ai_assistant.h"
 #include "english/english_ime.h"
 #include "config/ime_config.h"
 #include "mixed/mixed_candidates.h"
@@ -46,9 +45,8 @@ const std::string &MixedRowsInput()
 
 namespace FanyNamedPipe
 {
-bool RequeryCandidatesPreservingOnline(const FanyImeIpc::CandidateUiOwner &owner)
+bool RequeryCandidates(const FanyImeIpc::CandidateUiOwner &owner)
 {
-    const std::vector<WordItem> before = g_inputSession->get_candidates();
     const int live_page_size =
         Global::candidate_ui.page_size > 0 ? Global::candidate_ui.page_size : GetConfiguredCandidatePageSize();
     const size_t page_size = static_cast<size_t>((std::max)(live_page_size, 1));
@@ -57,24 +55,10 @@ bool RequeryCandidatesPreservingOnline(const FanyImeIpc::CandidateUiOwner &owner
         return std::vector<WordItem>(items.begin(), items.begin() + static_cast<std::ptrdiff_t>(count));
     };
     const std::vector<WordItem> before_page = first_page(Global::candidate_ui.items);
-    // AI 候选只活在 series cache 里，reset_cache 会把它一起清掉，而它的请求早已回来、不会
-    // 再发一次——不补回来，重查一落地它就从列表里消失了。重查不推进在线请求的 generation，
-    // 所以用当前的 online_query 原样回填即可；回填时若同一句已被整句候选占了，引擎自己会拒绝。
-    std::vector<WordItem> online_items;
-    std::copy_if(before.begin(), before.end(), std::back_inserter(online_items),
-                 [](const WordItem &item) { return item.source == CandidateSource::AiSuggestion; });
     // 只失效整句那层：逐前缀的词库查询和切分与重排无关，保持热缓存，下一键也不会变冷。
     // 不用 reset_cache——它自己会先冷算一遍候选，这里紧接着又算一遍。
     g_inputSession->reset_sentence_cache();
     g_inputSession->recompute_candidates();
-    if (!online_items.empty())
-    {
-        if (const auto query = g_inputSession->online_query())
-        {
-            for (const WordItem &item : online_items)
-                g_inputSession->apply_online_candidate(*query, item.word, item.source);
-        }
-    }
     // 首屏没变就不请求重画，但内部列表仍然要更新：用户马上翻页时读的是 ui.items，不能让他看到旧的后几页。
     PrepareCandidateList(owner.client_id, owner.activation_epoch);
     const std::vector<WordItem> after_page = first_page(Global::candidate_ui.items);
@@ -113,64 +97,12 @@ void ApplyRescoredOrder()
         }
         return;
     }
-    (void)RequeryCandidatesPreservingOnline(owner);
+    (void)RequeryCandidates(owner);
 }
 
 void ResetRescoreRequeryBudget()
 {
     g_rescore_requery_budget.Reset();
-}
-
-void ApplyAiCandidate(const std::string &candidate, const std::string &identity, uint64_t generation,
-                      const std::optional<metasequoia::OnlineQuery> &engine_query)
-{
-    if (!engine_query || FindAiRequestOrigin(identity, generation).client_id == 0)
-        return;
-    const bool enabled = GetConfiguredAiAssistant().enabled;
-    const bool has_session = static_cast<bool>(g_inputSession);
-    const bool non_pinyin = has_session && g_inputSession->current_scheme_type() != SchemeType::Quanpin &&
-                            g_inputSession->current_scheme_type() != SchemeType::Shuangpin;
-    const bool complete = has_session && g_inputSession->is_all_complete_pure_pinyin();
-    const bool helpcode_active = has_session && g_inputSession->has_active_helpcode();
-    const std::string current_identity = has_session ? g_inputSession->get_pinyin_segmentation() : std::string{};
-    if (!enabled || candidate.empty() || !has_session || non_pinyin || !complete || helpcode_active ||
-        GlobalIme::composition.creating_word.active || current_identity != identity || !CanMergeAsyncCandidates())
-    {
-        (void)0;
-        return;
-    }
-    auto &items = Global::candidate_ui.items;
-    const auto query = g_inputSession->get_cloud_query_state();
-    // 同一底词或同一种写法已经显示时，不删、不重插、不重置页码、不让引擎再缓存一次；
-    // 缓存命中后再次应用时才不会把翻页打乱。
-    if (!FanyImeIpc::ShouldInsertAsyncCandidate(items, identity, candidate, CandidateSource::AiSuggestion,
-                                                CandidateListSpellingSettings()))
-        return;
-
-    if (!g_inputSession->apply_online_candidate(*engine_query, candidate, CandidateSource::AiSuggestion))
-        return;
-    const auto &engine_candidates = g_inputSession->get_candidates();
-    const auto accepted = std::find_if(engine_candidates.begin(), engine_candidates.end(), [&](const WordItem &item) {
-        return item.word == candidate && item.source == CandidateSource::AiSuggestion;
-    });
-    if (accepted == engine_candidates.end())
-        return;
-
-    // Only replace prior AI rows when inserting a genuinely new suggestion text.
-    items.erase(std::remove_if(items.begin(), items.end(),
-                               [](const WordItem &item) { return item.source == CandidateSource::AiSuggestion; }),
-                items.end());
-    const size_t insert_index = std::min<size_t>(2, items.size());
-    items.insert(items.begin() + insert_index, WithFirstTraditionalSpelling(*accepted));
-    FanyImeIpc::NormalizeMixedCandidateOrder(items, 1, CurrentEnglishPlacement(items));
-    (void)0;
-    Global::ai_candidate = {true, candidate, query.committed_pinyin};
-    Global::candidate_ui.item_total_count = static_cast<int>(items.size());
-    Global::candidate_ui.page_index = 0;
-    Global::candidate_ui.select_first_on_page();
-    Global::candidate_ui.clear_page();
-    RefreshCandidatePageUiAsync();
-    PushUiLessCandidatesToOwner();
 }
 
 // 专用英文（英文状态、Shift+Y）的整页英文候选。中文里混进来的英文走 ApplyMixedCandidates。
@@ -196,7 +128,7 @@ void ApplyEnglishCandidates(std::vector<WordItem> candidates, const std::string 
     std::transform(context_input.begin(), context_input.end(), context_input.begin(),
                    [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
     user_dictionary::apply_fixed_positions(user_dictionary::default_user_db_path(), "english:" + context_input,
-                                           candidates, false, {}, false);
+                                           candidates, false);
     if (y_mode)
     {
         candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
@@ -318,8 +250,7 @@ void ApplyMixedCandidates(MixedCandidates::Result result, const std::string &inp
             // items 已按写法展开过，固定位置要作用在每组一项的列表上。
             ReorderCandidatesAsOneItemPerWord(items, [](std::vector<WordItem> &collapsed) {
                 user_dictionary::apply_fixed_positions(user_dictionary::default_user_db_path(),
-                                                       CurrentRankingContextKey(), collapsed, false, {},
-                                                       g_inputSession->has_active_helpcode());
+                                                       CurrentRankingContextKey(), collapsed, false);
             });
             for (size_t index = 1; index < english.size(); ++index)
                 items.push_back(std::move(english[index]));

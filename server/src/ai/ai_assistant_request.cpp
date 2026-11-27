@@ -7,9 +7,7 @@ namespace AiAssistant::detail
 {
 bool IsReady(const AiAssistantConfig &config)
 {
-    if (!config.enabled || config.model.empty())
-        return false;
-    return !ChatProtocol::NormalizeEndpoint(ChatProtocol::KindOfProvider(config.provider), config.endpoint).empty();
+    return IsUsable(config.enabled, config.provider, config.endpoint, config.model);
 }
 
 bool ShouldRequest(const Request &request)

@@ -19,9 +19,11 @@
 #include "window/candidate_skin_palette.h"
 #include "window/candidate_skin_scene.h"
 #include "window/candidate_skin_tokens.h"
+#include "window/candidate_secondary_row_placement.h"
 #include "window/candidate_wheel_paging.h"
 #include "window/ime_windows.h"
 
+#include "msimeui/Animation.h"
 #include "msimeui/Controls.h"
 #include "msimeui/DeviceResources.h"
 #include "msimeui/Layout.h"
@@ -113,6 +115,10 @@ float StickyCardExtent(float kept, float natural)
 
 // 候选窗 HWND 上的动图帧定时器。宿主自己的定时器编号见 ime_windows_internal.h（2–14），这里避开它们。
 constexpr UINT_PTR kCandidateAnimationTimerId = 0x0A11;
+// 第二行展开动画的帧定时器：约 120ms 走完，缓出。每帧重排一次、重画一次。
+constexpr UINT_PTR kCandidateRowRevealTimerId = 0x0A12;
+constexpr double kRowRevealDurationMs = 120.0;
+constexpr UINT kRowRevealFrameMs = 12;
 
 } // namespace
 
@@ -197,6 +203,7 @@ bool CandidatePresenter::Bind(HWND hwnd)
         }
     };
     callbacks.gridItemActivated = [this](size_t index) { CommitExpandedItem(index); };
+    callbacks.secondaryItemActivated = [this](size_t index) { CommitSecondaryItem(index); };
     impl_->scene = CandidateSkinScene(std::move(callbacks));
     impl_->window = std::make_unique<msimeui::Window>(L"metasequoiaime_windows", L"cand", 1, 1);
     impl_->window->AdoptExistingHwnd(hwnd);
@@ -262,6 +269,8 @@ void CandidatePresenter::ApplySkin()
         return;
     }
     lastSkinFingerprint_ = skinKey;
+    // 皮肤、字号、排列方式变了，见过的第二行高度不再作数。
+    tallestRowExtentDip_ = 0.0f;
     // 换了皮肤：旧皮肤的动图不再续帧，新皮肤的动画从这一次显示重新起算。强制重载（重载代数变了）
     // 也走到这里，丢掉已解码的图片，皮肤目录里换过的图才会重新读取。
     StopAnimationFrames();
@@ -351,6 +360,19 @@ std::uint64_t CandidatePresenter::FillItemsFromUi()
     impl_->list->SetSelectedIndex(static_cast<size_t>((std::max)(0, page->selected_index_in_page)));
     ignoreSelectionCallback_ = false;
     impl_->scene.SetDecorationCandidates(words, static_cast<size_t>((std::max)(0, page->selected_index_in_page)));
+    // 候选下方的第二行（AI 行）：内容、焦点都取自同一份候选页快照；没有就是空，场景回到单行。
+    CandidateSkinScene::SecondaryRow row;
+    row.items = page->ai_row_words;
+    if (!row.items.empty())
+    {
+        row.badge = page->ai_row_badge;
+        row.hint = page->ai_row_hint;
+        row.focused = page->ai_row_focused;
+    }
+    impl_->scene.SetSecondaryRow(row);
+    rowWords_ = page->ai_row_words;
+    pendingRowSerial_ = rowWords_.empty() ? 0 : page->ai_row_serial;
+    rowMayAppear_ = page->ai_row_possible;
     if (impl_->pager)
     {
         impl_->pager->SetEnabled(page->has_previous_page, page->has_next_page);
@@ -395,6 +417,20 @@ void CandidatePresenter::CommitItem(size_t pageIndex)
         return;
     }
     PostMessageW(hwnd_, WM_COMMIT_CANDIDATE, static_cast<WPARAM>(pageIndex + 1), 0);
+}
+
+void CandidatePresenter::CommitSecondaryItem(size_t index)
+{
+    if (!hwnd_ || index >= rowWords_.size())
+    {
+        return;
+    }
+    // 文字随消息交给宿主窗口过程，由它释放；任务线程拿它核对点的还是不是这一行。
+    auto *text = new (std::nothrow) std::wstring(rowWords_[index]);
+    if (text && !PostMessageW(hwnd_, WM_COMMIT_AI_ROW_ITEM, static_cast<WPARAM>(index), reinterpret_cast<LPARAM>(text)))
+    {
+        delete text;
+    }
 }
 
 void CandidatePresenter::CommitExpandedItem(size_t gridIndex)
@@ -868,9 +904,23 @@ void CandidatePresenter::PlaceAndShow(POINT caret, float widthDip, float heightD
     }
     auto properPos = std::make_shared<std::pair<int, int>>();
     // Position the opaque card, not the decoration or drop shadow around it.
-    AdjustCandidateWindowPosition(&caret, {cardWidthDip, cardHeightDip}, properPos, scale, cardWidthDip);
-    int widthPx = AlignHostPixels((std::max)(1, static_cast<int>(std::ceil(widthDip * scale))));
-    int heightPx = AlignHostPixels((std::max)(1, static_cast<int>(std::ceil(heightDip * scale))));
+    // 放在光标下方还是上方（规则见 CandidateSecondaryRowPlacement::DecisionHeight）：展开途中按展开完的高度，
+    // 第二行可能出现而还没来时按多一行的高度。宿主在展开途中也按展开完的尺寸留地方，不必中途改大小。
+    const float decisionCardHeightDip = CandidateSecondaryRowPlacement::DecisionHeight(
+        rowRevealRunning_, rowRevealCardHeightDip_, rowMayAppear_, impl_->scene.HasSecondaryRow(), cardHeightDip,
+        (std::max)(impl_->scene.SecondaryRowSingleLineExtent(), tallestRowExtentDip_));
+    // 竖排时第二行还可能把卡片撑宽：靠近屏幕右边时按展开完的宽度让位，卡片不会一边展开一边往左挪。
+    const float placementCardWidthDip =
+        rowRevealRunning_ ? (std::max)(cardWidthDip, rowRevealCardWidthDip_) : cardWidthDip;
+    AdjustCandidateWindowPosition(&caret, {cardWidthDip, cardHeightDip}, properPos, scale, placementCardWidthDip,
+                                  decisionCardHeightDip);
+    // 卡片放到了光标上方（AdjustCandidateWindowPosition 翻上去时它的上沿在光标之上）。新到的第二行据此决定
+    // 往哪一边长。
+    lastPlacedAboveCaret_ = !cardOriginPinned_ && properPos->second < caret.y;
+    const float hostWidthDip = rowRevealRunning_ ? (std::max)(widthDip, rowRevealHostWidthDip_) : widthDip;
+    const float hostHeightDip = rowRevealRunning_ ? (std::max)(heightDip, rowRevealHostHeightDip_) : heightDip;
+    int widthPx = AlignHostPixels((std::max)(1, static_cast<int>(std::ceil(hostWidthDip * scale))));
+    int heightPx = AlignHostPixels((std::max)(1, static_cast<int>(std::ceil(hostHeightDip * scale))));
     widthPx = (std::max)(widthPx, lastHostWidthPx_);
     heightPx = (std::max)(heightPx, lastHostHeightPx_);
     lastHostWidthPx_ = widthPx;
@@ -912,6 +962,10 @@ void CandidatePresenter::PlaceAndShow(POINT caret, float widthDip, float heightD
         x = pinnedCardOrigin_.x - cardLeftPx;
         y = pinnedCardOrigin_.y - cardTopPx;
     }
+    // 卡片左沿到屏幕右边还有多宽：竖排的第二行最多把卡片撑到这么宽，卡片不必为了留在屏幕里往左挪。
+    // 与 AdjustCandidateWindowPosition 留同样的边距，再少算一个像素抵掉它把宽度向上取整的那一点。
+    const int edgePadPx = static_cast<int>(std::lround(2.0 * scale));
+    lastCardRoomRightDip_ = static_cast<float>(monitor.right - edgePadPx - 1 - (x + cardLeftPx)) / scale;
     // Rendering must use the same scale the window is sized with: the ui
     // override replaces GetDpiForWindow (144 inside RDP) so DIPs map exactly
     // onto the pixels computed above. Must land before EnsureForComposition —
@@ -988,6 +1042,8 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
     {
         CloseContextMenu(false);
         StopAnimationFrames();
+        // 展开动画的帧会按上一次的光标重新摆放并显示宿主，这里没有可用的光标，不能让它再走。
+        StopRowReveal();
         SetCandidateHostCloaked(true);
         ::is_global_wnd_cand_shown = true;
         FanyNamedPipe::NoteCandidatePageVisibility(true);
@@ -1031,8 +1087,15 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
         impl_->preedit->ClearHeight();
         impl_->preedit->SetCaretIndex(caretIndex);
     }
+    // 这一帧之前候选窗是不是已经画在屏幕上：是的话，新到的第二行用动画展开；候选窗这一帧才出现时直接到位。
+    const bool windowWasShown =
+        ::is_global_wnd_cand_shown && Global::candidate_window_rendered_visible.load(std::memory_order_acquire);
     const std::uint64_t renderedGeneration = FillItemsFromUi();
     impl_->list->SetHoverEnabled(hoverArmed_);
+    if (const auto &secondaryList = impl_->scene.SecondaryList())
+    {
+        secondaryList->SetHoverEnabled(hoverArmed_);
+    }
     if (impl_->pager)
     {
         impl_->pager->SetHoverEnabled(hoverArmed_);
@@ -1049,8 +1112,35 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
     const HalfScreenDipLimits limits = ApplyScaleToHalfScreenLimits(caret, scale.scale);
     const float maxW = limits.maxWidthDip > 1.0 ? static_cast<float>(limits.maxWidthDip) : 480.0f;
     const float maxH = limits.maxHeightDip > 1.0 ? static_cast<float>(limits.maxHeightDip) : 640.0f;
-    float widthDip = 0.0f;
-    float heightDip = 0.0f;
+    lastShowCaret_ = caret;
+    lastShowScale_ = scale;
+    UpdateRowReveal(windowWasShown, maxW, maxH);
+    hoverArmed_ = false;
+    if (!GetCursorPos(&hoverBaseline_))
+    {
+        hoverBaseline_ = {};
+    }
+    LayoutPlaceAndPresent(caret, scale, maxW, maxH);
+    ::is_global_wnd_cand_shown = true;
+    FanyNamedPipe::NoteCandidatePageVisibility(true);
+    // 后续候选不够填满一屏时，不用等滚动就再要一批。
+    RequestMoreExpandedIfNearEnd();
+    // PlaceAndShow presented while the host was still being placed; it is placed and shown only now.
+    ScheduleAnimationFrame();
+    if (rowRevealRunning_)
+    {
+        SetTimer(hwnd_, kCandidateRowRevealTimerId, kRowRevealFrameMs, nullptr);
+    }
+    // PlaceAndShow paints synchronously, so the page is on screen now. Echo the generation of the
+    // snapshot that was actually rendered (not the latest published one) so a pending digit/space
+    // selection can settle against the same page the user is looking at.
+    FanyNamedPipe::NoteCandidatePagePainted(renderedGeneration, true);
+    // 同一帧里画没画第二行、画的是哪一行，也回显给按键侧：Tab 只在用户看得见这一行时才切到它。
+    Global::rendered_ai_row_serial.store(pendingRowSerial_, std::memory_order_release);
+}
+
+void CandidatePresenter::LayoutScene(float maxW, float maxH, float &widthDip, float &heightDip)
+{
     auto layoutRoot = [&]() {
         impl_->root->InvalidateMeasure();
         const msimeui::SizeF measured = impl_->root->MeasureInLayout({maxW, maxH});
@@ -1059,7 +1149,7 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
         impl_->root->InvalidateArrange();
         impl_->root->ArrangeInLayout({0.0f, 0.0f, widthDip, heightDip});
     };
-    // Late additions to the page (AI/English merges) change
+    // Late additions to the page (English / mixed merges) change
     // the card's size between two frames of the same input, and the eye reads
     // that as flicker even though every frame is complete. For one input
     // (preedit + caret + page) the card therefore only grows; it shrinks back
@@ -1069,7 +1159,7 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
     // carrying the old size over leaves blank rows at the bottom.
     if (impl_->card)
     {
-        impl_->card->SetMinWidth(cardMinWidthDip_);
+        impl_->scene.SetCardMinWidth(cardMinWidthDip_);
         impl_->card->ClearMinHeight();
     }
     layoutRoot();
@@ -1081,30 +1171,52 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
         // 展开与收起是两种尺寸，不能互相撑住。
         if (expanded_)
             stickyKey += L"#expanded";
+        const bool hasRow = impl_->scene.HasSecondaryRow();
         if (stickyKey != stickyCardKey_)
         {
             stickyCardKey_ = std::move(stickyKey);
             stickyCardWidthDip_ = 0.0f;
             stickyCardHeightDip_ = 0.0f;
         }
+        else if (stickyHadRow_ && !hasRow)
+        {
+            // 同一输入里第二行没了：卡片缩回没有它时的大小，不留它占过的那块空白。
+            stickyCardWidthDip_ = 0.0f;
+            stickyCardHeightDip_ = 0.0f;
+        }
+        stickyHadRow_ = hasRow;
         const msimeui::RectF natural = impl_->card->GetBounds();
         const float maxCardWidthDip = (std::max)(cardMinWidthDip_, maxW - kShadowPadLeft - kShadowPadRight);
         // fit_content 的卡片严格跟随文字宽度，只保留高度的只增不减。
         stickyCardWidthDip_ = fitContent_
                                   ? natural.width
                                   : (std::min)(StickyCardExtent(stickyCardWidthDip_, natural.width), maxCardWidthDip);
+        // 第二行展开途中每一帧量出来的尺寸都比上一帧大，「只增不减」正好跟着它走。
         stickyCardHeightDip_ = StickyCardExtent(stickyCardHeightDip_, natural.height);
         if (stickyCardWidthDip_ > natural.width + 0.5f || stickyCardHeightDip_ > natural.height + 0.5f)
         {
-            impl_->card->SetMinWidth((std::max)(cardMinWidthDip_, stickyCardWidthDip_));
+            impl_->scene.SetCardMinWidth((std::max)(cardMinWidthDip_, stickyCardWidthDip_));
             impl_->card->SetMinHeight(stickyCardHeightDip_);
             layoutRoot();
         }
     }
-    hoverArmed_ = false;
-    if (!GetCursorPos(&hoverBaseline_))
+}
+
+void CandidatePresenter::LayoutPlaceAndPresent(POINT caret, const ResolvedCandidateScale &scale, float maxW, float maxH)
+{
+    float widthDip = 0.0f;
+    float heightDip = 0.0f;
+    LayoutScene(maxW, maxH, widthDip, heightDip);
+    // 记住见过的最高的第二行（换了行的更高），之后决定放在光标哪一边时按它预留。
+    tallestRowExtentDip_ = (std::max)(tallestRowExtentDip_, impl_->scene.SecondaryRowExtent());
+    // 第二行在卡片上方展开时，卡片上面先垫一块透明空白，空白与已经展开的高度此消彼长：宿主窗口从第一帧起就在
+    // 展开完的位置上不动，卡片的下沿与候选在屏幕上也一直不动，只有卡片上沿往上长。
+    const float leadingSpaceDip = CandidateSecondaryRowPlacement::LeadingSpace(
+        rowAbove_, rowRevealRunning_, rowRevealCardHeightDip_, impl_->card ? impl_->card->GetBounds().height : 0.0f);
+    if (impl_->scene.SetLeadingSpace(leadingSpaceDip))
     {
-        hoverBaseline_ = {};
+        // 空白只改卡片在宿主里的位置，不改卡片自己的大小；按新的位置再排一遍。
+        LayoutScene(maxW, maxH, widthDip, heightDip);
     }
     float cardLeftDip = 0.0f;
     float cardTopDip = 0.0f;
@@ -1115,16 +1227,108 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
         cardTopDip = card.y;
     }
     PlaceAndShow(caret, widthDip, heightDip, cardLeftDip, cardTopDip, scale);
-    ::is_global_wnd_cand_shown = true;
-    FanyNamedPipe::NoteCandidatePageVisibility(true);
-    // 后续候选不够填满一屏时，不用等滚动就再要一批。
-    RequestMoreExpandedIfNearEnd();
-    // PlaceAndShow presented while the host was still being placed; it is placed and shown only now.
-    ScheduleAnimationFrame();
-    // PlaceAndShow paints synchronously, so the page is on screen now. Echo the generation of the
-    // snapshot that was actually rendered (not the latest published one) so a pending digit/space
-    // selection can settle against the same page the user is looking at.
-    FanyNamedPipe::NoteCandidatePagePainted(renderedGeneration, true);
+}
+
+void CandidatePresenter::UpdateRowReveal(bool windowWasShown, float maxW, float maxH)
+{
+    const std::uint64_t serial = pendingRowSerial_;
+    if (serial == 0)
+    {
+        // 没有第二行：输入变了、翻到了它不适用的状态，或它整行被去重掉。立刻收起，不做收起动画，
+        // 卡片这一帧就回到单行。
+        StopRowReveal();
+        rowSerialShown_ = 0;
+        rowAbove_ = false;
+        impl_->scene.SetSecondaryRowAbove(false);
+        impl_->scene.SetSecondaryRowCardWidthCap(0.0f);
+        impl_->scene.SetSecondaryRowReveal(1.0f);
+        return;
+    }
+    const double now = msimeui::NowMs();
+    const auto progressAt = [this](double at) {
+        const float t = static_cast<float>((std::clamp)((at - rowRevealStartMs_) / kRowRevealDurationMs, 0.0, 1.0));
+        return msimeui::Easing::EaseOut()(t);
+    };
+    if (serial == rowSerialShown_)
+    {
+        // 还是那一行（换了焦点、同一输入的候选重排后重画）：动画接着走，不从头来。
+        if (rowRevealRunning_)
+        {
+            if (now - rowRevealStartMs_ >= kRowRevealDurationMs)
+            {
+                StopRowReveal();
+                impl_->scene.SetSecondaryRowReveal(1.0f);
+            }
+            else
+            {
+                impl_->scene.SetSecondaryRowReveal(progressAt(now));
+            }
+        }
+        return;
+    }
+    rowSerialShown_ = serial;
+    StopRowReveal();
+    impl_->scene.SetLeadingSpace(0.0f);
+    // 这一行往哪边长、竖排时最多把卡片撑多宽，都按「屏幕上已有的候选一个不挪」定，规则见
+    // CandidateSecondaryRowPlacement::GrowsUpward / CardWidthCap。放不下的建议在行里换行。
+    rowAbove_ = CandidateSecondaryRowPlacement::GrowsUpward(windowWasShown, lastPlacedAboveCaret_);
+    impl_->scene.SetSecondaryRowAbove(rowAbove_);
+    impl_->scene.SetSecondaryRowCardWidthCap(
+        CandidateSecondaryRowPlacement::CardWidthCap(windowWasShown, lastCardRoomRightDip_));
+    if (!windowWasShown || !SystemAnimationsEnabled())
+    {
+        impl_->scene.SetSecondaryRowReveal(1.0f);
+        return;
+    }
+    // 先量出展开完的尺寸：宿主窗口按它留地方，摆在光标上方还是下方也按它定。只量不留，
+    // 「同一输入里卡片只增不减」那套状态在下面按真实的这一帧去走。
+    impl_->scene.SetSecondaryRowReveal(1.0f);
+    impl_->root->InvalidateMeasure();
+    const msimeui::SizeF finalSize = impl_->root->MeasureInLayout({maxW, maxH});
+    impl_->root->InvalidateArrange();
+    impl_->root->ArrangeInLayout({0.0f, 0.0f, finalSize.width, finalSize.height});
+    rowRevealHostWidthDip_ = (std::max)(finalSize.width, cardMinWidthDip_ + kShadowPadLeft + kShadowPadRight);
+    rowRevealHostHeightDip_ = (std::max)(finalSize.height, 36.0f);
+    rowRevealCardWidthDip_ = impl_->card ? impl_->card->GetBounds().width : 0.0f;
+    rowRevealCardHeightDip_ = impl_->card ? impl_->card->GetBounds().height : 0.0f;
+    rowRevealStartMs_ = now;
+    rowRevealRunning_ = true;
+    impl_->scene.SetSecondaryRowReveal(0.0f);
+}
+
+void CandidatePresenter::StepRowReveal()
+{
+    if (!rowRevealRunning_ || !impl_ || !impl_->root)
+    {
+        StopRowReveal();
+        return;
+    }
+    const double elapsed = msimeui::NowMs() - rowRevealStartMs_;
+    const bool finished = elapsed >= kRowRevealDurationMs;
+    const float t = static_cast<float>((std::clamp)(elapsed / kRowRevealDurationMs, 0.0, 1.0));
+    impl_->scene.SetSecondaryRowReveal(finished ? 1.0f : msimeui::Easing::EaseOut()(t));
+    const HalfScreenDipLimits limits = ApplyScaleToHalfScreenLimits(lastShowCaret_, lastShowScale_.scale);
+    const float maxW = limits.maxWidthDip > 1.0 ? static_cast<float>(limits.maxWidthDip) : 480.0f;
+    const float maxH = limits.maxHeightDip > 1.0 ? static_cast<float>(limits.maxHeightDip) : 640.0f;
+    // 最后一帧仍带着「展开完的尺寸」去摆放，摆完再结束动画：最后一帧与前面各帧用的是同一套摆放依据。
+    LayoutPlaceAndPresent(lastShowCaret_, lastShowScale_, maxW, maxH);
+    if (finished)
+    {
+        StopRowReveal();
+    }
+}
+
+void CandidatePresenter::StopRowReveal()
+{
+    rowRevealRunning_ = false;
+    rowRevealHostWidthDip_ = 0.0f;
+    rowRevealHostHeightDip_ = 0.0f;
+    rowRevealCardWidthDip_ = 0.0f;
+    rowRevealCardHeightDip_ = 0.0f;
+    if (hwnd_)
+    {
+        KillTimer(hwnd_, kCandidateRowRevealTimerId);
+    }
 }
 
 void CandidatePresenter::SetPinnedCardOrigin(const POINT *origin)
@@ -1148,6 +1352,22 @@ void CandidatePresenter::Hide()
     hoverArmed_ = false;
     wheelDeltaAccumulator_ = 0;
     SetExpanded(false);
+    // 候选窗收起：第二行跟着没有了，下一次显示从单行开始。
+    StopRowReveal();
+    rowSerialShown_ = 0;
+    pendingRowSerial_ = 0;
+    stickyHadRow_ = false;
+    rowAbove_ = false;
+    rowWords_.clear();
+    Global::rendered_ai_row_serial.store(0, std::memory_order_release);
+    if (impl_ && impl_->scene.Root())
+    {
+        impl_->scene.SetSecondaryRow({});
+        impl_->scene.SetSecondaryRowReveal(1.0f);
+        impl_->scene.SetSecondaryRowAbove(false);
+        impl_->scene.SetSecondaryRowCardWidthCap(0.0f);
+        impl_->scene.SetLeadingSpace(0.0f);
+    }
     if (impl_ && impl_->list)
     {
         impl_->list->SetHoverEnabled(false);
@@ -1330,6 +1550,10 @@ void CandidatePresenter::ArmHoverIfPointerMoved()
     {
         impl_->list->SetHoverEnabled(true);
     }
+    if (impl_ && impl_->scene.SecondaryList())
+    {
+        impl_->scene.SecondaryList()->SetHoverEnabled(true);
+    }
     if (impl_ && impl_->pager)
     {
         impl_->pager->SetHoverEnabled(true);
@@ -1374,6 +1598,18 @@ bool CandidatePresenter::HandleMessage(UINT message, WPARAM wParam, LPARAM lPara
     case WM_ERASEBKGND:
         return true;
     case WM_TIMER:
+        if (wParam == kCandidateRowRevealTimerId)
+        {
+            if (::is_global_wnd_cand_shown && !placingHost_)
+            {
+                StepRowReveal();
+            }
+            else
+            {
+                StopRowReveal();
+            }
+            return true;
+        }
         if (wParam != kCandidateAnimationTimerId)
         {
             return false;

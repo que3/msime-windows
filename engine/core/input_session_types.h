@@ -109,7 +109,7 @@ struct WubiInputOptions
 
 // Immutable description of the current composition for asynchronous providers. Frontends copy
 // this value into a request and return it unchanged with the result; InputSession revalidates it
-// against the live composition before changing candidates.
+// against the live composition (online_query_is_current) before the frontend shows the result.
 struct OnlineQuery
 {
     SchemeType scheme = SchemeType::Quanpin;

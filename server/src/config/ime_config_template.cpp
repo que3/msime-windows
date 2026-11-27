@@ -603,10 +603,26 @@ std::string MergeConfigIntoTemplate(const std::string &template_text, const std:
 
 namespace
 {
-// [general] candidate_translations 的取值。候选词翻译移除后，这个键只剩一个读者：官方 TSF DLL 在它为 true
-// 时把候选窗显示期间的 Ctrl+Enter / Ctrl+数字交给 Server。目前 Server 没有东西可以用这两类 chord 上屏，
-// 所以恒为 false；以后要让它跟随别的状态，改这里和调用它的 NeutralizeRemovedFeatureConfig。
-constexpr bool kCandidateRowCommitChordsEnabled = false;
+// [general] candidate_translations 的应有取值，只看这一份配置自己的内容：AI 联想可用（总开关、当前服务商的
+// 地址与模型）且 AI 行的选择方式是 ctrl。候选词翻译移除后这个键只剩一个读者——官方 TSF DLL 在它为 true 时
+// 把候选窗显示期间的 Ctrl+Enter / Ctrl+数字交给 Server，Server 用它们上屏 AI 行里的建议。
+bool WantsCandidateRowCommitChords(const toml::table &tbl)
+{
+    const auto trimmed = [](const std::string &value) {
+        const size_t begin = value.find_first_not_of(" \t\r\n");
+        if (begin == std::string::npos)
+            return std::string();
+        return value.substr(begin, value.find_last_not_of(" \t\r\n") - begin + 1);
+    };
+    const std::string provider =
+        ChatProtocol::NormalizeProvider(tbl["ai_assistant"]["provider"].value_or(std::string()));
+    const auto slot = [&](const char *field) {
+        return trimmed(tbl["ai_assistant"][AiAssistant::SlotKey(field, provider)].value_or(std::string()));
+    };
+    const bool usable = AiAssistant::IsUsable(tbl["ai_assistant"]["enabled"].value_or(false), provider,
+                                              slot("endpoint"), slot("model"));
+    return AiAssistant::WantsRowCommitChords(usable, tbl["ai_assistant"]["row_select_mode"].value_or(std::string()));
+}
 } // namespace
 
 std::string NeutralizeRemovedFeatureConfig(const std::string &text)
@@ -634,12 +650,14 @@ std::string NeutralizeRemovedFeatureConfig(const std::string &text)
     {
         ReplaceTomlValuePreservingFormatting(result, "keybindings", "trilingual_cycle", "false");
     }
-    // 键不存在时 DLL 当作 false，所以只在取值不一致时改写，不往没有这个键的配置里插。
-    if (const auto chords = tbl["general"]["candidate_translations"].value<bool>();
-        chords && *chords != kCandidateRowCommitChordsEnabled)
+    // 键不存在时 DLL 当作 false：该为 false 时不往没有这个键的配置里插，该为 true 时补进去。
+    const bool wants_chords = WantsCandidateRowCommitChords(tbl);
+    const auto chords = tbl["general"]["candidate_translations"].value<bool>();
+    if (chords ? *chords != wants_chords : wants_chords)
     {
-        ReplaceTomlValuePreservingFormatting(result, "general", "candidate_translations",
-                                             kCandidateRowCommitChordsEnabled ? "true" : "false");
+        const char *literal = wants_chords ? "true" : "false";
+        if (!ReplaceTomlValuePreservingFormatting(result, "general", "candidate_translations", literal))
+            InsertTomlValuePreservingFormatting(result, "general", "candidate_translations", literal);
     }
     return result != text && TomlTextIsParseable(result) ? result : text;
 }

@@ -275,6 +275,7 @@ set(SRC_FILES
     "./src/global/globals.h"
     "./src/ipc/event_listener.cpp"
     "./src/ipc/event_listener.h"
+    "./src/ipc/event_listener_ai_row.cpp"
     "./src/ipc/event_listener_async_candidates.cpp"
     "./src/ipc/event_listener_candidates.cpp"
     "./src/ipc/event_listener_internal.h"

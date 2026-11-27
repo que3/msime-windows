@@ -297,6 +297,11 @@ void UpdateCandidatePage(FanyImeIpc::CandidatePage page)
     (void)Pages().pages.Update(std::move(page));
 }
 
+bool UpdateCandidatePageKeepingCandidates(FanyImeIpc::CandidatePage page)
+{
+    return Pages().pages.UpdateKeepingCandidates(std::move(page));
+}
+
 bool UpdateCurrentCandidatePage()
 {
     return Pages().pages.UpdateCurrent();
@@ -366,6 +371,8 @@ void NoteCandidatePageVisibility(bool visible)
 void HideCandidateWindowAndDropItems()
 {
     FanyNamedPipe::ResetRescoreRequeryBudget();
+    // 候选窗收起时 AI 行跟着作废，焦点回到候选行；同一串再打出来要等它自己的结果。
+    ClearAiRow();
     Global::candidate_ui.set_items({});
     HideCandidatePages();
 }
@@ -825,22 +832,9 @@ FanyImeIpc::ChosenText CreatingWordChosenText()
     return {creating_word.word, creating_word.output_text, creating_word.all_first_spellings && same_character_set};
 }
 
-FanyImeIpc::CandidateSpellingSettings CandidateListSpellingSettings()
-{
-    return {ChineseConverter::OpenCcTraditionalSpellingIndex(), ChineseConverter::UserTraditionalRegion(),
-            FanyNamedPipe::CandidateListCharacterSet() == "traditional",
-            g_inputSession ? g_inputSession->current_scheme_type() : SchemeType::Quanpin,
-            IsRadicalCandidateListActive()};
-}
-
 FanyImeIpc::VariantChoiceScope CurrentVariantChoiceScope()
 {
     return {ShownCandidateCharacterSet() == "traditional", IsRadicalCandidateListActive()};
-}
-
-WordItem WithFirstTraditionalSpelling(WordItem item)
-{
-    return FanyImeIpc::WithFirstTraditionalSpellingOf(std::move(item), CandidateListSpellingSettings());
 }
 
 void NoteAiContextKeySource(uint64_t client_id, uint64_t activation_epoch, bool sensitive_field)

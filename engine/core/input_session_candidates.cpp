@@ -68,21 +68,18 @@ void InputSession::apply_candidate_positions(std::vector<WordItem> &items)
         const bool include_missing = engine_.get_request().raw_input.size() == 1;
         if (!wubi_items.empty())
         {
-            user_dictionary::apply_fixed_positions(
-                journal, position_context(false, true), wubi_items, include_missing,
-                [this](const std::string &key, const std::string &word) {
-                    return engine_.find_candidate(SchemeType::Wubi, key, word);
-                },
-                has_active_helpcode());
+            user_dictionary::apply_fixed_positions(journal, position_context(false, true), wubi_items, include_missing,
+                                                   [this](const std::string &key, const std::string &word) {
+                                                       return engine_.find_candidate(SchemeType::Wubi, key, word);
+                                                   });
         }
         if (!pinyin_items.empty())
         {
-            user_dictionary::apply_fixed_positions(
-                journal, position_context(false, false), pinyin_items, include_missing,
-                [this](const std::string &key, const std::string &word) {
-                    return engine_.find_candidate(SchemeType::Quanpin, key, word);
-                },
-                has_active_helpcode());
+            user_dictionary::apply_fixed_positions(journal, position_context(false, false), pinyin_items,
+                                                   include_missing,
+                                                   [this](const std::string &key, const std::string &word) {
+                                                       return engine_.find_candidate(SchemeType::Quanpin, key, word);
+                                                   });
         }
         // include_missing 会把固定在拼音上下文的词从词库补回来，它可能正是五笔分区已经列出的词。
         // 合并时同词只留五笔那份，和 ImeSession::refresh_candidates 的去重规则一致。
@@ -102,12 +99,11 @@ void InputSession::apply_candidate_positions(std::vector<WordItem> &items)
     }
     else if (regular)
     {
-        user_dictionary::apply_fixed_positions(
-            journal, position_context(false, false), items, engine_.get_request().raw_input.size() == 1,
-            [this](const std::string &key, const std::string &word) {
-                return engine_.find_candidate(scheme(), key, word);
-            },
-            has_active_helpcode());
+        user_dictionary::apply_fixed_positions(journal, position_context(false, false), items,
+                                               engine_.get_request().raw_input.size() == 1,
+                                               [this](const std::string &key, const std::string &word) {
+                                                   return engine_.find_candidate(scheme(), key, word);
+                                               });
     }
     else if (super_jianpin)
     {
@@ -115,7 +111,7 @@ void InputSession::apply_candidate_positions(std::vector<WordItem> &items)
     }
     if (std::any_of(items.begin(), items.end(),
                     [](const auto &item) { return item.source == CandidateSource::EnglishDictionary; }))
-        user_dictionary::apply_fixed_positions(journal, position_context(true, false), items, false, {}, true);
+        user_dictionary::apply_fixed_positions(journal, position_context(true, false), items, false);
 }
 
 KeyResult InputSession::set_candidate_position(std::size_t index, int position)

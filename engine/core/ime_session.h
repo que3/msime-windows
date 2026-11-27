@@ -109,9 +109,6 @@ class ImeSession
     // 混输组合里的候选分属五笔码表和拼音词典，写入权重必须显式指明目标方案。
     int update_weight_by_pinyin_and_word(SchemeType scheme, std::string pinyin, std::string word);
     int delete_by_pinyin_and_word(SchemeType scheme, std::string pinyin, std::string word);
-    int cache_dynamic_candidate(const std::string &pinyin, const std::string &word, CandidateSource source);
-    int cache_dynamic_candidate_for_current_request(const std::string &word, CandidateSource source);
-    int apply_dynamic_candidate(const std::string &word, CandidateSource source);
     std::optional<WordItem> find_candidate(SchemeType scheme, const std::string &key, const std::string &value);
 
     SchemeType current_scheme_type() const;

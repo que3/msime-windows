@@ -9,6 +9,8 @@ enum class CandidateSource
 {
     Database,
     UserDatabase,
+    // 不再出现在候选列表里：AI 结果显示在候选窗的 AI 行，由 Server 自己保存，不经过 WordItem。
+    // 这个值只是占着原来的位置，后面各项的序号不变。
     AiSuggestion,
     EnglishDictionary,
     QuickPhrase,

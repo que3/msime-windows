@@ -43,6 +43,9 @@ inline const UINT WM_TOGGLE_CANDIDATE_EXPAND = WM_USER + 128;
 // 工作线程处理完 DR Dict 查词快捷键后投递给候选窗：隐藏候选窗，按候选窗该在的光标位置打开 DR Dict 弹窗。
 // lParam 是 new 出来的 std::wstring*（要查的词），由候选窗窗口过程接管并释放。
 inline const UINT WM_DR_DICT_LOOKUP = WM_USER + 129;
+// 点了候选窗 AI 行里的一条建议。wParam 是它在这一行里的下标（从 0 起），lParam 是 new 出来的 std::wstring*
+// （界面当时画的文字，任务线程拿它核对），由宿主窗口过程接管并释放。
+inline const UINT WM_COMMIT_AI_ROW_ITEM = WM_USER + 130;
 
 // wParam of WM_PAGE_CANDIDATE / WM_PAGE_CANDIDATE_ARROW; lParam carries how many pages to move.
 inline constexpr WPARAM CANDIDATE_PAGE_PREVIOUS = 0;

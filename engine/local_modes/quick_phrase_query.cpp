@@ -129,7 +129,6 @@ bool counts_toward_quick_phrase_slot(const WordItem &item)
     switch (item.source)
     {
     case CandidateSource::QuickPhrase:
-    case CandidateSource::AiSuggestion:
     case CandidateSource::EnglishDictionary:
     case CandidateSource::Emoji:
     case CandidateSource::Kaomoji:

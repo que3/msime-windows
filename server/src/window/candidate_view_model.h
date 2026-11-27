@@ -9,7 +9,7 @@ struct CandidateViewItem
 {
     std::string text;
     std::string annotation;
-    // 来源/状态徽标（🤖、固定排位 📎）。纯展示字段：D2D 候选窗把 text+badge 拼起来画。
+    // 来源/状态徽标（整句来源、固定排位 📎）。纯展示字段：D2D 候选窗把 text+badge 拼起来画。
     // page_words 与上屏内容不含徽标。
     std::string badge;
     bool fixed_position = false;
@@ -59,11 +59,9 @@ inline void ApplyFixedPositionBadge(CandidateViewItem &view, bool show, const st
         view.badge += " \xF0\x9F\x93\x8E"; // 📎
 }
 
-// AI 联想候选的来源徽标：与固定排位徽标走同一条展示路径（badge 字段），同样是纯展示字段。
-// 出厂默认 🤖（机器人头），可切到 🐳。设计取舍与固定排位徽标一致：存枚举名而不是字面
-// emoji，TOML/日志/diff 里不出现图形字符。样式到字形的映射只有这一张表，配置层白名单
-// IsValidCandidateAiBadgeStyle 也查它，新增样式只改这里，两边不会漂移。
-// 未知样式返回 nullptr。
+// 候选窗 AI 行行首的徽标。出厂默认 🤖（机器人头），可切到 🐳。存枚举名而不是字面 emoji，TOML/日志/diff 里
+// 不出现图形字符。样式到字形的映射只有这一张表，配置层白名单 IsValidCandidateAiBadgeStyle 也查它，
+// 新增样式只改这里，两边不会漂移。未知样式返回 nullptr，调用方按出厂默认处理。
 inline const char *AiSuggestionBadgeGlyph(const std::string &style)
 {
     if (style == "robot")
@@ -71,14 +69,6 @@ inline const char *AiSuggestionBadgeGlyph(const std::string &style)
     if (style == "whale")
         return "\xF0\x9F\x90\xB3"; // 🐳
     return nullptr;
-}
-
-// 返回完整徽标串（含前导空格）：AI 候选的 badge 由本函数独占，不是追加，因此用覆盖语义。
-// 未列出的样式按出厂默认处理，手改 TOML 写错不至于让 AI 候选彻底失去标识。
-inline std::string AiSuggestionBadge(const std::string &style)
-{
-    const char *glyph = AiSuggestionBadgeGlyph(style);
-    return std::string(" ") + (glyph ? glyph : AiSuggestionBadgeGlyph("robot"));
 }
 
 inline std::string CandidateViewHtml(const CandidateViewItem &item)
@@ -110,6 +100,9 @@ struct CandidateFramePageState
     int page_index = 0;
     bool has_previous_page = false;
     bool has_next_page = false;
+    // 候选下方第二行（AI 行）的身份：内容、焦点、序号（见 FanyImeIpc::AiRowSignature），没有这一行时为空。
+    // 这一行晚到、换焦点时候选本身没变，帧签名靠它才看得出要重画。
+    std::string secondary_row;
 };
 
 inline std::wstring CandidateFrameSignature(const std::wstring &preedit, const std::vector<CandidateViewItem> &views,
@@ -134,5 +127,12 @@ inline std::wstring CandidateFrameSignature(const std::wstring &preedit, const s
     signature += pageState.has_previous_page ? L'1' : L'0';
     signature += L',';
     signature += pageState.has_next_page ? L'1' : L'0';
+    signature += L'|';
+    signature += std::to_wstring(pageState.secondary_row.size());
+    signature += L':';
+    for (unsigned char byte : pageState.secondary_row)
+    {
+        signature += static_cast<wchar_t>(byte);
+    }
     return signature;
 }

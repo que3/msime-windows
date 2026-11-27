@@ -2360,66 +2360,6 @@ int QuanpinDictionary::delete_by_pinyin_and_word(std::string pinyin, std::string
     return OK;
 }
 
-int QuanpinDictionary::insert_word_to_series_cache(const std::string &pinyin, const std::string &word,
-                                                   CandidateSource source)
-{
-    if (pinyin.empty() || word.empty())
-    {
-        return ERROR_CODE;
-    }
-
-    const auto cuts = cut_for_write(pinyin);
-    const std::string segmentation = cuts.empty() ? pinyin : quanpin::join_segments(cuts.front());
-    const std::string cache_key = series_cache_key(pinyin, segmentation);
-    return insert_word_to_series_cache_key(cache_key, pinyin, word, source);
-}
-
-int QuanpinDictionary::insert_word_to_series_cache(const std::string &raw_input, const std::string &segmentation,
-                                                   unsigned autocorrect_types, const std::string &word,
-                                                   CandidateSource source)
-{
-    if (raw_input.empty() || word.empty())
-    {
-        return ERROR_CODE;
-    }
-
-    const auto segments =
-        resolve_segments(raw_input, segmentation, quanpin::correction_aliases_enabled(autocorrect_types));
-    const auto resolution = resolve_series_query(raw_input, segments, autocorrect_types);
-    return insert_word_to_series_cache_key(resolution.cache_key, raw_input, word, source);
-}
-
-int QuanpinDictionary::insert_word_to_series_cache_key(const std::string &cache_key, const std::string &pinyin,
-                                                       const std::string &word, CandidateSource source)
-{
-    auto list = series_cache_.get(cache_key).value_or(std::vector<WordItem>{});
-
-    // Keep at most one AI suggestion in the series cache for this key.
-    if (source == CandidateSource::AiSuggestion)
-    {
-        list.erase(
-            std::remove_if(list.begin(), list.end(), [source](const WordItem &item) { return item.source == source; }),
-            list.end());
-    }
-
-    const auto exists = std::find_if(list.begin(), list.end(), [&](const WordItem &item) { return item.word == word; });
-    if (exists == list.end())
-    {
-        if (list.empty())
-        {
-            list.emplace_back(pinyin, word, 1, source);
-        }
-        else
-        {
-            const size_t index = source == CandidateSource::AiSuggestion ? std::min<size_t>(2, list.size()) : 1;
-            list.insert(list.begin() + index, WordItem(pinyin, word, 1, source));
-        }
-    }
-
-    series_cache_.insert(cache_key, list);
-    return OK;
-}
-
 std::string QuanpinDictionary::search_sentence_from_ime_engine(const std::string &user_pinyin)
 {
     return decoder_.sentence(user_pinyin);

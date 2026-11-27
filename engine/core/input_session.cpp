@@ -708,26 +708,10 @@ std::optional<OnlineQuery> InputSession::online_query() const
     return query;
 }
 
-bool InputSession::apply_online_candidate(const OnlineQuery &query, std::string candidate, CandidateSource source)
+bool InputSession::online_query_is_current(const OnlineQuery &query) const
 {
-    if (candidate.empty() || source != CandidateSource::AiSuggestion)
-    {
-        return false;
-    }
     const auto current = online_query();
-    if (!current.has_value() || !online_requests_.matches(*current, query) || !current->ai_eligible ||
-        std::any_of(candidates().begin(), candidates().end(),
-                    [&](const WordItem &item) { return item.word == candidate; }))
-    {
-        return false;
-    }
-    if (engine_.apply_dynamic_candidate(candidate, source) != 0)
-    {
-        return false;
-    }
-    update_mixed_candidates();
-    return std::any_of(candidates().begin(), candidates().end(),
-                       [&](const WordItem &item) { return item.word == candidate && item.source == source; });
+    return current.has_value() && online_requests_.matches(*current, query) && current->ai_eligible;
 }
 
 void InputSession::switch_scheme(SchemeType scheme_type)

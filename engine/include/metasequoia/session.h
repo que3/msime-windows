@@ -86,7 +86,7 @@ class Session
     void set_wubi_mixed_pinyin(bool enabled);
     SessionSnapshot snapshot() const;
     std::optional<OnlineQuery> online_query() const;
-    bool apply_online_candidate(const OnlineQuery &query, std::string candidate, CandidateSource source);
+    bool online_query_is_current(const OnlineQuery &query) const;
 
   private:
     class Impl;

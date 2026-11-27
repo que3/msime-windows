@@ -48,6 +48,40 @@ inline bool UsesJsonObject(ChatProtocol::Kind kind, std::string_view json_mode)
     return kind == ChatProtocol::Kind::OpenAi && json_mode == "force";
 }
 
+// 联想此刻能不能用：总开关开着，当前服务商的地址能规范化成 http(s) 地址，模型已填。地址是用户填的，
+// 没有可以回退的默认地址，所以三条缺一条都不联网。配置层（维护 DLL 读的那个内部开关）和请求侧共用。
+inline bool IsUsable(bool enabled, std::string_view provider, std::string_view endpoint, std::string_view model)
+{
+    if (!enabled || model.empty())
+        return false;
+    return !ChatProtocol::NormalizeEndpoint(ChatProtocol::KindOfProvider(provider), endpoint).empty();
+}
+
+// 候选窗「AI 行」的选择方式（ai_assistant.row_select_mode）：
+//   tab  ：AI 行可见时按 Tab 把焦点切到 AI 行，数字键、空格选 AI 行里的建议，再按 Tab 回到候选行；
+//   ctrl ：Ctrl+Enter 上屏第一条，Ctrl+数字上屏第 N 条。
+// 鼠标点击在两种方式下都能上屏。
+inline constexpr char kRowSelectTab[] = "tab";
+inline constexpr char kRowSelectCtrl[] = "ctrl";
+
+inline bool IsValidRowSelectMode(std::string_view mode)
+{
+    return mode == kRowSelectTab || mode == kRowSelectCtrl;
+}
+
+inline std::string NormalizeRowSelectMode(std::string_view mode)
+{
+    return IsValidRowSelectMode(mode) ? std::string(mode) : std::string(kRowSelectTab);
+}
+
+// config.toml 的 [general] candidate_translations 该写成什么。官方 TSF DLL 自己读这个键：为 true 时它在候选窗
+// 显示期间把 Ctrl+Enter / Ctrl+数字吃掉、当作候选键发给 Server。只有 ctrl 方式用得上这两组按键，而且联想
+// 没法用时也没有 AI 行可选，所以其余情况一律 false，按键原样留给应用。
+inline bool WantsRowCommitChords(bool usable, std::string_view row_select_mode)
+{
+    return usable && row_select_mode == kRowSelectCtrl;
+}
+
 inline bool IsValidPromptId(std::string_view id)
 {
     return id == "custom_1" || id == "custom_2" || id == "custom_3";

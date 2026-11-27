@@ -306,6 +306,9 @@ inline std::atomic<std::uint64_t> rendered_candidate_page_generation{0};
 inline std::atomic<bool> candidate_window_rendered_visible{false};
 // 候选窗的卷轴展开面板是否打开。界面线程写，工作线程发布候选页时据此决定要不要附带后续候选。
 inline std::atomic<bool> candidate_expand_panel_open{false};
+// 候选窗最近一次画出来的 AI 行的序号（CandidatePageSnapshot::ai_row_serial），没画 AI 行或候选窗隐藏时为 0。
+// 界面线程写，任务线程读：Tab 只在用户看得见 AI 行时才切到它。
+inline std::atomic<std::uint64_t> rendered_ai_row_serial{0};
 // Wakes a selection waiting for the render echo the moment it lands. Polling with sleep_for(1ms)
 // sleeps a whole timer tick (~15.6ms by default, worse on battery), which turned a short paint lag
 // into a 30-47ms stall inside the TSF reply budget. The mutex only orders the store against the
@@ -488,6 +491,17 @@ struct CandidatePageSnapshot
     // 第一个的绝对下标是 expanded_start。点选时连同文字一起交回工作线程核对。
     std::vector<std::wstring> expanded_words;
     int expanded_start = 0;
+    // 候选下方的第二行（AI 行）：ai_row_words 为空时不画，候选窗保持原样。徽标是行首的字形，hint 是行尾的
+    // 提示。ai_row_serial 标识「哪一行」：同一行重画不重播展开动画，界面画完后把它回显给按键侧
+    // （rendered_ai_row_serial）。这一行不属于候选列表，page_words / page_views 里没有它。
+    std::vector<std::wstring> ai_row_words;
+    std::wstring ai_row_badge;
+    std::wstring ai_row_hint;
+    bool ai_row_focused = false;
+    std::uint64_t ai_row_serial = 0;
+    // 这次会话里可能出现 AI 行（会话级状态，同一段输入里不变）。候选窗决定放在光标下方还是上方时为它预留
+    // 一行，行到达时卡片不必翻到光标另一边。
+    bool ai_row_possible = false;
     // Generation stamped by the worker at publish time. The UI thread echoes this exact value back
     // after painting, which is what lets a selection distinguish "what the user sees" from "what
     // the worker has just rebuilt".
@@ -525,16 +539,6 @@ inline void ClearCandidatePageSnapshot()
     PublishCandidatePageSnapshot(std::make_shared<const CandidatePageSnapshot>());
 }
 
-//
-// AI 联想候选
-//
-struct AiCandidate
-{
-    bool added = false;
-    std::string word;
-    std::string pinyin;
-};
-inline AiCandidate ai_candidate;
 } // namespace Global
 
 namespace GlobalSettings

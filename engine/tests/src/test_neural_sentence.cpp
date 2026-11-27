@@ -505,7 +505,7 @@ int run_test()
     {
         std::vector<WordItem> original = {
             {"xue", "学", 10000, CandidateSource::Database, "xue"},
-            {"xue", "额外候选", 1, CandidateSource::AiSuggestion, "xue"},
+            {"xue", "额外候选", 1, CandidateSource::Generated, "xue"},
             {"xue", "雪", 8000, CandidateSource::Database, "xue"},
             {"xue", "血", 1000, CandidateSource::Database, "xue"},
             {"x", "下", 10000, CandidateSource::Database, "xia"},
@@ -534,7 +534,7 @@ int run_test()
         std::printf("Dictionary helper winner: %s\n", rows.front().word.c_str());
         expect(rows.front().word == "雪", "committed winter context should promote dictionary 雪 over 学");
         expect(rows[1].word == original[1].word && rows[4].word == original[4].word,
-               "online and prefix rows must retain their slots");
+               "sentence and prefix rows must retain their slots");
         for (const auto &row : rows)
         {
             const auto before =

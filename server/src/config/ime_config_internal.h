@@ -266,6 +266,8 @@ extern std::string g_theme_voice;
 extern std::shared_mutex g_voice_input_mutex;
 extern VoiceInputConfig g_voice_input;
 extern AiAssistantConfig g_ai_assistant;
+// config.toml 里 [general] candidate_translations 当前的值：加载时读出，SyncCandidateRowCommitChords 写入后更新。
+extern bool g_candidate_row_commit_chords;
 extern std::mutex g_network_proxy_mutex;
 extern NetworkProxyConfig g_network_proxy; // guarded by g_network_proxy_mutex
 extern FrequencyAdjustmentConfig g_frequency_adjustment;
@@ -293,6 +295,10 @@ bool IsValidSettingsWindowLinger(const std::string &linger);
 // 以及按 prompt_id 解析出生效的提示词。改了 provider、槽位或提示词的地方，改完都要调。
 void ResolveAiAssistantActiveSlots();
 void ResolveAiAssistantPrompt();
+// ime_config_services.cpp：AI 联想的开关、服务商、地址、模型或 AI 行选择方式改了之后调。按内存里的配置算出
+// [general] candidate_translations 的应有取值（AiAssistant::WantsRowCommitChords），与文件里的不同就写回去；
+// 官方 TSF DLL 读的是文件。写不进去时返回 false，下次加载配置时由 NeutralizeRemovedFeatureConfig 再校正。
+bool SyncCandidateRowCommitChords();
 // 实现在 ime_config_services.cpp；声明与注释见 ime_config.h 的同名条目。
 bool SetConfiguredAiAssistantProviderValue(std::string_view provider, std::string_view field, const std::string &value);
 void RememberConfigWriteTime();

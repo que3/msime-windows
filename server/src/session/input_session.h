@@ -141,15 +141,14 @@ class IInputSession
     static constexpr int kRemoveCandidateSucceeded = 0;
     // 混输组合里五笔与拼音候选共存，删除必须带上候选自己的方案。
     virtual int remove_candidate(std::string pinyin, std::string word, SchemeType scheme) = 0;
-    virtual int cache_dynamic_candidate(const std::string &pinyin, const std::string &word, CandidateSource source) = 0;
     // SchemeType 标明被选中候选由哪个方案产出，五笔与拼音混输时上屏推进按它分流。
     virtual SelectionTransition advance_composition_after_selection(
         const std::string &selected_pinyin, const std::string &selected_word,
         const std::string &selected_canonical_pinyin, SchemeType selected_scheme = SchemeType::Quanpin) = 0;
     virtual CloudQueryState get_cloud_query_state() const = 0;
     virtual std::optional<metasequoia::OnlineQuery> online_query() const = 0;
-    virtual bool apply_online_candidate(const metasequoia::OnlineQuery &query, std::string candidate,
-                                        CandidateSource source) = 0;
+    // query 是发请求时 online_query() 的返回值；仍属于当前组合且适合 AI 联想时为真，不改动候选。
+    virtual bool online_query_is_current(const metasequoia::OnlineQuery &query) const = 0;
     virtual CreatingWordProgress update_creating_word_progress(
         const std::string &current_pinyin, const std::string &current_word, const std::string &selected_word,
         const SelectionTransition &selection_transition) const = 0;

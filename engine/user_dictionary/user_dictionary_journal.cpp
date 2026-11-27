@@ -1777,8 +1777,7 @@ bool is_fixed(const std::string &user_db_path, const std::string &context_key, c
 void apply_fixed_positions(
     const std::string &user_db_path, const std::string &context_key, std::vector<WordItem> &candidates,
     bool include_missing,
-    const std::function<std::optional<WordItem>(const std::string &, const std::string &)> &find_candidate,
-    bool keep_dynamic_candidate_positions)
+    const std::function<std::optional<WordItem>(const std::string &, const std::string &)> &find_candidate)
 {
     if (context_key.empty() || candidates.empty())
         return;
@@ -1790,18 +1789,6 @@ void apply_fixed_positions(
         "SELECT entry_key,value,position FROM fixed_candidate_positions WHERE context_key=?1 ORDER BY position");
     if (!fixed || !bind_text(fixed.get(), 1, context_key))
         return;
-    std::vector<WordItem> dynamic_candidates;
-    if (!keep_dynamic_candidate_positions)
-    {
-        candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
-                                        [&](const WordItem &item) {
-                                            if (item.source != CandidateSource::AiSuggestion)
-                                                return false;
-                                            dynamic_candidates.push_back(item);
-                                            return true;
-                                        }),
-                         candidates.end());
-    }
 
     struct Fixed
     {
@@ -1840,11 +1827,6 @@ void apply_fixed_positions(
     {
         const size_t index = (std::min)(static_cast<size_t>(row.position - 1), candidates.size());
         candidates.insert(candidates.begin() + index, row.item);
-    }
-    for (const auto &item : dynamic_candidates)
-    {
-        const size_t index = (std::min)(size_t{2}, candidates.size());
-        candidates.insert(candidates.begin() + index, item);
     }
 }
 

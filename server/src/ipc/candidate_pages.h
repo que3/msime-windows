@@ -93,7 +93,7 @@ class CandidatePages
         surface_.request_show();
     }
 
-    // An asynchronous result (mixed input, rerank, AI) for the current input: publish and paint now.
+    // An asynchronous result (mixed input, rerank) for the current input: publish and paint now.
     // There is no coalescing window and no per-input frame budget — callers only reach here when the visible list
     // really changed, and holding a real change back leaves the screen behind the list. Returns false when the page
     // belongs to another input, or a latched interaction or a selection blocks async updates.
@@ -101,6 +101,21 @@ class CandidatePages
     {
         std::lock_guard lock(mutex_);
         if (input_.empty() || page.input != input_ || latched_ || async_blocked_)
+            return false;
+        StorePage(std::move(page));
+        surface_.request_show();
+        return true;
+    }
+
+    // 候选窗 AI 行这类「候选本身一个不动」的异步变化：页上的候选、页码、高亮都与已发布的那一页相同时，
+    // 锁定（用户正指着这一页）与选词后的阻挡都不拦它——用户指着的东西没有挪。候选有任何不同就与 Update
+    // 一样被拦下。
+    bool UpdateKeepingCandidates(CandidatePage page)
+    {
+        std::lock_guard lock(mutex_);
+        if (input_.empty() || page.input != input_)
+            return false;
+        if ((latched_ || async_blocked_) && !SameCandidates(published_, page))
             return false;
         StorePage(std::move(page));
         surface_.request_show();
@@ -210,6 +225,17 @@ class CandidatePages
     }
 
   private:
+    static bool SameCandidates(const std::shared_ptr<const CandidatePage> &published, const CandidatePage &page)
+    {
+        if (!published || !published->snapshot || !page.snapshot || published->page_size != page.page_size ||
+            published->layout_epoch != page.layout_epoch)
+            return false;
+        const Global::CandidatePageSnapshot &before = *published->snapshot;
+        const Global::CandidatePageSnapshot &after = *page.snapshot;
+        return before.page_words == after.page_words && before.page_index == after.page_index &&
+               before.selected_index_in_page == after.selected_index_in_page;
+    }
+
     void BeginInputIfChanged(const std::string &input)
     {
         if (input == input_)

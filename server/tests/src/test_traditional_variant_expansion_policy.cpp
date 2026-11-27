@@ -152,11 +152,10 @@ TEST_CASE(variant_expansion_expands_user_dictionary_words)
     REQUIRE_EQ(expanded[1].canonical_pinyin, std::string("tai'wan"));
 }
 
-TEST_CASE(variant_expansion_gives_guessed_sentences_and_ai_only_their_first_spelling)
+TEST_CASE(variant_expansion_gives_guessed_sentences_only_their_first_spelling)
 {
-    for (const auto source :
-         {CandidateSource::Generated, CandidateSource::Fallback, CandidateSource::NeuralDesktop,
-          CandidateSource::NeuralKeyboard, CandidateSource::Collocation, CandidateSource::AiSuggestion})
+    for (const auto source : {CandidateSource::Generated, CandidateSource::Fallback, CandidateSource::NeuralDesktop,
+                              CandidateSource::NeuralKeyboard, CandidateSource::Collocation})
     {
         const WordItem sentence = Rich("群众", source);
         const auto expanded = Expand({sentence, WordItem("ta", "他", 1)});
@@ -249,11 +248,11 @@ TEST_CASE(variant_expansion_does_not_deduplicate_against_sources_it_keeps_unchan
 TEST_CASE(variant_expansion_keeps_a_candidate_unchanged_when_it_has_no_spelling)
 {
     const WordItem empty("kong", "空", 3);
-    const WordItem ai("kong", "空", 1, CandidateSource::AiSuggestion);
-    const auto expanded = Expand({empty, ai});
+    const WordItem sentence("kong", "空", 1, CandidateSource::Generated);
+    const auto expanded = Expand({empty, sentence});
     REQUIRE_EQ(expanded.size(), size_t{2});
     RequireUnchanged(expanded[0], empty);
-    RequireUnchanged(expanded[1], ai);
+    RequireUnchanged(expanded[1], sentence);
 }
 
 TEST_CASE(first_variants_only_keeps_one_item_per_word_in_list_order)
@@ -282,12 +281,12 @@ TEST_CASE(index_after_local_candidates_steps_over_the_group_and_then_the_quick_p
 TEST_CASE(mixed_candidate_order_keeps_async_candidates_out_of_a_spelling_group)
 {
     auto items = Expand({WordItem("tai", "台", 9), WordItem("ta", "他", 8)});
-    items.emplace_back("tai", "ai", 0, CandidateSource::AiSuggestion);
+    items.emplace_back("tai", "tai", 0, CandidateSource::EnglishDictionary);
     items.push_back(metasequoia::local_modes::date_time_menu_item("rq"));
     items.emplace_back("date:ymd_dash", "2026-10-23", 0, CandidateSource::DateTime);
     FanyImeIpc::NormalizeMixedCandidateOrder(items);
     REQUIRE_EQ(items.size(), size_t{8});
-    REQUIRE_EQ(Words(items), (Spellings{"台", "台", "台", "台", "2026-10-23", items[5].word, "ai", "他"}));
+    REQUIRE_EQ(Words(items), (Spellings{"台", "台", "台", "台", "2026-10-23", items[5].word, "tai", "他"}));
     REQUIRE(metasequoia::local_modes::is_date_time_menu_item(items[5]));
 }
 
@@ -527,72 +526,6 @@ TEST_CASE(mixed_candidate_order_keeps_extra_first_page_english_after_a_slot_move
     REQUIRE_EQ(Words(items), (Spellings{"你", "台", "台", "台", "台", "ta", "tab", "tad", "他", "她", "它"}));
 }
 
-// ---- 异步候选插入前的去重 ----
-
-// 简体模式不展开，列表与新候选都没有写法：只按底词判，空写法不算同一种写法。
-TEST_CASE(async_candidate_in_simplified_mode_is_judged_by_its_word_only)
-{
-    for (const auto source : {CandidateSource::AiSuggestion})
-    {
-        const std::vector<WordItem> items = {WordItem("tai", "台", 9), WordItem("fu", "复", 8)};
-        REQUIRE(!FanyImeIpc::ListsWordOrSpellingOf(items, WordItem("tai", "臺", 0, source)));
-        REQUIRE(!FanyImeIpc::ListsWordOrSpellingOf(items, WordItem("fu", "覆", 0, source)));
-        REQUIRE(FanyImeIpc::ListsWordOrSpellingOf(items, WordItem("fu", "复", 0, source)));
-    }
-}
-
-// ---- 异步候选要不要插入：探针构造加判定 ----
-
-namespace
-{
-FanyImeIpc::CandidateSpellingSettings Settings(bool traditional_character_set, SchemeType scheme = SchemeType::Quanpin,
-                                               bool radical_candidate_list = false)
-{
-    return {FakeIndex(), FanyImeIpc::TraditionalRegion::Taiwan, traditional_character_set, scheme,
-            radical_candidate_list};
-}
-
-const CandidateSource kAsyncSources[] = {CandidateSource::AiSuggestion};
-} // namespace
-
-// 不做简转繁的两种情形：简体字形、U 模式拆字列表。这时新候选不填写法，只比底词。列表项填着写法
-// （「台」显示「臺」），新候选「臺」若被误填了写法就会撞上它而被跳过。
-TEST_CASE(async_insertion_without_conversion_compares_words_only)
-{
-    WordItem tai("tai", "台", 9);
-    tai.output_text = "臺";
-    WordItem fu("fu", "复", 8);
-    fu.output_text = "復";
-    const std::vector<WordItem> items = {tai, fu};
-    for (const auto &settings : {Settings(false), Settings(true, SchemeType::Quanpin, /*radical_candidate_list=*/true)})
-    {
-        for (const auto source : kAsyncSources)
-        {
-            REQUIRE(FanyImeIpc::ShouldInsertAsyncCandidate(items, "tai", "臺", source, settings));
-            REQUIRE(FanyImeIpc::ShouldInsertAsyncCandidate(items, "fu", "覆", source, settings));
-            REQUIRE(!FanyImeIpc::ShouldInsertAsyncCandidate(items, "fu", "复", source, settings));
-        }
-    }
-}
-
-// 列表里已有上一条 AI 候选：新候选与它同底词，或第一写法与它显示的相同，都跳过。
-TEST_CASE(async_insertion_compares_with_an_earlier_async_candidate_in_the_list)
-{
-    for (const auto earlier_source : kAsyncSources)
-    {
-        auto items = Expand({WordItem("ta", "他", 9), WordItem("ta", "她", 8)});
-        items.insert(items.begin() + 1, FanyImeIpc::WithFirstTraditionalSpellingOf(
-                                            WordItem("tai", "台", 0, earlier_source), Settings(true)));
-        REQUIRE_EQ(items[1].output_text, std::string("臺"));
-        for (const auto source : kAsyncSources)
-        {
-            REQUIRE(!FanyImeIpc::ShouldInsertAsyncCandidate(items, "tai", "台", source, Settings(true)));
-            REQUIRE(!FanyImeIpc::ShouldInsertAsyncCandidate(items, "tai", "臺", source, Settings(true)));
-            REQUIRE(FanyImeIpc::ShouldInsertAsyncCandidate(items, "fu", "覆", source, Settings(true)));
-        }
-    }
-}
-
 // ---- 切换字形换写法后高亮落在哪一页哪一项 ----
 
 namespace
@@ -672,47 +605,6 @@ TEST_CASE(page_position_of_word_is_empty_without_a_page_size)
     REQUIRE(!FanyImeIpc::PagePositionOfWord(items, "台", 0).has_value());
 }
 
-// ---- 写法记录与异步候选 ----
-
-// 列表里「干早」组因记录换了组首：记成「乾早」，组是 乾早 幹早。底词不同的 AI 候选「乾早」（繁体字词条）的
-// 第一写法「乾早」正是这组显示的组首：跳过。同一份列表没有记录时组里只有「幹早」，同一条候选照常插入。
-TEST_CASE(async_insertion_compares_with_the_spellings_a_record_put_in_the_list)
-{
-    const auto index = ComposedIndex({"乾早"});
-    const std::vector<WordItem> local = {WordItem("gan'zao", "干早", 9, CandidateSource::Database, "gan'zao"),
-                                         WordItem("ta", "他", 8, CandidateSource::Database, "ta")};
-    const auto with_record =
-        FanyImeIpc::ExpandTraditionalVariants(local, index, FanyImeIpc::TraditionalRegion::Taiwan, GanzaoRemembered);
-    const auto without_record = FanyImeIpc::ExpandTraditionalVariants(
-        local, index, FanyImeIpc::TraditionalRegion::Taiwan, FanyImeIpc::NoRememberedSpellings());
-    REQUIRE_EQ(OutputTexts(with_record), (Spellings{"乾早", "幹早", "他"}));
-    REQUIRE_EQ(OutputTexts(without_record), (Spellings{"幹早", "他"}));
-    const FanyImeIpc::CandidateSpellingSettings settings{index, FanyImeIpc::TraditionalRegion::Taiwan, true,
-                                                         SchemeType::Quanpin, false};
-    for (const auto source : kAsyncSources)
-    {
-        REQUIRE(!FanyImeIpc::ShouldInsertAsyncCandidate(with_record, "gan'zao", "乾早", source, settings));
-        REQUIRE(FanyImeIpc::ShouldInsertAsyncCandidate(without_record, "gan'zao", "乾早", source, settings));
-    }
-}
-
-// 候选「干早」的第一写法是地区默认的「幹早」，列表里显示「乾早」的项挡不住它。
-TEST_CASE(async_candidates_take_the_regional_first_spelling)
-{
-    const auto index = ComposedIndex({"乾早"});
-    const FanyImeIpc::CandidateSpellingSettings settings{index, FanyImeIpc::TraditionalRegion::Taiwan, true,
-                                                         SchemeType::Quanpin, false};
-    WordItem shown("gan'zao", "乾早", 9);
-    shown.output_text = "乾早";
-    for (const auto source : kAsyncSources)
-    {
-        REQUIRE_EQ(
-            FanyImeIpc::WithFirstTraditionalSpellingOf(WordItem("gan'zao", "干早", 0, source), settings).output_text,
-            std::string("幹早"));
-        REQUIRE(FanyImeIpc::ShouldInsertAsyncCandidate({shown}, "gan'zao", "干早", source, settings));
-    }
-}
-
 // ---- 组字途中切换字形：在当前列表上收拢，再按新字形展开 ----
 
 namespace
@@ -751,16 +643,16 @@ std::vector<WordItem> NumberedWords(size_t count)
 }
 } // namespace
 
-// 简体列表 你 hello 台 群众(整句) 我的邮箱(快捷短语) 因为(AI) 他 切到繁体：「台」就地展开成四项，整句、AI 候选
+// 简体列表 你 hello 台 群众(整句) 我的邮箱(快捷短语) 因为(搭配整句) 他 切到繁体：「台」就地展开成四项，两条整句
 // 只出第一写法，英文与快捷短语原样保留，先后顺序不变。高亮的「他」从下标 6 移到下标 9，每页 4 项时是第 2 页第 1 项。
-TEST_CASE(respell_to_traditional_keeps_unexpanded_sentence_and_ai_candidates_in_their_places)
+TEST_CASE(respell_to_traditional_keeps_unexpanded_and_first_spelling_candidates_in_their_places)
 {
     const std::vector<WordItem> simplified = {WordItem("ni", "你", 9),
                                               Rich("hello", CandidateSource::EnglishDictionary),
                                               Rich("台"),
                                               Rich("群众", CandidateSource::Generated),
                                               Rich("我的邮箱", CandidateSource::QuickPhrase),
-                                              Rich("因为", CandidateSource::AiSuggestion),
+                                              Rich("因为", CandidateSource::Collocation),
                                               WordItem("ta", "他", 1)};
     const auto respelled = RespellToTraditional(simplified, 6, 4);
     const auto &items = respelled.items;
@@ -775,13 +667,13 @@ TEST_CASE(respell_to_traditional_keeps_unexpanded_sentence_and_ai_candidates_in_
 }
 
 // 繁体列表切回简体：每个写法组收成一项、写法清空，每一项与展开前的候选逐字段相同，
-// 英文、整句、AI 候选留在原来的先后位置上。
+// 英文、整句留在原来的先后位置上。
 TEST_CASE(respell_to_simplified_collapses_each_spelling_group_to_one_item_without_a_spelling)
 {
     const std::vector<WordItem> simplified = {Rich("台"),
                                               Rich("hello", CandidateSource::EnglishDictionary),
                                               Rich("群众", CandidateSource::Generated),
-                                              Rich("因为", CandidateSource::AiSuggestion),
+                                              Rich("因为", CandidateSource::Collocation),
                                               Rich("台湾", CandidateSource::UserDatabase),
                                               Rich("着")};
     const auto traditional = Expand(simplified);
@@ -810,24 +702,25 @@ TEST_CASE(respell_puts_a_highlight_inside_a_spelling_group_on_the_word_of_that_g
     }
 }
 
-// 高亮在 AI 候选上切到繁体：台 群众(AI) 他 展开成 臺 台 檯 颱 群眾 他，「群众」在下标 4，每页 3 项时是第 1 页第 1 项。
-TEST_CASE(respell_to_traditional_follows_a_highlighted_ai_candidate)
+// 高亮在整句候选上切到繁体：台 群众(整句) 他 展开成 臺 台 檯 颱 群眾 他，「群众」在下标 4，每页 3 项时是第 1 页第 1
+// 项。
+TEST_CASE(respell_to_traditional_follows_a_highlighted_sentence_candidate)
 {
     const auto respelled =
-        RespellToTraditional({WordItem("tai", "台", 9), WordItem("qun'zhong", "群众", 8, CandidateSource::AiSuggestion),
+        RespellToTraditional({WordItem("tai", "台", 9), WordItem("qun'zhong", "群众", 8, CandidateSource::Generated),
                               WordItem("ta", "他", 7)},
                              1, 3);
     REQUIRE_EQ(OutputTexts(respelled.items), (Spellings{"臺", "台", "檯", "颱", "群眾", "他"}));
     RequireHighlight(respelled.highlight, 1, 1);
 }
 
-// 高亮在 AI 候选上切回简体：臺 台 檯 颱 為 爲 因為(AI) 他 里「因为」在下标 6（第 2 页第 0 项），
+// 高亮在整句候选上切回简体：臺 台 檯 颱 為 爲 因為(整句) 他 里「因为」在下标 6（第 2 页第 0 项），
 // 收拢成 台 为 因为 他 后在下标 2，每页 3 项时是第 0 页第 2 项。
-TEST_CASE(respell_to_simplified_follows_a_highlighted_ai_candidate)
+TEST_CASE(respell_to_simplified_follows_a_highlighted_sentence_candidate)
 {
     const auto traditional =
         Expand({WordItem("tai", "台", 9), WordItem("wei", "为", 8),
-                WordItem("yin'wei", "因为", 7, CandidateSource::AiSuggestion), WordItem("ta", "他", 6)});
+                WordItem("yin'wei", "因为", 7, CandidateSource::Generated), WordItem("ta", "他", 6)});
     REQUIRE_EQ(OutputTexts(traditional), (Spellings{"臺", "台", "檯", "颱", "為", "爲", "因為", "他"}));
     const auto respelled = RespellToSimplified(traditional, 6, 3);
     REQUIRE_EQ(Words(respelled.items), (Spellings{"台", "为", "因为", "他"}));

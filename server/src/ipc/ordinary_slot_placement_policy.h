@@ -12,14 +12,13 @@
 
 namespace FanyImeIpc
 {
-// 普通候选的来源：混输各来源（AI、英文、emoji、颜文字、符号、日期时间）与快捷短语以外的本地候选。
+// 普通候选的来源：混输各来源（英文、emoji、颜文字、符号、日期时间）与快捷短语以外的本地候选。
 // NormalizeMixedCandidateOrder 按来源分拣时把快捷短语算作本地候选（它的 default 分支），与这里不同：
 // 那里决定谁按异步来源重摆，这里决定字母词与符号能占谁的位置。加新来源时两处都要看。
 constexpr bool IsOrdinaryCandidateSource(CandidateSource source) noexcept
 {
     switch (source)
     {
-    case CandidateSource::AiSuggestion:
     case CandidateSource::EnglishDictionary:
     case CandidateSource::QuickPhrase:
     case CandidateSource::Emoji:
@@ -35,7 +34,7 @@ constexpr bool IsOrdinaryCandidateSource(CandidateSource source) noexcept
 namespace detail
 {
 // 写法组：同一底词的繁体写法（variant_rank > 0 的项）归到它前面最近的、来源与 latin_word 都和它相同的组首，
-// 没有时归最近的组首；没展开的候选自成一组。异步候选（AI、日期时间、英文）按下标插进已展开写法的列表时
+// 没有时归最近的组首；没展开的候选自成一组。异步候选（日期时间、英文）按下标插进已展开写法的列表时
 // 可能落在组中间，它们的来源与组里的写法不同，不会把组切开。
 inline bool IsSpellingGroupHead(const std::vector<WordItem> &items, size_t index)
 {
@@ -506,7 +505,7 @@ inline void PlaceInOrdinarySlots(std::vector<WordItem> &items, std::vector<WordI
 
 /**
  * 组页时引擎查出的列表：把字母词（latin_word）放进普通候选的位置（规则见 PlaceInOrdinarySlots），其余候选
- * 连同缓存的 AI 候选都停在原下标；没有字母词时列表不动。
+ * 都停在原下标；没有字母词时列表不动。
  */
 inline void PlaceQueriedLatinWords(std::vector<WordItem> &items, size_t page_size)
 {

@@ -180,6 +180,8 @@ set(TEST_SOURCE_FILES
     "${CMAKE_SOURCE_DIR}/src/utils/shuangpin_preedit_display.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_wheel_paging.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_view_model.cpp"
+    # 候选窗 AI 行的纯判定：截断与去重、过期、两种选择方式的按键、学词规则、DLL 读的内部开关。
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_ai_row.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_text_policy.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_traditional_region_policy.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_traditional_variant_order_policy.cpp"
@@ -370,6 +372,8 @@ set(SETTINGS_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_page_build.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_dictionary_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_search_field.cpp"
+    # 候选窗第二行（AI 行）的排版、点击与离屏绘制；场景源文件随设置程序一起编进来。
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_secondary_row.cpp"
 )
 foreach(_source IN LISTS _settings_sources)
     if(_source MATCHES "settings_app\\.cpp$" OR NOT _source MATCHES "\\.cpp$")
@@ -401,6 +405,9 @@ target_link_libraries(MetasequoiaImeSettingsUiTests PRIVATE
     d2d1
     dwrite
     shell32
+    # test_candidate_secondary_row.cpp 用 WIC 把离屏画出来的候选框存成 PNG。
+    windowscodecs
+    ole32
 )
 add_test(NAME MetasequoiaImeSettingsUiTests COMMAND MetasequoiaImeSettingsUiTests)
 

@@ -67,6 +67,8 @@ struct AiAssistantConfig
     std::string model;
     std::string token;
     int candidate_limit = AiAssistant::kDefaultCandidateLimit;
+    // 候选窗 AI 行的选择方式：tab | ctrl，见 AiAssistant::kRowSelectTab。
+    std::string row_select_mode = AiAssistant::kRowSelectTab;
     // response_format 策略：auto | force | off，见 AiAssistant::UsesJsonObject。只对 openai 生效。
     std::string json_mode = "auto";
     // custom_1 | custom_2 | custom_3
@@ -130,9 +132,10 @@ std::string MergeConfigIntoTemplate(const std::string &template_text, const std:
 // 官方 TSF DLL 会绕过 Server 直接读 config.toml 里的少数键：[input] mode = "japanese" 让它进入日语按键
 // 模式，[general] candidate_translations = true 让它在候选窗显示期间吃掉 Ctrl+Enter / Ctrl+数字、当作候选键
 // 发给 Server。日语输入、中日英循环和候选词翻译都已移除，用户配置里残留的这些值在每次加载配置时改写掉
-// （mode 改回 "chinese"，[keybindings] trilingual_cycle 与 candidate_translations 改回 false），DLL 和 Server
-// 对状态的认识才一致。candidate_translations 这个键本身保留在模板里，由 Server 内部维护，见
-// kCandidateRowCommitChordsEnabled。
+// （mode 改回 "chinese"，[keybindings] trilingual_cycle 改回 false），DLL 和 Server 对状态的认识才一致。
+// candidate_translations 这个键保留在模板里，改由后台程序维护：每次加载都把它写成同一份配置里
+// 「AI 联想可用且 ai_assistant.row_select_mode = "ctrl"」的值（AiAssistant::WantsRowCommitChords），
+// 用户手改的值、旧版翻译开关留下的 true 都会被改回；该为 true 而键不存在时补进 [general]。
 // 返回改写后的文本；没有要改的、或文本解析不过时原样返回。只动这几个值，其余内容与格式不变。
 std::string NeutralizeRemovedFeatureConfig(const std::string &text);
 bool ReloadImeConfigIfChanged();

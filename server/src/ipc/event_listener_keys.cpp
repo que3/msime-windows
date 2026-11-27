@@ -1061,14 +1061,14 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
         HandleDictionaryLookupKey(client_id, activation_epoch, request_id);
         return;
     }
-    // Ctrl+Enter / Ctrl+数字：官方 TSF DLL 只在 config.toml 的 [general] candidate_translations 为 true 时才把
-    // 它们吃掉发过来。这个键现在由 Server 维护、加载配置时恒写成 false，正常收不到；DLL 的配置缓存还没刷新
-    // 的那一瞬仍可能发来，而且它在等这次的回复。这里没有要上屏的东西：回 NavigationIgnored（既不上屏也不给
-    // wch 补标点），组合和候选页原样留着。不能落进下面的普通选词分支——那样 Ctrl+1 会把第一个候选上屏。
-    if (FanyImeIpc::IsCandidateRowCommitChord(Global::Keycode, Global::ModifiersDown))
+    // 候选窗 AI 行的按键（规则见 FanyImeIpc::DecideAiRowKey）。tab 方式：AI 行看得见时 Tab 在候选行与 AI 行
+    // 之间切焦点，焦点在 AI 行时数字、空格选 AI 行。ctrl 方式：Ctrl+Enter / Ctrl+数字上屏 AI 行里的建议。
+    // Ctrl+Enter / Ctrl+数字只有在 config.toml 的 [general] candidate_translations 为 true 时官方 TSF DLL 才会
+    // 吃掉发过来（这个键由后台程序维护，只在 ctrl 方式且 AI 联想可用时为 true）；DLL 的配置缓存还没刷新的那
+    // 一瞬也可能发来。发来了它就在等回复，所以没有可上屏的建议时 HandleAiRowKey 也会回 NavigationIgnored，
+    // 不让它落进下面的普通选词分支——那样 Ctrl+1 会把第一个候选上屏。
+    if (HandleAiRowKey(client_id, activation_epoch, request_id))
     {
-        Global::MsgTypeToTsf = Global::DataFromServerMsgType::NavigationIgnored;
-        SendCurrentDataToClient(client_id, activation_epoch, request_id);
         return;
     }
     // 横排候选的左右键在这里决定是移高亮还是移光标（规则见 ShouldArrowMoveCandidateSelection）。

@@ -531,7 +531,8 @@ int AdjustCandidateWindowPosition(                  //
     const std::pair<double, double> &containerSize, //
     std::shared_ptr<std::pair<int, int>> properPos, //
     FLOAT layoutScale,                              //
-    double minWidthDip                              //
+    double minWidthDip,                             //
+    double decisionHeightDip                        //
 )
 {
     const bool isVertical = GetConfiguredCandidateWindowLayout() == "vertical";
@@ -565,8 +566,10 @@ int AdjustCandidateWindowPosition(                  //
     // avoiding a later below-to-above jump as more candidates appear. Position
     // the flipped window using its *current* height, however, so its lower edge
     // stays next to the current input line instead of preserving empty packing.
-    const double decisionHeightDip = isVertical ? g_max_vertical_container_height_dip : containerSize.second;
-    const int decisionHeightPx = static_cast<int>(std::ceil(decisionHeightDip * scale));
+    // decisionHeightDip（调用方给的）是卡片即将长到的高度：第二行展开途中按它定，卡片不会长到一半才翻上去。
+    const double flipHeightDip =
+        (std::max)(isVertical ? g_max_vertical_container_height_dip : containerSize.second, decisionHeightDip);
+    const int decisionHeightPx = static_cast<int>(std::ceil(flipHeightDip * scale));
     const int currentHeightPx = static_cast<int>(std::ceil(containerSize.second * scale));
     if (properPos->first + width > coordinates.right - edgePadPx)
     {

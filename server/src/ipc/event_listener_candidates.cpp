@@ -225,8 +225,6 @@ std::string BuildCurrentCandidatePage()
     // 组页时读一次徽标配置，循环内不再逐条查
     const bool show_fixed_badge = GetConfiguredCandidateFixedBadge();
     const std::string fixed_badge_style = GetConfiguredCandidateFixedBadgeStyle();
-    // AI 联想候选的来源徽标随配置切换（🤖 / 🐳），同样每次组页解析一次。
-    const std::string ai_badge = AiSuggestionBadge(GetConfiguredCandidateAiBadgeStyle());
     const bool show_sentence_source_badge = GetConfiguredAssocSentenceSourceBadge();
     const bool show_autocorrect_marker = GetConfiguredQuanpinAutocorrectMarker();
     // 徽标开启时才解析模型包的来源标签，每次组页解析一次，不逐候选查。标签由目录条目
@@ -287,13 +285,11 @@ std::string BuildCurrentCandidatePage()
             item.source != CandidateSource::Kaomoji && item.source != CandidateSource::Symbol &&
             item.source != CandidateSource::DateTime && item.source != CandidateSource::Generated)
             view.annotation = g_inputSession->get_helpcode_annotation(item.word, uppercase_all_helpcodes);
-        if (item.source == CandidateSource::AiSuggestion)
-            view.badge = ai_badge;
         // 整句来源标签与设置页名称保持一致，方便同时比较四个来源。两家选中同一句时只剩一行，
         // 标签归先保留下来的来源；开启去重补位后，其余来源会改为显示自己的下一条不同结果。
         // Generated/Fallback 也被原样上屏、英文、日期等合成候选借用，只有引擎标了整句联想的才挂标签。
         // 设置页可整体关闭这组标签，候选本身和排序不受影响。
-        else if (show_sentence_source_badge)
+        if (show_sentence_source_badge)
         {
             if (item.source == CandidateSource::Generated && item.sentence_association)
                 view.badge = " 〔Trigram〕";
@@ -361,6 +357,23 @@ FanyImeIpc::CandidatePage BuildCandidatePageValue(const std::wstring &candidate_
                 string_to_wstring(FanyImeIpc::QuickPhraseDisplayText(CandidateOutputText(ui.items[i]))));
     }
 
+    // AI 行跟着每一次组页重新核对：不属于当前组合就没有，属于就按这一页的候选去重后带上。
+    if (const AiRowView row = CurrentAiRowView(); !row.entries.empty())
+    {
+        snapshot->ai_row_words.reserve(row.entries.size());
+        for (const FanyImeIpc::AiRowEntry &entry : row.entries)
+            snapshot->ai_row_words.push_back(string_to_wstring(entry.text));
+        // 行首徽标跟随 appearance.candidate_ai_badge_style，不带 AiSuggestionBadge 的前导空格。
+        const std::string badge_style = GetConfiguredCandidateAiBadgeStyle();
+        const char *glyph = AiSuggestionBadgeGlyph(badge_style);
+        snapshot->ai_row_badge = string_to_wstring(glyph ? glyph : AiSuggestionBadgeGlyph("robot"));
+        snapshot->ai_row_hint = string_to_wstring(
+            FanyImeIpc::AiRowHint(FanyImeIpc::AiRowSelectModeFrom(GetConfiguredAiAssistant().row_select_mode)));
+        snapshot->ai_row_focused = row.focused;
+        snapshot->ai_row_serial = row.serial;
+    }
+    snapshot->ai_row_possible = !snapshot->ai_row_words.empty() || AiRowMayAppearInSession();
+
     FanyImeIpc::CandidatePage page;
     page.input = g_inputSession ? g_inputSession->get_pinyin_sequence_with_cases() : std::string{};
     // 页大小变化会重排整个列表；旧布局的绘制回显不得盖到新页上。
@@ -406,6 +419,14 @@ void RefreshCandidatePageUiAsync()
         return;
     }
     UpdateCandidatePage(std::move(page));
+}
+
+void RefreshCandidatePageUiForAiRow()
+{
+    // UI-less 宿主自己画候选，没有 AI 行可画。
+    if (IsUiLessMode())
+        return;
+    (void)UpdateCandidatePageKeepingCandidates(BuildPublishableCandidatePage());
 }
 } // namespace event_listener_detail
 
@@ -521,8 +542,7 @@ bool ExpandCandidatesKeepingPagePosition()
     auto expanded = g_inputSession->get_candidates();
     user_dictionary::apply_fixed_positions(
         user_dictionary::default_user_db_path(), CurrentRankingContextKey(), expanded, true,
-        [](const std::string &key, const std::string &value) { return g_inputSession->find_candidate(key, value); },
-        g_inputSession->has_active_helpcode());
+        [](const std::string &key, const std::string &value) { return g_inputSession->find_candidate(key, value); });
     PlaceQuickPhrases(expanded, g_inputSession->get_pinyin_sequence_with_cases());
     expanded = WithTraditionalVariants(std::move(expanded));
     return FanyImeIpc::SetExpandedCandidatesKeepingPagePosition(ui, std::move(expanded),
@@ -791,11 +811,11 @@ void PrepareCandidateList(uint64_t client_id, uint64_t activation_epoch)
             preserve_mixed_rows = !preserved_english.empty() || !preserved_mixed_rows.empty();
         }
         queryMs = segment.Split();
-        user_dictionary::apply_fixed_positions(
-            user_dictionary::default_user_db_path(), CurrentRankingContextKey(), items,
-            g_inputSession->get_pinyin_sequence().size() == 1,
-            [](const std::string &key, const std::string &value) { return g_inputSession->find_candidate(key, value); },
-            g_inputSession->has_active_helpcode());
+        user_dictionary::apply_fixed_positions(user_dictionary::default_user_db_path(), CurrentRankingContextKey(),
+                                               items, g_inputSession->get_pinyin_sequence().size() == 1,
+                                               [](const std::string &key, const std::string &value) {
+                                                   return g_inputSession->find_candidate(key, value);
+                                               });
         PlaceQuickPhrases(items, current_input);
         fixedPosMs = segment.Split();
         // 异步候选还没回来，字母词也要先在默认位置上；混输开关全关时这里就是它的最终位置。

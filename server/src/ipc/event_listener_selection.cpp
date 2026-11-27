@@ -6,8 +6,6 @@
 #include <chrono>
 #include <cstdint>
 #include "ipc.h"
-#include "conversion/chinese_converter.h"
-#include "ipc/ai_context_policy.h"
 #include "ipc/candidate_render_sync.h"
 #include "ipc/candidate_selection_policy.h"
 #include "ipc/input_key_policy.h"
@@ -383,34 +381,6 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
             }
             return;
         }
-        std::string aiCommittedPinyin;
-        bool aiCommittedPinyinIsCanonical = false;
-        if (curWordItem.source == CandidateSource::AiSuggestion)
-        {
-            if (g_inputSession->is_all_complete_pure_pinyin())
-            {
-                if (!curWordItem.canonical_pinyin.empty())
-                {
-                    aiCommittedPinyin = curWordItem.canonical_pinyin;
-                    aiCommittedPinyinIsCanonical = true;
-                }
-                else
-                {
-                    // AI 候选自己不带 canonical_pinyin。committed_pinyin 走的是
-                    // normalized_input，那串已经去掉了音节边界（见 quanpin_scheme 里
-                    // 只往 normalized_input 里塞非撇号字符），create_word 会用贪心的
-                    // "correction" 切分重新断句：qi'e'huan 落成 qie'huan，音节数与字数
-                    // 对不上，do_validate 直接判失败、静默不入库，于是用户再打同样的音
-                    // 时这条 AI 联想仍然要靠现场猜。这里改用带撇号的 normalized_segmentation
-                    // （即屏幕上的分段，is_all_complete_pure_pinyin 已保证它整串是完整音节）
-                    // 作 canonical 键，create_word_from_canonical_pinyin 按撇号 split、不再
-                    // 重新贪心断句，用户实际选的那条读音就能正确落库。
-                    aiCommittedPinyin = g_inputSession->get_pinyin_segmentation();
-                    aiCommittedPinyinIsCanonical = true;
-                }
-            }
-            isNeedUpdateWeight = false;
-        }
         // 这次选择之前是否已经在造词。下面的造词收尾会清掉这个标志，之后就问不出来了。
         const bool was_creating_word = GlobalIme::composition.creating_word.active;
         // R5 前缀选词：候选来自光标前缀时，advance 消耗的正是前缀本身，剩余 raw 就是
@@ -531,20 +501,7 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
             EnqueueStoreUserPhraseTask(curWordItem.canonical_pinyin, curWord, /*pinyin_is_canonical=*/true);
         }
 
-        // AI 候选可能是繁体原文；落库和 AI 上下文共用 SimplifiedAiCandidateText 的结果，
-        // 其余候选的 curWord 本来就是简体底词。
-        const std::string learnedWord =
-            curWordItem.source == CandidateSource::AiSuggestion
-                ? FanyImeIpc::SimplifiedAiCandidateText(curWord, GetConfiguredCharacterSet(),
-                                                        ChineseConverter::ToSimplified, ChineseConverter::ToTraditional)
-                : curWord;
-        if (curWordItem.source == CandidateSource::AiSuggestion && !aiCommittedPinyin.empty())
-        {
-            EnqueueStoreUserPhraseTask(aiCommittedPinyin, learnedWord, aiCommittedPinyinIsCanonical);
-            Global::ai_candidate = {};
-        }
-
-        AppendAiContext(learnedWord);
+        AppendAiContext(curWord);
 
         if (!isNeedCreateWord)
         {

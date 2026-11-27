@@ -214,6 +214,23 @@ bool SetConfiguredNetworkString(const std::string &key, const std::string &value
     return true;
 }
 
+namespace ime_config_detail
+{
+bool SyncCandidateRowCommitChords()
+{
+    const bool wanted =
+        AiAssistant::WantsRowCommitChords(AiAssistant::IsUsable(g_ai_assistant.enabled, g_ai_assistant.provider,
+                                                                g_ai_assistant.endpoint, g_ai_assistant.model),
+                                          g_ai_assistant.row_select_mode);
+    if (wanted == g_candidate_row_commit_chords)
+        return true;
+    if (!WriteConfiguredValue("general", "candidate_translations", wanted ? "true" : "false"))
+        return false;
+    g_candidate_row_commit_chords = wanted;
+    return true;
+}
+} // namespace ime_config_detail
+
 namespace
 {
 std::string TrimAiValue(const std::string &value)
@@ -240,6 +257,7 @@ bool WriteAiAssistantSlot(const std::string &provider, const std::string &field,
         return false;
     (*slots)[id] = field == "token" ? ChatProtocol::UsableToken(stored) : stored;
     ResolveAiAssistantActiveSlots();
+    SyncCandidateRowCommitChords();
     return true;
 }
 
@@ -255,6 +273,16 @@ bool ApplyAiAssistantString(const std::string &key, const std::string &value)
             return false;
         g_ai_assistant.provider = provider;
         ResolveAiAssistantActiveSlots();
+        SyncCandidateRowCommitChords();
+        return true;
+    }
+    if (key == "row_select_mode")
+    {
+        if (!AiAssistant::IsValidRowSelectMode(value) ||
+            !WriteConfiguredValue("ai_assistant", key, EscapeTomlBasicString(value)))
+            return false;
+        g_ai_assistant.row_select_mode = value;
+        SyncCandidateRowCommitChords();
         return true;
     }
     // 不带服务商后缀的 endpoint / model / token 写当前服务商的槽位。
@@ -309,6 +337,7 @@ bool SetConfiguredAiAssistantBool(const std::string &key, bool value)
     if (key != "enabled" || !WriteConfiguredValue("ai_assistant", key, value ? "true" : "false"))
         return false;
     g_ai_assistant.enabled = value;
+    SyncCandidateRowCommitChords();
     return true;
 }
 

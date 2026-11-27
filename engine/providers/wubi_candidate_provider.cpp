@@ -140,20 +140,6 @@ int WubiCandidateProvider::delete_by_pinyin_and_word(SchemeType, std::string cod
     return kNoMutation;
 }
 
-int WubiCandidateProvider::cache_dynamic_candidate(SchemeType, const std::string &, const std::string &,
-                                                   CandidateSource)
-{
-    // 五笔候选全部来自码表，没有 AI 动态候选可缓存；no-op 是终态而非缺口。
-    return kNoMutation;
-}
-
-int WubiCandidateProvider::cache_dynamic_candidate_for_request(const QueryRequest &, const std::string &,
-                                                               CandidateSource)
-{
-    // 同 cache_dynamic_candidate：码表型方案没有动态候选来源。
-    return kNoMutation;
-}
-
 bool WubiCandidateProvider::ensure_query_statement()
 {
     if (query_statement_ != nullptr && wildcard_statement_ != nullptr)
