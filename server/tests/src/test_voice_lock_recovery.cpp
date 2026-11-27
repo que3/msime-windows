@@ -287,6 +287,7 @@ struct PolishCall
     std::string token;
     std::string payload;
     long timeout_ms = 0;
+    bool force_direct = false;
 };
 std::mutex g_polish_mutex;
 std::vector<PolishCall> g_polish_calls;
@@ -2132,6 +2133,13 @@ TEST_CASE(polish_request_matches_the_selected_protocol)
     REQUIRE_EQ(openai_call.endpoint, std::string("http://192.168.1.10:8000/v1/chat/completions"));
     REQUIRE_EQ(openai_call.token, std::string("sk-test"));
     REQUIRE_EQ(openai_call.timeout_ms, 8000L);
+    // 每功能代理默认 none：这次润色请求强制直连，传给传输层的 force_direct 为真。
+    REQUIRE(openai_call.force_direct);
+
+    // 选「跟随全局」时不强制直连，由全局代理决定。
+    VoiceInputConfig follow_global = openai;
+    follow_global.polish_proxy_mode = "global";
+    REQUIRE(!dictate(follow_global).force_direct);
     const nlohmann::json openai_body = nlohmann::json::parse(openai_call.payload);
     REQUIRE_EQ(openai_body.at("model").get<std::string>(), std::string("test-model"));
     REQUIRE_EQ(openai_body.at("stream").get<bool>(), false);
@@ -2687,7 +2695,7 @@ void StreamingSession::Cancel()
 namespace ChatCompletions
 {
 Result FetchContent(ChatProtocol::Kind kind, const std::string &endpoint, const std::string &token,
-                    const std::string &payload, long timeout_ms, const std::function<bool()> &)
+                    const std::string &payload, long timeout_ms, const std::function<bool()> &, bool force_direct)
 {
     std::lock_guard<std::mutex> lock(g_polish_mutex);
     PolishCall call;
@@ -2696,6 +2704,7 @@ Result FetchContent(ChatProtocol::Kind kind, const std::string &endpoint, const 
     call.token = token;
     call.payload = payload;
     call.timeout_ms = timeout_ms;
+    call.force_direct = force_direct;
     g_polish_calls.push_back(std::move(call));
     return g_polish_reply;
 }

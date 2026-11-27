@@ -568,6 +568,8 @@ TEST_CASE(settings_ai_page_shows_two_providers_with_separate_slots)
     REQUIRE_EQ(config["endpoint"].get<std::string>(), std::string("http://192.168.1.11:9000"));
     REQUIRE_EQ(config["model"].get<std::string>(), std::string("claude-model"));
     REQUIRE_EQ(config["token"].get<std::string>(), std::string("sk-claude"));
+    // 每功能代理选择随测试连接 / 查询模型一并带上，默认 none（直连）。
+    REQUIRE_EQ(config["proxy"].get<std::string>(), std::string("none"));
     for (const auto &[key, value] : config.items())
         REQUIRE(value.is_string());
     REQUIRE(!config.contains("thinking"));

@@ -11,7 +11,7 @@ Every claim below is checkable against this repository. Where a default matters,
 ## What never leaves the machine
 
 - **Recorded audio.** Speech recognition runs on this computer with a model stored on its disk. There is no cloud recognition code path in the product.
-- **What you type**, unless you turn on AI suggestions or voice text polishing, and then only to the endpoint you typed in yourself (see below).
+- **What you type**, unless you turn on AI suggestions or voice polishing, and then only to the endpoint you typed in yourself (see below).
 - **Dictionaries, learned word frequencies, input statistics, clipboard history and logs**, unless you configure data sync to your own storage (see below), which uploads settings, user words and statistics.
 
 ## What connects, and when
@@ -21,7 +21,7 @@ Every claim below is checkable against this repository. Where a default matters,
 | Model downloads | nothing downloaded | You click 下载 (Download) on a model in Settings | The model's fixed download address, listed below |
 | Update check | manual only | You click 检查更新; or, only if you enabled 自动下载更新, a background check every six hours | `api.github.com` and `github.com`, for this repository's releases |
 | AI suggestions | off | Typing, once the feature is on and an endpoint and model are filled in | The endpoint you typed in |
-| Voice text polishing | off | Finishing a recording, once polishing is on and an endpoint and model are filled in | The endpoint you typed in |
+| Voice polishing | off | Finishing a recording, once polishing is on and an endpoint and model are filled in | The endpoint you typed in |
 | Connection test, model list | — | You click 测试连接 or 查询模型 on the AI or voice page | The endpoint you typed in |
 | Data sync | off | You click 测试连接, 立即上传, 刷新设备 or 恢复 on the sync page | The WebDAV or S3 address you typed in |
 
@@ -59,7 +59,7 @@ Once configured, a request is made while you type a complete pinyin string in fu
 
 `[voice_input] voice_input` ships as `false`. **Recognition is local**: the microphone audio is processed by a sherpa-onnx model on this computer and is not written to a network connection anywhere in the code. Nothing is recorded unless you press the recording trigger you chose.
 
-**Text polishing is optional and off by default** (`polish_text = false`). When it is on and both an endpoint and a model are filled in, the recognized text — not the audio — is sent to the OpenAI-compatible or Claude endpoint you typed in (`polish_endpoint_openai` / `polish_endpoint_claude`), together with the polishing prompt and the token if you entered one. There is no built-in address. If the request fails or takes longer than eight seconds, the recognized text is committed unchanged.
+**Voice polishing is optional and off by default** (`polish_text = false`). When it is on and both an endpoint and a model are filled in, the recognized text — not the audio — is sent to the OpenAI-compatible or Claude endpoint you typed in (`polish_endpoint_openai` / `polish_endpoint_claude`), together with the polishing prompt and the token if you entered one. There is no built-in address. If the request fails or takes longer than eight seconds, the recognized text is committed unchanged.
 
 Correction words are applied locally from `<DataDir>\voice_corrections.txt`.
 

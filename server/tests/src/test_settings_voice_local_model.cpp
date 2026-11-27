@@ -1,7 +1,23 @@
 #include "tests/includes/voice_page_scene.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
+
+namespace
+{
+// 语音润色分区标题旁的「!」注意图标也是 HelpTip；本地模型行的测试只看模型那几个，把它滤掉。
+std::vector<native_settings::HelpTip *> ModelRowTips(voice_page_test::VoicePageScene &scene)
+{
+    auto tips = scene.Visible<native_settings::HelpTip>();
+    tips.erase(std::remove_if(tips.begin(), tips.end(),
+                              [](native_settings::HelpTip *tip) {
+                                  return tip->GetText().find(L"语音润色") != std::wstring::npos;
+                              }),
+               tips.end());
+    return tips;
+}
+} // namespace
 
 // 语音输入页的「本地模型」分区：模型列表的每一行按磁盘状态给出文字和按钮，行尾的「?」提示写着这个
 // 模型的优点；模型目录一行能更改、恢复默认、打开；页面在屏幕上时定期向宿主要最新的磁盘状态。
@@ -232,7 +248,7 @@ TEST_CASE(voice_page_layout_holds_from_wide_to_narrowest_window)
             scene.Click(scene.FindButton(L"批量导入…"));
             RequireNothingOverlaps(scene);
 
-            const auto tips = scene.Visible<HelpTip>();
+            const auto tips = ModelRowTips(scene);
             REQUIRE(tips.size() == 3);
             const auto radios = ModelRadios(scene);
             for (size_t i = 0; i < tips.size(); ++i)
@@ -257,7 +273,7 @@ TEST_CASE(voice_page_model_row_tip_shows_advantage)
     {
         auto &scene = VoicePageScene::Create(dpi);
         scene.Snapshot(DefaultVoice());
-        const auto tips = scene.Visible<HelpTip>();
+        const auto tips = ModelRowTips(scene);
         REQUIRE(tips.size() == 3);
         REQUIRE(tips[0]->GetText() == L"边说边出字，中英文混着说也准，占内存最少");
         REQUIRE(tips[1]->GetText() == L"出字最快，还能听懂日语、韩语和粤语");

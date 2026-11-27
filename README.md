@@ -1,6 +1,6 @@
 # 水杉输入法（离线优先 fork）
 
-[下载](https://github.com/que3/msime-windows/releases) · [功能说明](docs/features.md) · [隐私说明](PRIVACY.md) · [fork 维护说明](docs/fork-notes.md) · [English README](README.en.md) · [上游项目](https://github.com/metasequoiaime/MSIME-Windows)
+[下载](https://github.com/que3/msime-windows/releases) · [使用说明](docs/user-guide.md) · [功能说明](docs/features.md) · [隐私说明](PRIVACY.md) · [fork 维护说明](docs/fork-notes.md) · [English README](README.en.md) · [上游项目](https://github.com/metasequoiaime/MSIME-Windows)
 
 <!-- badges:start -->
 [![Release](https://img.shields.io/github/v/release/que3/msime-windows?label=release)](https://github.com/que3/msime-windows/releases)
@@ -26,12 +26,12 @@
 - **联网规则**：安装后不会主动联网。只有下面几种情况会联网，[隐私说明](PRIVACY.md)逐项写了发到哪里、发什么：
   - 在设置里点击下载模型（语音识别模型、整句候选用的模型）。
   - 检查更新：读本仓库的 GitHub Releases。默认只在点击「检查更新」时联网；打开「自动下载更新」后才会在后台定期检查。
-  - AI 联想和语音文本润色：默认关闭，只连接你自己填写的接口地址（OpenAI 兼容接口或 Claude 接口，内网地址也可以）。
+  - AI 联想和语音润色：默认关闭，只连接你自己填写的接口地址（OpenAI 兼容接口或 Claude 接口，内网地址也可以）。
   - 数据同步：默认关闭，只连接你自己填写的 WebDAV 或 S3 地址。
 
   「设置 → 高级 → 网络代理」对以上几项都生效。
 - **AI 联想**：服务商只有「OpenAI 兼容」和「Claude」两种，接口地址、模型、Token 都由用户填写，没有内置地址。AI 的结果显示在候选窗的第二行，不再插进候选列表；用 `Tab` 切到这一行后按数字或空格选择（默认），或者改成用 `Ctrl + Enter`、`Ctrl + 数字` 选择，也可以用鼠标点。
-- **语音输入**：识别只在本机进行，模型按需下载（五个可选，其中一个是体积很小的 Paraformer），模型目录可以更改；录音触发方式六选一，包括单击鼠标中键和按住鼠标中键；新增纠正词；可选的文本润色只连接你自己填写的接口地址。
+- **语音输入**：识别只在本机进行，模型按需下载（五个可选，其中一个是体积很小的 Paraformer），模型目录可以更改；录音触发方式六选一，包括单击鼠标中键和按住鼠标中键；新增纠正词；可选的语音润色只连接你自己填写的接口地址。
 - **更新来源**：程序内的「检查更新」读本仓库的 [Releases](https://github.com/que3/msime-windows/releases)，不再访问上游官网的更新清单和下载镜像。
 
 各功能的用法见[功能说明](docs/features.md)。
@@ -60,7 +60,7 @@
 ## 反馈与贡献
 
 - 与本 fork 的改动有关的问题（离线与联网行为、AI 联想第二行、本地语音识别、安装包与更新），在[本仓库的 Issues](https://github.com/que3/msime-windows/issues) 反馈。
-- 输入法本身的通用问题和新功能建议，请到[上游仓库](https://github.com/metasequoiaime/MSIME-Windows)反馈；上游的贡献约定见[上游贡献指南](https://github.com/metasequoiaime/.github/blob/main/CONTRIBUTING.md)。设置程序里「帮助」和「反馈」页的链接打开的也是上游的页面。
+- 输入法本身的通用问题和新功能建议，请到[上游仓库](https://github.com/metasequoiaime/MSIME-Windows)反馈；上游的贡献约定见[上游贡献指南](https://github.com/metasequoiaime/.github/blob/main/CONTRIBUTING.md)。设置程序里的「帮助」页「完整使用说明」打开的是本仓库的[使用说明](docs/user-guide.md)（不再有单独的「反馈」页）。
 - 请注意不要在 Issue、PR、截图或日志中泄露 Token 等敏感信息。
 
 **要动代码的话，环境要求、从源码构建、打包和提交前检查写在 [CONTRIBUTING.md](CONTRIBUTING.md) 里；本 fork 特有的约束（不能改 `windows/` 和 DLL 与 Server 之间的协议等）写在 [docs/fork-notes.md](docs/fork-notes.md) 里。**

@@ -1,6 +1,6 @@
 # fork 维护说明
 
-写给维护本 fork（`que3/msime-windows`）的人：为什么这样设计、哪些东西不能动、怎么构建打包发布、哪些事还没有在真机上验证过。面向用户的说明在 [README](../README.md)、[功能说明](features.md) 和[隐私说明](../PRIVACY.md)。
+写给维护本 fork（`que3/msime-windows`）的人：为什么这样设计、哪些东西不能动、怎么构建打包发布、哪些事还没有在真机上验证过。面向用户的说明在 [README](../README.md)、[使用说明](user-guide.md)、[功能说明](features.md) 和[隐私说明](../PRIVACY.md)。
 
 ## 概况
 
@@ -59,14 +59,14 @@
 | 在关于页点「检查更新」 | `server/src/settings/native/native_page_about.cpp` → `native_settings_update_download.cpp` | `api.github.com` 的 `repos/que3/msime-windows/releases/latest`；有新版本且资产带 SHA256 时接着从 `github.com` 下载安装包 |
 | 后台检查更新，**仅当**用户打开了「自动下载更新」（`appearance.auto_download_update`，默认关） | Server 里的 `server/src/settings/update_check.cpp`：启动 2 分钟后一次，之后每 6 小时一次 | 同上 |
 | 打字时的 AI 联想，**仅当**总开关已开且接口地址和模型都已填写 | `server/src/ai/ai_assistant*.cpp` → `chat_completions.cpp` | 用户填写的接口地址 |
-| 录音结束后的文本润色，**仅当**润色已开且接口地址和模型都已填写 | `server/src/voice-input/voice_input_service.cpp` → `server/src/ai/chat_completions.cpp` | 用户填写的接口地址 |
+| 录音结束后的语音润色，**仅当**润色已开且接口地址和模型都已填写 | `server/src/voice-input/voice_input_service.cpp` → `server/src/ai/chat_completions.cpp` | 用户填写的接口地址 |
 | 在 AI 联想页或语音输入页点「测试连接」「查询模型」 | `server/src/settings/api_credential_test.cpp` | 用户填写的接口地址 |
 | 在数据同步页点「测试连接」「立即上传」「刷新设备」「恢复…」 | `server/src/settings/sync_service.cpp` → `remote_store_*.cpp` | 用户填写的 WebDAV 或 S3 地址 |
 
 不在表里的几件事：
 
 - 语音识别不联网，音频不会被写进任何网络连接。Server 只链接引擎语音库的麦克风采集目标 `MetasequoiaIme::VoiceCapture`，库里的云端转写与润色类（`MetasequoiaIme::Voice`）源码还在 `engine/voice/`，但产品的可执行文件不链接它。
-- 设置窗口里的链接（官网、Wiki、反馈、许可、各模型旁的「浏览器下载」）只是让系统浏览器打开网址，输入法自己不请求。
+- 设置窗口里的链接（帮助页的「完整使用说明」指向本仓库的 `docs/user-guide.md`、关于页的许可与隐私、各模型旁的「浏览器下载」）只是让系统浏览器打开网址，输入法自己不请求。
 - 安装器不联网。缺 VC 运行库时它会问要不要用浏览器打开微软的下载地址。
 - `collocation::CheckForUpdates`（打开设置窗口时探测 octagram 模型有没有新版本）的代码还在，但调用点已经去掉，见 `server/src/settings/settings_app.cpp` 里的注释。不要把它接回「自动」触发。
 - TSF DLL 不联网。
@@ -286,7 +286,7 @@ curl -s https://api.github.com/repos/que3/msime-windows/releases/latest
 - **自己的程序没有签名。** 安装包、Server、设置程序都没有代码签名，SmartScreen 和杀毒软件可能拦截，见[杀毒软件误报](antivirus-false-positives.md)。程序内更新靠 SHA256 而不是签名来确认安装包没被换过。
 - **语音纠正词在升级时不保留。** `<数据目录>\voice_corrections.txt` 不在安装器的保留名单（`installer/msime_setup.iss` 的 `IsPreservedAppDataItem`）里，也不在换数据目录时搬运的文件列表里：数据目录整个归输入法时，覆盖安装会把它清掉。它也不在「导出用户数据」和数据同步的归档里。修好之前，用户文档里提醒了升级前先导出。
 - **octagram 语法模型没有钉哈希**，只做格式校验（上游会重新训练，钉死摘要等于钉死每次重训）；万象 LTS 首次下载优先走 `cnb.cool` 镜像。这两点与「模型都从 GitHub release 下载并校验哈希」的直觉不同，隐私说明里如实写了。
-- **设置程序里「帮助」「反馈」页的链接仍指向上游**（上游的 Wiki、FAQ、Issues、官网）。它们只在用户点击时由浏览器打开。
+- **帮助页的「完整使用说明」指向本仓库的 [`docs/user-guide.md`](user-guide.md)**（原来指向上游 Wiki，并带有「遇到问题…」和 FAQ 链接，现已去掉）。关于页去掉了「官网」一栏，整个「反馈」页已删除。设置程序里不再有指向上游 Wiki / FAQ / 反馈的入口。
 - **截图是上游旧版本的。** `docs/images/` 下的截图没有重拍，其中两张还带着云候选和旧版 AI 候选，功能说明里已不再引用。
 
 ### 只经过测试、没有在真机上验证过的东西

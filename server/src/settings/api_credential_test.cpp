@@ -79,7 +79,7 @@ std::string ErrorDetail(const HttpResponse &response)
     return detail + "：" + message;
 }
 
-HttpResponse Get(ChatProtocol::Kind kind, const std::string &url, const std::string &token)
+HttpResponse Get(ChatProtocol::Kind kind, const std::string &url, const std::string &token, bool force_direct)
 {
     InitCurl();
     HttpResponse response;
@@ -91,7 +91,7 @@ HttpResponse Get(ChatProtocol::Kind kind, const std::string &url, const std::str
     for (const std::string &header : ChatProtocol::RequestHeaders(kind, token))
         headers = curl_slist_append(headers, header.c_str());
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    NetworkProxy::ApplyToCurl(curl);
+    NetworkProxy::ApplyToCurl(curl, force_direct);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteResponse);
@@ -135,7 +135,7 @@ ApiCredentialTest::Result TestAssistant(const ApiCredentialTest::Request &reques
     const auto fetched = ChatCompletions::Send(
         config.provider, config.endpoint, config.token,
         AiAssistant::detail::BuildChatRequest(ApiCredentialTest::detail::BuildChatProbeRequest(config)),
-        ApiCredentialTest::detail::kProbeTimeoutMs);
+        ApiCredentialTest::detail::kProbeTimeoutMs, {}, ChatProtocol::ProxyModeForcesDirect(Value(request, "proxy")));
     if (!fetched.content)
     {
         // 提示里带上具体原因。用户反馈自己的服务报错时，这一句就是全部线索。
@@ -157,7 +157,7 @@ ApiCredentialTest::Result TestPolish(const ApiCredentialTest::Request &request)
     const auto fetched = ChatCompletions::Send(
         Value(request, "provider"), Value(request, "endpoint"), Value(request, "token"),
         ApiCredentialTest::detail::BuildPolishProbeRequest(Value(request, "model"), Value(request, "prompt")),
-        ApiCredentialTest::detail::kProbeTimeoutMs);
+        ApiCredentialTest::detail::kProbeTimeoutMs, {}, ChatProtocol::ProxyModeForcesDirect(Value(request, "proxy")));
     if (!fetched.content)
         return {false, "测试失败：" + ChatCompletions::DescribeFailure(fetched.failure, fetched.detail)};
     return {true, "连接成功，接口地址和模型配置有效。"};
@@ -181,6 +181,8 @@ ModelListResult FetchModels(const Request &request)
     const ChatProtocol::Kind kind = ChatProtocol::KindOfProvider(Value(request, "provider"));
     const std::string endpoint = Value(request, "endpoint");
     const std::string token = Value(request, "token");
+    // 「查询模型」和正式请求、测试连接用同一个每功能代理选择：config 里带 proxy = none | global。
+    const bool direct = ChatProtocol::ProxyModeForcesDirect(Value(request, "proxy"));
     if (ChatProtocol::NormalizeEndpoint(kind, endpoint).empty())
         return {false, kEndpointHint, {}};
     const std::string url = ChatProtocol::ModelsEndpoint(kind, endpoint);
@@ -194,14 +196,14 @@ ModelListResult FetchModels(const Request &request)
     if (kind == ChatProtocol::Kind::Claude)
     {
         // Anthropic 的清单是分页的，默认一页 20 个。先要一大页；不认这个参数的兼容网关再按原地址要一次。
-        response = Get(kind, url + "?limit=1000", token);
+        response = Get(kind, url + "?limit=1000", token, direct);
         if (response.code == CURLE_OK && response.status >= 400 && response.status < 500 && response.status != 401 &&
             response.status != 403)
-            response = Get(kind, url, token);
+            response = Get(kind, url, token, direct);
     }
     else
     {
-        response = Get(kind, url, token);
+        response = Get(kind, url, token, direct);
     }
     if (!Succeeded(response))
         return {false, "查询模型失败：" + ErrorDetail(response) + "。" + kTypeModelHint, {}};

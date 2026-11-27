@@ -210,6 +210,7 @@ set(TEST_SOURCE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_neural_model.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_lattice_model.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_network_proxy.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_per_feature_proxy.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_update_download.cpp"
     # 版本通道判定与「GitHub Release JSON → 更新候选」的映射，纯函数，不联网。
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_update_channel.cpp"
@@ -320,6 +321,9 @@ target_compile_definitions(${TEST_EXECUTABLE_NAME}
     PRIVATE
     MSIME_AI_ASSISTANT_TEST
     "MSIME_DEFAULT_CONFIG_PATH=\"${CMAKE_SOURCE_DIR}/../installer/default_config/config.default.toml\""
+    # 真实的 v0.15.0 出厂模板（git show v0.15.0:installer/default_config/config.default.toml，与基线提交
+    # 6c587f6f 逐字相同），给「升级不改用户设置」的逐键回归用。
+    "MSIME_V0_15_0_CONFIG_PATH=\"${CMAKE_SOURCE_DIR}/tests/data/config_v0_15_0.default.toml\""
     "MSIME_CUSTOM_SHUANGPIN_EXAMPLE_PATH=\"${CMAKE_SOURCE_DIR}/../docs/custom-shuangpin.example.toml\""
     "MSIME_DICTIONARY_REPLAY_EXE=\"$<TARGET_FILE:${DICTIONARY_REPLAY_EXECUTABLE_NAME}>\""
 )

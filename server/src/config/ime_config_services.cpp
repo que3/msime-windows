@@ -29,6 +29,8 @@ bool SetConfiguredVoiceInputString(const std::string &key, const std::string &va
         return false;
     if (key == "polish_provider" && !ChatProtocol::IsKnownProvider(value))
         return false;
+    if (key == "polish_proxy_mode" && !ChatProtocol::IsValidProxyMode(value))
+        return false;
 
     // 润色的地址、模型、Token 按服务商分槽：polish_endpoint_<id> / polish_model_<id> / polish_token_<id>。
     // The store has to happen under the writer lock, while WriteConfiguredValue does file I/O and a cross-process
@@ -86,6 +88,8 @@ bool SetConfiguredVoiceInputString(const std::string &key, const std::string &va
         target = &VoiceInputConfig::polish_prompt_custom_3;
     else if (key == "language")
         target = &VoiceInputConfig::language;
+    else if (key == "polish_proxy_mode")
+        target = &VoiceInputConfig::polish_proxy_mode;
     else if (key == "commit_mode")
         target = &VoiceInputConfig::commit_mode;
     if (!target || !WriteConfiguredValue("voice_input", key, EscapeTomlBasicString(value)))
@@ -283,6 +287,15 @@ bool ApplyAiAssistantString(const std::string &key, const std::string &value)
             return false;
         g_ai_assistant.row_select_mode = value;
         SyncCandidateRowCommitChords();
+        return true;
+    }
+    if (key == "proxy_mode")
+    {
+        // AI 联想自己的代理选择：none 直连 | global 跟随全局，与 DLL 的 candidate_translations 无关。
+        if (!ChatProtocol::IsValidProxyMode(value) ||
+            !WriteConfiguredValue("ai_assistant", key, EscapeTomlBasicString(value)))
+            return false;
+        g_ai_assistant.proxy_mode = value;
         return true;
     }
     // 不带服务商后缀的 endpoint / model / token 写当前服务商的槽位。

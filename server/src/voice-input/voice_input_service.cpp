@@ -781,9 +781,10 @@ std::string Polish(const std::string &text, const VoiceInputConfig &config, std:
         DIAG_LOGF(L"voice: polish failed (request body), committing original asr text");
         return text;
     }
-    const ChatCompletions::Result reply =
-        ChatCompletions::FetchContent(slot.kind, slot.endpoint, slot.token, payload, kPolishTimeoutMs,
-                                      [voice_session] { return g_voice_session.load() != voice_session; });
+    const ChatCompletions::Result reply = ChatCompletions::FetchContent(
+        slot.kind, slot.endpoint, slot.token, payload, kPolishTimeoutMs,
+        [voice_session] { return g_voice_session.load() != voice_session; },
+        ChatProtocol::ProxyModeForcesDirect(config.polish_proxy_mode));
     if (!reply.content)
     {
         DIAG_LOGF(L"voice: polish failed ({}), provider={}, committing original asr text", DescribePolishFailure(reply),

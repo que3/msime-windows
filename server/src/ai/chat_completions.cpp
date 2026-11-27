@@ -155,13 +155,14 @@ std::string CurlErrorText(CURLcode code, const char *error_buffer)
 namespace ChatCompletions
 {
 Result FetchContent(const std::string &endpoint, const std::string &token, const std::string &payload, long timeout_ms,
-                    const std::function<bool()> &cancelled)
+                    const std::function<bool()> &cancelled, bool force_direct)
 {
-    return FetchContent(ChatProtocol::Kind::OpenAi, endpoint, token, payload, timeout_ms, cancelled);
+    return FetchContent(ChatProtocol::Kind::OpenAi, endpoint, token, payload, timeout_ms, cancelled, force_direct);
 }
 
 Result FetchContent(ChatProtocol::Kind kind, const std::string &endpoint, const std::string &token,
-                    const std::string &payload, long timeout_ms, const std::function<bool()> &cancelled)
+                    const std::string &payload, long timeout_ms, const std::function<bool()> &cancelled,
+                    bool force_direct)
 {
     Result result;
     if (IsCancelled(cancelled))
@@ -186,7 +187,7 @@ Result FetchContent(ChatProtocol::Kind kind, const std::string &endpoint, const 
         headers = curl_slist_append(headers, header.c_str());
 
     curl_easy_setopt(curl, CURLOPT_URL, endpoint.c_str());
-    NetworkProxy::ApplyToCurl(curl);
+    NetworkProxy::ApplyToCurl(curl, force_direct);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.c_str());
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(payload.size()));
@@ -273,7 +274,8 @@ Result FetchContent(ChatProtocol::Kind kind, const std::string &endpoint, const 
 }
 
 Result Send(std::string_view provider, std::string_view endpoint, std::string_view token,
-            const ChatProtocol::Request &request, long timeout_ms, const std::function<bool()> &cancelled)
+            const ChatProtocol::Request &request, long timeout_ms, const std::function<bool()> &cancelled,
+            bool force_direct)
 {
     const ChatProtocol::Kind kind = ChatProtocol::KindOfProvider(provider);
     const std::string url = ChatProtocol::NormalizeEndpoint(kind, endpoint);
@@ -285,7 +287,7 @@ Result Send(std::string_view provider, std::string_view endpoint, std::string_vi
         return result;
     }
     Result result = FetchContent(kind, url, ChatProtocol::UsableToken(token), ChatProtocol::BuildBody(kind, request),
-                                 timeout_ms, cancelled);
+                                 timeout_ms, cancelled, force_direct);
     if (!result.content)
         return result;
     // 推理模型会把 <think>…</think> 混在正文里；剥掉之后什么都不剩，说明输出上限全花在了思考上。

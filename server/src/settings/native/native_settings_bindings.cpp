@@ -241,7 +241,6 @@ const std::vector<PageInfo> &Pages()
         {"advanced-settings", L"高级", L"sidebar/advanced.svg", &BuildAdvancedPage},
         {"help-settings", L"帮助", L"sidebar/help.svg", &BuildHelpPage},
         {"about-settings", L"关于", L"sidebar/about.svg", &BuildAboutPage},
-        {"feedback-settings", L"反馈", L"sidebar/feedback.svg", &BuildFeedbackPage},
     };
     return pages;
 }

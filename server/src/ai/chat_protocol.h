@@ -21,6 +21,27 @@ enum class Kind
 inline constexpr char kProviderOpenAi[] = "openai";
 inline constexpr char kProviderClaude[] = "claude";
 inline constexpr char kAnthropicVersion[] = "2023-06-01";
+
+// 单个联网功能（AI 联想、语音润色）各自的网络代理选择，和 [network] 全局代理分开。地址常是内网或本机，
+// 被系统代理挡住就连不上，所以默认直连。模型下载、检查更新、数据同步不受它影响，只看全局设置。
+//   none   ：不使用代理、直连（默认）；libcurl 里用显式空代理串，连环境变量和系统代理一并屏蔽。
+//   global ：跟随「高级 → 网络代理」的全局设置。
+inline constexpr char kProxyModeNone[] = "none";
+inline constexpr char kProxyModeGlobal[] = "global";
+inline bool IsValidProxyMode(std::string_view mode)
+{
+    return mode == kProxyModeNone || mode == kProxyModeGlobal;
+}
+// 非法值（含空串、旧配置残留）一律当默认的 none。
+inline std::string NormalizeProxyMode(std::string_view mode)
+{
+    return IsValidProxyMode(mode) ? std::string(mode) : std::string(kProxyModeNone);
+}
+// 这次请求要不要强制直连：只有明确选了 global 才跟随全局代理，其余（含默认 none、非法值）都直连。
+inline bool ProxyModeForcesDirect(std::string_view mode)
+{
+    return mode != kProxyModeGlobal;
+}
 // Messages API 的 max_tokens 是必填项，调用方没给上限时用它。
 inline constexpr int kClaudeDefaultMaxTokens = 1024;
 
