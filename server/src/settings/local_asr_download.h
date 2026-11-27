@@ -54,4 +54,22 @@ std::filesystem::path PromptForFile(HWND owner);
 // 该 id 任务进行中拒绝。返回删完之后模型是否已经不算安装（有文件被占用删不掉时为 false）。
 bool Delete(const std::string &model_id);
 
+// ---- 说话人区分模型（会议纪要用；装进指定根目录的 speaker/ 下）----
+//
+// 段模型压缩包 + 声纹 onnx，合计约 35 MB，只从 GitHub Releases 下载并核对钉死的 SHA256，只由用户点击
+// 触发。root 是要装进去的根目录（纪要页按会议纪要的模型目录传，可能与语音输入目录不同）。
+
+// 这个 root 下说话人模型的状态（state / progress / error / model_installed）。
+ModelStatus SpeakerStatus(const std::filesystem::path &root);
+
+// 下载缺的部分（段模型 / 声纹 onnx）到 <root>/speaker/。已就绪或已在下载时返回 true；其他任务进行中
+// 返回 false。
+bool StartSpeakerDownload(const std::filesystem::path &root);
+
+// 导入用户自行下载的段模型压缩包或声纹 onnx（按 SHA256 识别），装进 <root>/speaker/。
+bool ImportSpeaker(const std::filesystem::path &root, const std::filesystem::path &source);
+
+// 删除 <root>/speaker/。返回删完之后是否已经不算安装。
+bool DeleteSpeaker(const std::filesystem::path &root);
+
 } // namespace local_asr_download
