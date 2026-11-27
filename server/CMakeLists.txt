@@ -739,6 +739,8 @@ target_include_directories(${SETTINGS_EXECUTABLE_NAME}
 target_link_libraries(${SETTINGS_EXECUTABLE_NAME} PRIVATE
     msimeui
     MetasequoiaIme::Engine
+    # 设置页的「录音设备」下拉要在设置进程里枚举采集端点（voice_settings_host）。
+    MetasequoiaIme::VoiceCapture
     fmt::fmt
     Boost::locale
     Boost::json

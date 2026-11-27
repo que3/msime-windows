@@ -99,6 +99,10 @@ bool SetConfiguredVoiceInputString(const std::string &key, const std::string &va
         target = &VoiceInputConfig::polish_proxy_mode;
     else if (key == "commit_mode")
         target = &VoiceInputConfig::commit_mode;
+    else if (key == "input_device_id")
+        target = &VoiceInputConfig::input_device_id;
+    else if (key == "input_device_name")
+        target = &VoiceInputConfig::input_device_name;
     if (!target || !WriteConfiguredValue("voice_input", key, EscapeTomlBasicString(value)))
         return false;
     {

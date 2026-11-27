@@ -25,6 +25,10 @@ struct VoiceInputConfig
     std::string hotkey_custom;
     // 长按类方式（ralt / ctrl_win / rctrl_ralt / mouse_middle_hold / custom_hold）录音时按空格锁定，松手不停止。
     bool hotkey_hold_space_lock = true;
+    // 录音设备。input_device_id 是 WASAPI 端点 ID（UTF-8），空 = 跟随系统默认录音设备。
+    // input_device_name 只存上次选中设备的显示名，设备被拔掉、列表里找不到它时用来显示名字。
+    std::string input_device_id;
+    std::string input_device_name;
     // 语音识别只在本机做。使用的本地模型 id（voice-input/local_asr_catalog.h）；空 = 未选择。
     std::string local_asr_model = "x-asr-zh-en-streaming";
     // 模型安装目录（UTF-8 的绝对路径）；空 = <DataDir>\models\voice-asr。更改后不搬运已有模型。

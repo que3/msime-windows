@@ -887,6 +887,8 @@ bool LoadImeConfig()
         if (!voice.hotkey_custom.empty() && !VoiceHotkeyChord::Parse(voice.hotkey_custom).has_value())
             voice.hotkey_custom.clear();
         voice.hotkey_hold_space_lock = tbl["voice_input"]["hotkey_hold_space_lock"].value_or(true);
+        voice.input_device_id = tbl["voice_input"]["input_device_id"].value_or(std::string());
+        voice.input_device_name = tbl["voice_input"]["input_device_name"].value_or(std::string());
         voice.local_asr_model = tbl["voice_input"]["local_asr_model"].value_or(std::string("x-asr-zh-en-streaming"));
         voice.local_asr_model_dir =
             NormalizeVoiceModelDirectory(tbl["voice_input"]["local_asr_model_dir"].value_or(std::string()));
