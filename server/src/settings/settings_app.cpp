@@ -74,6 +74,8 @@ constexpr UINT kQuitSettings = WM_APP + 5;
 constexpr UINT kModelUpdateChecked = WM_APP + 6;
 // Server 的语音提示框点了「打开设置」：激活并停在语音输入页。与 settings_launcher.cpp 同值。
 constexpr UINT kOpenVoiceSection = WM_APP + 7;
+// 阶段 B 的气泡「打开设置」停在「AI 服务」页。与 settings_launcher.cpp 同值。
+constexpr UINT kOpenAiServiceSection = WM_APP + 8;
 // Timer 1 is msimeui's caret blink in the Direct2D window, so ours start elsewhere.
 constexpr UINT_PTR kConfigReloadTimer = 0x5301;
 constexpr UINT_PTR kLingerTimer = 0x5302;
@@ -331,6 +333,7 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
 
     const VoiceInputConfig &voice = GetConfiguredVoiceInput();
     const AiAssistantConfig &ai = GetConfiguredAiAssistant();
+    const AiServiceConfig ai_service = GetConfiguredAiService();
     const NetworkProxyConfig network_proxy = GetConfiguredNetworkProxy();
     const SyncConfig sync = GetConfiguredSync();
     const FrequencyAdjustmentConfig &frequency = GetConfiguredFrequencyAdjustment();
@@ -658,8 +661,6 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"local_asr_runtime_url", local_asr::SourceUrl(local_asr::RuntimeArchive())},
             {"local_asr_vad_url", local_asr::SourceUrl(local_asr::VadModel())},
             {"polish_text", voice.polish_text},
-            {"polish_proxy_mode", voice.polish_proxy_mode},
-            {"polish_provider", voice.polish_provider},
             {"polish_prompt_id", voice.polish_prompt_id},
             {"polish_prompt", voice.polish_prompt},
             {"polish_prompt_custom_1", voice.polish_prompt_custom_1},
@@ -689,6 +690,14 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"prompt_custom_1", ai.prompt_custom_1},
             {"prompt_custom_2", ai.prompt_custom_2},
             {"prompt_custom_3", ai.prompt_custom_3}}},
+          // [ai_service]：语音润色与会议纪要总结共用的接口配置。endpoints / models / tokens 以服务商 id 为键，
+          // 对应 config.toml 里的 endpoint_<id> / model_<id> / token_<id>。
+          {"ai_service",
+           {{"provider", ai_service.provider},
+            {"endpoints", ai_service.endpoints},
+            {"models", ai_service.models},
+            {"tokens", ai_service.tokens},
+            {"proxy_mode", ai_service.proxy_mode}}},
           {"network", {{"proxy_mode", network_proxy.mode}, {"proxy_server", network_proxy.server}}},
           {"sync",
            {{"enabled", sync.enabled},
@@ -734,20 +743,6 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
           {"statistics",
            {{"enabled", GetConfiguredStatisticsEnabled()}, {"retention", GetConfiguredStatisticsRetention()}}}}}};
     payload["data"]["voice_input"]["polish_presets"] = std::move(polish_presets);
-    // 润色的地址、模型、Token 按服务商分槽；快照里的键名与 config.toml、configUpdate 的键名相同
-    // （polish_endpoint_openai 等），页面改哪个槽就写哪个键。
-    for (const auto provider : VoiceInput::PolishProviders())
-    {
-        const std::string id(provider);
-        const auto slot = [&id](const std::map<std::string, std::string> &values) {
-            const auto found = values.find(id);
-            return found == values.end() ? std::string() : found->second;
-        };
-        nlohmann::json &voice_json = payload["data"]["voice_input"];
-        voice_json[VoiceInput::PolishEndpointKey(id)] = slot(voice.polish_endpoints);
-        voice_json[VoiceInput::PolishModelKey(id)] = slot(voice.polish_models);
-        voice_json[VoiceInput::PolishTokenKey(id)] = slot(voice.polish_tokens);
-    }
     payload["data"]["helpcode"]["custom_schemas"] = CustomHelpcodeSchemasJson();
     payload["data"]["helpcode"]["custom_directory"] = GetCustomHelpcodeDirectory();
     payload["data"]["input"]["custom_shuangpin_schemas"] = CustomShuangpinSchemasJson();
@@ -1101,6 +1096,23 @@ bool ApplyConfigUpdate(const json::object &data)
         if (value.is_int64())
             return SetConfiguredAiAssistantInt(key, static_cast<int>(value.as_int64()));
         return false;
+    }
+    if (path.rfind("ai_service.", 0) == 0)
+    {
+        std::string key = path.substr(std::string("ai_service.").size());
+        const json::value &value = data.at("value");
+        // `endpoint@<id>` / `model@<id>` / `token@<id>`：设置页按服务商写槽位（<id> 是 openai / claude），
+        // 和 AI 联想页同一套写法。@ 不会出现在配置键名里，用它指明目标服务商。
+        const size_t at = key.find('@');
+        if (at != std::string::npos)
+        {
+            const std::string field = key.substr(0, at);
+            const std::string provider = key.substr(at + 1);
+            if (provider.empty() || !value.is_string())
+                return false;
+            return SetConfiguredAiServiceProviderValue(provider, field, json::value_to<std::string>(value));
+        }
+        return value.is_string() && SetConfiguredAiServiceString(key, json::value_to<std::string>(value));
     }
     if (path.rfind("network.", 0) == 0)
     {
@@ -2375,6 +2387,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w_param, LPARAM l_pa
         ActivateWindow(hwnd);
         ShowSection("voice");
         return 0;
+    case kOpenAiServiceSection:
+        ActivateWindow(hwnd);
+        ShowSection("ai-service");
+        return 0;
     case kScanSkinCatalog:
         PostConfig(true);
         return 0;
@@ -2536,6 +2552,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show_
     {
         g_initial_page = "about-settings";
         open_section_message = kOpenAboutSection;
+    }
+    else if (arguments.find(L"--ai-service") != std::wstring::npos)
+    {
+        g_initial_page = "ai-service";
+        open_section_message = kOpenAiServiceSection;
     }
     else if (arguments.find(L"--voice") != std::wstring::npos)
     {

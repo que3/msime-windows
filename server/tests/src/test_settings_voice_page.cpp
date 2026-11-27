@@ -281,185 +281,75 @@ TEST_CASE(voice_page_corrections_import_panel)
     scene.onScreen = false;
 }
 
-// 润色的地址、模型、Token 按服务商分槽：切换服务商显示它自己存的那一份，改哪个槽就写哪个键。
-TEST_CASE(voice_page_polish_uses_per_provider_slots)
+// 语音润色分区瘦身：只剩开关、提示词和一行跳转到「AI 服务」页的链接。接口地址、模型、Token、代理、
+// 测试连接、查询模型、服务商下拉都挪走了，页面也不发它们对应的消息。
+TEST_CASE(voice_page_polish_section_is_slim_and_links_to_ai_service)
 {
     auto &scene = VoicePageScene::Create();
     Json voice = DefaultVoice();
     voice["polish_text"] = true;
-    voice["polish_endpoint_openai"] = "http://192.168.1.10:8000/v1";
-    voice["polish_model_openai"] = "qwen-local";
-    voice["polish_token_openai"] = "sk-openai";
-    voice["polish_endpoint_claude"] = "http://192.168.1.20:9000";
-    voice["polish_model_claude"] = "claude-local";
     scene.Snapshot(voice);
 
-    Dropdown *provider = DropdownWithValue(scene, "openai");
-    REQUIRE(provider != nullptr);
-    REQUIRE(provider->GetOptions().size() == 2);
-    REQUIRE(provider->GetOptions()[0].label == L"OpenAI 兼容");
-    REQUIRE(provider->GetOptions()[1].label == L"Claude");
-    REQUIRE(provider->GetOptions()[1].value == "claude");
-
-    // 输入框的顺序：纠正词两个，然后是接口地址、模型、Token、提示词。
-    auto inputs = scene.Visible<InputBox>();
-    REQUIRE(inputs.size() == 6);
-    InputBox *endpoint = inputs[2];
-    InputBox *model = inputs[3];
-    InputBox *token = inputs[4];
-    REQUIRE(scene.LabelVisible(L"模型（必填）"));
-    REQUIRE(endpoint->GetText() == L"http://192.168.1.10:8000/v1");
-    REQUIRE(model->GetText() == L"qwen-local");
-    REQUIRE(token->GetText() == L"sk-openai");
-
-    // 测试连接：service 是 voice.polish，配置是界面上此刻的这一份，值全是字符串。
+    // 没有服务商 / 代理下拉（只有提示词下拉），也没有测试连接、查询模型按钮。
+    REQUIRE(DropdownWithValue(scene, "openai") == nullptr);
+    REQUIRE(DropdownWithValue(scene, "claude") == nullptr);
+    REQUIRE(scene.FindPlainButton(L"测试连接") == nullptr);
+    REQUIRE(scene.FindPlainButton(L"查询模型") == nullptr);
+    REQUIRE(!scene.LabelVisible(L"接口地址（必填）"));
+    REQUIRE(!scene.LabelVisible(L"模型（必填）"));
+    // 跳转链接：点一下导航到「AI 服务」页。
+    auto *link = scene.FindLabel(L"接口地址、模型、Token 和网络代理在「AI 服务」页设置。点这里前往。");
+    REQUIRE(link != nullptr);
     scene.sent.clear();
-    scene.Click(scene.FindPlainButton(L"测试连接"));
-    auto tests = scene.Sent("apiCredentialTest");
-    REQUIRE(tests.size() == 1);
-    REQUIRE(tests[0]["data"]["service"] == "voice.polish");
-    Json config = tests[0]["data"]["config"];
-    REQUIRE(config["provider"] == "openai");
-    REQUIRE(config["endpoint"] == "http://192.168.1.10:8000/v1");
-    REQUIRE(config["model"] == "qwen-local");
-    REQUIRE(config["token"] == "sk-openai");
-    // 提示词是已经解析好的那一段（这里是内置的「精炼整理」），不再发提示词的 id 和各个槽位。
-    REQUIRE(config["prompt"].is_string());
-    REQUIRE(config["prompt"].get<std::string>().find("语音转写整理助手") != std::string::npos);
-    for (const auto &item : config.items())
-    {
-        REQUIRE(item.value().is_string());
-        REQUIRE(item.key().rfind("polish_", 0) != 0);
-    }
-    scene.Receive(Json{{"type", "apiCredentialTestResult"},
-                       {"requestId", tests[0]["data"]["requestId"]},
-                       {"ok", true},
-                       {"message", "连接正常。"}});
-    REQUIRE(scene.LabelVisible(L"连接正常。"));
-
-    // 查询模型：只带去哪里问、用什么凭据。
-    scene.sent.clear();
-    scene.Click(scene.FindPlainButton(L"查询模型"));
-    auto lists = scene.Sent("apiModelList");
-    REQUIRE(lists.size() == 1);
-    REQUIRE(lists[0]["data"]["service"] == "voice.polish");
-    config = lists[0]["data"]["config"];
-    REQUIRE(config.size() == 4);
-    REQUIRE(config["provider"] == "openai");
-    REQUIRE(config["endpoint"] == "http://192.168.1.10:8000/v1");
-    REQUIRE(config["token"] == "sk-openai");
-    // 每功能代理选择也随查询模型一并带上，默认 none（直连）。
-    REQUIRE(config["proxy"] == "none");
-    scene.Receive(Json{{"type", "apiModelListResult"},
-                       {"requestId", lists[0]["data"]["requestId"]},
-                       {"ok", false},
-                       {"message", "没查到模型，请直接填写模型名。"},
-                       {"models", Json::array()}});
-    REQUIRE(scene.LabelVisible(L"没查到模型，请直接填写模型名。"));
-
-    // 切到 Claude：打开下拉、↑ 跳到末项、回车。显示 Claude 那一槽存的值（Token 没存过，是空的），之前的查询结果清掉。
-    scene.sent.clear();
-    scene.harness.GiveWindowKeyboardFocus();
-    const auto rect = provider->GetBounds();
-    scene.harness.Click(rect.x + 20.0f, rect.y + rect.height * 0.5f);
-    scene.harness.Key(VK_UP);
-    scene.harness.Key(VK_RETURN);
-    REQUIRE(provider->GetValue() == "claude");
-    REQUIRE(scene.ConfigWritten("voice_input.polish_provider", "claude"));
-    REQUIRE(endpoint->GetText() == L"http://192.168.1.20:9000");
-    REQUIRE(model->GetText() == L"claude-local");
-    REQUIRE(token->GetText().empty());
-    REQUIRE(!scene.LabelVisible(L"没查到模型，请直接填写模型名。"));
-    REQUIRE(!scene.LabelVisible(L"连接正常。"));
-    // 切换本身不改任何一槽的内容。
-    for (const std::string &path : scene.ConfigPathsWritten())
-        REQUIRE(path == "voice_input.polish_provider");
-
-    // 在 Claude 下改 Token：写的是 Claude 的槽位。
-    scene.sent.clear();
-    scene.TypeInto(token, L"k");
-    scene.Click(scene.FindPlainButton(L"测试连接"));
-    REQUIRE(scene.ConfigWritten("voice_input.polish_token_claude", "k"));
-    tests = scene.Sent("apiCredentialTest");
-    REQUIRE(tests.size() == 1);
-    REQUIRE(tests[0]["data"]["config"]["provider"] == "claude");
-    REQUIRE(tests[0]["data"]["config"]["endpoint"] == "http://192.168.1.20:9000");
-    REQUIRE(tests[0]["data"]["config"]["token"] == "k");
-    for (const std::string &path : scene.ConfigPathsWritten())
-        REQUIRE(path.find("openai") == std::string::npos);
+    scene.Click(link);
+    REQUIRE(scene.host.navigated.size() == 1);
+    REQUIRE(scene.host.navigated[0] == "ai-service");
+    // 页面不再发 voice.polish / ai.service 的测试连接或查询模型消息。
+    REQUIRE(scene.Sent("apiCredentialTest").empty());
+    REQUIRE(scene.Sent("apiModelList").empty());
     scene.onScreen = false;
 }
 
-// 语音润色分区有「网络代理」下拉（直连 / 跟随全局）：反映快照、改动写回 polish_proxy_mode，并随测试连接带上。
-TEST_CASE(voice_page_polish_proxy_dropdown_round_trips)
+// 开着润色却没在「AI 服务」页填齐地址或模型时，页面提醒润色暂时不会生效；填齐后提醒消失。
+TEST_CASE(voice_page_polish_hints_when_ai_service_incomplete)
 {
     auto &scene = VoicePageScene::Create();
     Json voice = DefaultVoice();
+    scene.Snapshot(voice, DefaultAiService());
+    REQUIRE(!scene.LabelContaining(L"暂时不会生效"));
+    // 开了开关但 ai_service 为空：提示。
     voice["polish_text"] = true;
-    voice["polish_endpoint_openai"] = "http://10.0.0.2:8080/v1";
-    voice["polish_model_openai"] = "m";
-    scene.Snapshot(voice); // polish_proxy_mode 缺省 -> none（直连）
-
-    Dropdown *proxy = DropdownWithValue(scene, "none");
-    REQUIRE(proxy != nullptr);
-    REQUIRE(proxy->GetOptions().size() == 2);
-    REQUIRE(proxy->GetOptions()[0].value == "none");
-    REQUIRE(proxy->GetOptions()[0].label == L"不使用代理（直连）");
-    REQUIRE(proxy->GetOptions()[1].value == "global");
-
-    // 改成「跟随全局」：开下拉、↑ 跳到末项、回车（与服务商下拉同一套交互），写回 voice_input.polish_proxy_mode。
-    scene.sent.clear();
-    scene.harness.GiveWindowKeyboardFocus();
-    const auto rect = proxy->GetBounds();
-    scene.harness.Click(rect.x + 20.0f, rect.y + rect.height * 0.5f);
-    scene.harness.Key(VK_UP);
-    scene.harness.Key(VK_RETURN);
-    REQUIRE(proxy->GetValue() == "global");
-    REQUIRE(scene.ConfigWritten("voice_input.polish_proxy_mode", "global"));
-
-    // 测试连接的 config 里带上当前的代理选择。
-    scene.sent.clear();
-    scene.Click(scene.FindPlainButton(L"测试连接"));
-    const auto tests = scene.Sent("apiCredentialTest");
-    REQUIRE(tests.size() == 1);
-    REQUIRE(tests[0]["data"]["config"]["proxy"] == "global");
+    scene.Snapshot(voice, DefaultAiService());
+    REQUIRE(scene.LabelContaining(L"暂时不会生效"));
+    // 在「AI 服务」页填齐当前服务商的地址和模型：提示消失。
+    Json service = DefaultAiService();
+    service["endpoints"]["openai"] = "http://10.0.0.2:8080/v1/chat/completions";
+    service["models"]["openai"] = "m";
+    scene.Snapshot(voice, service);
+    REQUIRE(!scene.LabelContaining(L"暂时不会生效"));
     scene.onScreen = false;
 }
 
-// 开着润色却没填地址或模型时，页面提醒润色不会生效；填齐后提醒消失。
-TEST_CASE(voice_page_polish_hints_when_incomplete)
-{
-    auto &scene = VoicePageScene::Create();
-    Json voice = DefaultVoice();
-    scene.Snapshot(voice);
-    REQUIRE(!scene.LabelContaining(L"润色才会生效"));
-    voice["polish_text"] = true;
-    scene.Snapshot(voice);
-    REQUIRE(scene.LabelContaining(L"润色才会生效"));
-    voice["polish_endpoint_openai"] = "http://10.0.0.2:8080/v1/chat/completions";
-    voice["polish_model_openai"] = "m";
-    scene.Snapshot(voice);
-    REQUIRE(!scene.LabelContaining(L"润色才会生效"));
-    scene.onScreen = false;
-}
-
-// 下载模型时每两秒来一份新快照：正在输入的框不能被它冲掉。
+// 下载模型时每两秒来一份新快照：正在输入的框（这里是提示词框）不能被它冲掉。
 TEST_CASE(voice_page_snapshot_keeps_text_being_typed)
 {
     auto &scene = VoicePageScene::Create();
     Json voice = DefaultVoice();
-    voice["polish_endpoint_openai"] = "http://a";
+    voice["polish_text"] = true;
+    voice["polish_prompt_id"] = "custom_1";
     scene.Snapshot(voice);
+    auto *prompt = scene.FindLabel(L"润色提示词");
+    REQUIRE(prompt != nullptr);
+    // 提示词框是页面上最后一个输入框。
     const auto inputs = scene.Visible<InputBox>();
-    REQUIRE(inputs.size() == 6);
-    InputBox *endpoint = inputs[2];
-    scene.TypeInto(endpoint, L"x");
-    const std::wstring typed = endpoint->GetText();
-    REQUIRE(typed != L"http://a");
+    REQUIRE(!inputs.empty());
+    InputBox *promptBox = inputs.back();
+    scene.TypeInto(promptBox, L"我自己的提示词");
+    const std::wstring typed = promptBox->GetText();
     voice["local_asr_status"]["sense-voice-small"] = Status("downloading", false, 7);
     voice["local_asr_busy"] = true;
     scene.Snapshot(voice);
-    REQUIRE(endpoint->GetText() == typed);
+    REQUIRE(promptBox->GetText() == typed);
     REQUIRE(scene.LabelVisible(L"下载中 7%"));
     scene.onScreen = false;
 }

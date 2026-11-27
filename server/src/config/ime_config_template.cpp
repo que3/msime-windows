@@ -114,6 +114,37 @@ void MigrateLegacyAiAssistant(std::map<std::string, std::string> &user_values,
         user_values[id("token_openai")] = legacy_token->second;
 }
 
+// 语音润色的接口配置从 [voice_input] 的 polish_* 搬到了新段 [ai_service]（与会议纪要总结共用）。排在
+// LegacyVoiceInputMigration 之后：上游旧格式先被折算成 polish_*_openai，这里再把 polish_* 搬进 ai_service。
+// 旧键有值就原样搬（Token 的密文/明文字面量原样搬，不在这里解密），然后从 user_values 里删掉旧键——
+// 它们已不在新模板里，留着会让凭证重放把 Token 又插回 [voice_input]。用户已有的值一个都不丢。
+void MigrateLegacyAiService(std::map<std::string, std::string> &user_values)
+{
+    const auto voice_id = [](const std::string &key) { return MakeTomlAssignmentId("voice_input", key); };
+    const auto ai_id = [](const std::string &key) { return MakeTomlAssignmentId("ai_service", key); };
+    const auto adopt = [&](const std::string &ai_key, const std::string &voice_key) {
+        const auto src = user_values.find(voice_id(voice_key));
+        if (src == user_values.end())
+            return;
+        const std::string literal = src->second;
+        user_values.erase(src);
+        // ai_service 槽位已有非空值时以新段为准（用户在新页填过），其余情况采纳旧值。
+        const auto dst = user_values.find(ai_id(ai_key));
+        const bool dst_empty = dst == user_values.end() || UnquoteTomlScalar(dst->second).empty();
+        if (dst_empty)
+            user_values[ai_id(ai_key)] = literal;
+    };
+    adopt("provider", "polish_provider");
+    adopt("proxy_mode", "polish_proxy_mode");
+    for (const std::string_view provider : AiAssistant::kProviderIds)
+    {
+        const std::string id(provider);
+        adopt("endpoint_" + id, "polish_endpoint_" + id);
+        adopt("model_" + id, "polish_model_" + id);
+        adopt("token_" + id, "polish_token_" + id);
+    }
+}
+
 // 以新模板为骨架（注释、分节顺序、新增项都来自新版），只把用户改过的值填回去。
 std::string MergeTomlIntoTemplate(const std::string &template_text, std::map<std::string, std::string> user_values,
                                   const std::map<std::string, std::string> &baseline_values)
@@ -139,6 +170,8 @@ std::string MergeTomlIntoTemplate(const std::string &template_text, std::map<std
         {
             user_values.erase(retired);
         }
+        // 折算完上游旧格式后，把 [voice_input] 的 polish_* 接口配置搬进 [ai_service]。
+        MigrateLegacyAiService(user_values);
     }
     // Shift+U 由 Unicode 码位输入改成了部件拆字反查，开关从 utility.unicode_mode 改名为
     // utility.radical_mode。旧键已不在模板里、会被丢弃：关掉过它的用户（Shift+U 直接打大写 U）
@@ -288,13 +321,14 @@ std::string LegacyPolishDefaultModel(const std::string &provider)
     return found == kModels.end() ? std::string() : found->second;
 }
 
-// 已经退役的 [voice_input] 凭证键：云端识别的 App Key / Token，以及旧润色服务商的 Token 槽位。
+// 已经退役的 [voice_input] 凭证键：云端识别的 App Key / Token，以及旧润色服务商（openai / claude 以外）的
+// Token 槽位。polish_token_openai / polish_token_claude 由 MigrateLegacyAiService 搬进 [ai_service]，不在这里退役。
 bool IsRetiredVoiceCredentialKey(const std::string &key)
 {
     if (key == "asr_app_key" || key == "asr_token" || key == "polish_token" || key.rfind("asr_token_", 0) == 0)
         return true;
     const std::string prefix = "polish_token_";
-    return key.rfind(prefix, 0) == 0 && VoiceInput::PolishTokenKey(key.substr(prefix.size())).empty();
+    return key.rfind(prefix, 0) == 0 && !ChatProtocol::IsKnownProvider(key.substr(prefix.size()));
 }
 } // namespace
 
@@ -406,6 +440,48 @@ LegacyVoiceMigration LegacyVoiceInputMigration(const std::map<std::string, std::
             migration.retired_credentials.push_back(entry.first);
     }
     return migration;
+}
+
+// 加载前在没有模板可合并的路径（开发环境、从别处拷来的配置）上，把 [voice_input] 的 polish_* 接口配置
+// 就地搬进 [ai_service] 并写回文件。有模板时这步由 SyncConfigWithInstalledTemplate 的合并完成，这里是幂等的
+// 兜底：搬过的旧键被清空后不会再被搬第二次。排在 MigrateLegacyVoiceInputKeys 之后，先有 polish_*_openai 再搬。
+void MigrateLegacyAiServiceKeys()
+{
+    const std::string text = ReadFileText(g_config_path);
+    if (!TomlTextIsParseable(text))
+        return;
+    const std::map<std::string, std::string> before = ParseTomlAssignments(text);
+    std::map<std::string, std::string> after = before;
+    MigrateLegacyAiService(after);
+    const auto section_of = [](const std::string &id) {
+        const size_t sep = id.find('\x01');
+        return sep == std::string::npos ? std::string() : id.substr(0, sep);
+    };
+    const auto key_of = [](const std::string &id) {
+        const size_t sep = id.find('\x01');
+        return sep == std::string::npos ? id : id.substr(sep + 1);
+    };
+    std::vector<ConfigValueUpdate> updates;
+    // 搬进 [ai_service] 的新值（原来没有或为空的槽位）写入。
+    for (const auto &entry : after)
+    {
+        if (section_of(entry.first) != "ai_service")
+            continue;
+        const auto prev = before.find(entry.first);
+        if (prev == before.end() || prev->second != entry.second)
+            updates.push_back({"ai_service", key_of(entry.first), entry.second});
+    }
+    // 被搬走的 [voice_input] polish 接口键清成空串（键本身留到下次模板合并时随模板丢弃）。
+    for (const auto &entry : before)
+    {
+        if (section_of(entry.first) != "voice_input" || after.count(entry.first) != 0)
+            continue;
+        const std::optional<std::string> value = TomlStringLiteral(entry.second);
+        if (value && !value->empty())
+            updates.push_back({"voice_input", key_of(entry.first), EscapeTomlBasicString("")});
+    }
+    if (!updates.empty())
+        WriteConfiguredValues(updates);
 }
 
 void MigrateLegacyVoiceInputKeys()

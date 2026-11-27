@@ -485,7 +485,7 @@
           "service": {
             "type": "string",
             "enum": [
-              "voice.polish",
+              "ai.service",
               "ai.assistant"
             ]
           },
@@ -518,7 +518,7 @@
             "type": "string",
             "enum": [
               "ai.assistant",
-              "voice.polish"
+              "ai.service"
             ]
           },
           "config": {

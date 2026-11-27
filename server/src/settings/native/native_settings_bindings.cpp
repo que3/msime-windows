@@ -235,6 +235,7 @@ const std::vector<PageInfo> &Pages()
         {"handwriting-settings", L"手写识别板", L"sidebar/handwriting.svg", &BuildHandwritingPage},
         {"tools-settings", L"实用功能", L"sidebar/utilities.svg", &BuildToolsPage},
         {"ai-settings", L"AI 联想", L"sidebar/ai.svg", &BuildAiPage},
+        {"ai-service", L"AI 服务", L"sidebar/ai_service.svg", &BuildAiServicePage},
         {"floating-toolbar", L"悬浮工具栏", L"sidebar/floating_toolbar.svg", &BuildFloatingToolbarPage},
         {"stats", L"统计", L"sidebar/stats.svg", &BuildStatsPage},
         {"sync-settings", L"数据同步", L"sidebar/sync.svg", &BuildSyncPage},

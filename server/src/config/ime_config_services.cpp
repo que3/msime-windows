@@ -32,33 +32,6 @@ bool SetConfiguredVoiceInputString(const std::string &key, const std::string &va
         return false;
     if (key == "polish_prompt_id" && !VoiceInput::IsValidPolishPromptId(value))
         return false;
-    if (key == "polish_provider" && !ChatProtocol::IsKnownProvider(value))
-        return false;
-    if (key == "polish_proxy_mode" && !ChatProtocol::IsValidProxyMode(value))
-        return false;
-
-    // 润色的地址、模型、Token 按服务商分槽：polish_endpoint_<id> / polish_model_<id> / polish_token_<id>。
-    // The store has to happen under the writer lock, while WriteConfiguredValue does file I/O and a cross-process
-    // wait that must never run with that lock held.
-    for (const auto provider : VoiceInput::PolishProviders())
-    {
-        const std::string id(provider);
-        std::map<std::string, std::string> VoiceInputConfig::*slot = nullptr;
-        if (key == VoiceInput::PolishEndpointKey(id))
-            slot = &VoiceInputConfig::polish_endpoints;
-        else if (key == VoiceInput::PolishModelKey(id))
-            slot = &VoiceInputConfig::polish_models;
-        else if (key == VoiceInput::PolishTokenKey(id))
-            slot = &VoiceInputConfig::polish_tokens;
-        if (!slot)
-            continue;
-        if (!WriteConfiguredValue("voice_input", key, EscapeTomlBasicString(value)))
-            return false;
-        std::unique_lock<std::shared_mutex> lock(g_voice_input_mutex);
-        // 内存里的 Token 与加载时同一口径：占位写法当空。
-        (g_voice_input.*slot)[id] = slot == &VoiceInputConfig::polish_tokens ? VoiceInput::UsableToken(value) : value;
-        return true;
-    }
 
     if (key == "local_asr_model_dir")
     {
@@ -81,8 +54,6 @@ bool SetConfiguredVoiceInputString(const std::string &key, const std::string &va
         target = &VoiceInputConfig::hotkey_custom;
     else if (key == "local_asr_model")
         target = &VoiceInputConfig::local_asr_model;
-    else if (key == "polish_provider")
-        target = &VoiceInputConfig::polish_provider;
     else if (key == "polish_prompt_id")
         target = &VoiceInputConfig::polish_prompt_id;
     else if (key == "polish_prompt")
@@ -95,8 +66,6 @@ bool SetConfiguredVoiceInputString(const std::string &key, const std::string &va
         target = &VoiceInputConfig::polish_prompt_custom_3;
     else if (key == "language")
         target = &VoiceInputConfig::language;
-    else if (key == "polish_proxy_mode")
-        target = &VoiceInputConfig::polish_proxy_mode;
     else if (key == "commit_mode")
         target = &VoiceInputConfig::commit_mode;
     else if (key == "input_device_id")
@@ -155,6 +124,86 @@ bool SetConfiguredVoiceInputBool(const std::string &key, bool value)
 const AiAssistantConfig &GetConfiguredAiAssistant()
 {
     return g_ai_assistant;
+}
+
+AiServiceConfig GetConfiguredAiService()
+{
+    return SnapshotAiService();
+}
+
+namespace
+{
+std::string TrimAiServiceValue(const std::string &value)
+{
+    const size_t begin = value.find_first_not_of(" \t\r\n");
+    if (begin == std::string::npos)
+        return {};
+    return value.substr(begin, value.find_last_not_of(" \t\r\n") - begin + 1);
+}
+
+// 写一个服务商槽位（endpoint_<id> / model_<id> / token_<id>）。值按用户填的原样落盘，没有默认值可回退；
+// 文件写成功后再更新内存快照。WriteConfiguredValue 会做文件 I/O 和跨进程等待，绝不能握着写锁跑。
+bool WriteAiServiceSlot(const std::string &provider, const std::string &field, const std::string &value)
+{
+    if (!ChatProtocol::IsKnownProvider(provider) || (field != "endpoint" && field != "model" && field != "token"))
+        return false;
+    const std::string id = ChatProtocol::NormalizeProvider(provider);
+    const std::string stored = TrimAiServiceValue(value);
+    if (!WriteConfiguredValue("ai_service", AiAssistant::SlotKey(field, id), EscapeTomlBasicString(stored)))
+        return false;
+    std::unique_lock<std::shared_mutex> lock(g_ai_service_mutex);
+    auto *slots = field == "endpoint" ? &g_ai_service.endpoints
+                  : field == "model"  ? &g_ai_service.models
+                                      : &g_ai_service.tokens;
+    (*slots)[id] = field == "token" ? ChatProtocol::UsableToken(stored) : stored;
+    return true;
+}
+} // namespace
+
+bool SetConfiguredAiServiceString(const std::string &key, const std::string &value)
+{
+    if (key == "provider")
+    {
+        if (!ChatProtocol::IsKnownProvider(value))
+            return false;
+        const std::string provider = ChatProtocol::NormalizeProvider(value);
+        if (!WriteConfiguredValue("ai_service", key, EscapeTomlBasicString(provider)))
+            return false;
+        std::unique_lock<std::shared_mutex> lock(g_ai_service_mutex);
+        g_ai_service.provider = provider;
+        return true;
+    }
+    if (key == "proxy_mode")
+    {
+        if (!ChatProtocol::IsValidProxyMode(value) ||
+            !WriteConfiguredValue("ai_service", key, EscapeTomlBasicString(value)))
+            return false;
+        std::unique_lock<std::shared_mutex> lock(g_ai_service_mutex);
+        g_ai_service.proxy_mode = value;
+        return true;
+    }
+    // 不带服务商后缀的 endpoint / model / token 写当前服务商的槽位。
+    if (key == "endpoint" || key == "model" || key == "token")
+    {
+        std::string current;
+        {
+            std::shared_lock<std::shared_mutex> lock(g_ai_service_mutex);
+            current = g_ai_service.provider;
+        }
+        return WriteAiServiceSlot(current, key, value);
+    }
+    for (const char *field : {"endpoint", "model", "token"})
+    {
+        const std::string prefix = std::string(field) + "_";
+        if (key.rfind(prefix, 0) == 0)
+            return WriteAiServiceSlot(key.substr(prefix.size()), field, value);
+    }
+    return false;
+}
+
+bool SetConfiguredAiServiceProviderValue(std::string_view provider, std::string_view field, const std::string &value)
+{
+    return WriteAiServiceSlot(std::string(provider), std::string(field), value);
 }
 
 std::string NormalizeNetworkProxyServer(const std::string &value)

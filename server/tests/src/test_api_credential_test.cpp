@@ -42,7 +42,7 @@ TEST_CASE(credential_test_supports_only_the_two_chat_services)
 TEST_CASE(credential_test_needs_an_endpoint_and_a_model_before_touching_the_network)
 {
     LocalChatServer server;
-    for (const char *service : {"ai.assistant", "voice.polish"})
+    for (const char *service : {"ai.assistant", "ai.service"})
     {
         for (const char *provider : {"openai", "claude"})
         {
@@ -133,7 +133,7 @@ TEST_CASE(credential_test_polish_probe_accepts_plain_text)
     {
         LocalChatServer server;
         server.SetReplyText("今天天气不错，我们去公园散步吧。");
-        auto request = MakeRequest("voice.polish", provider, server.Base(), "polish-model", "sk-polish");
+        auto request = MakeRequest("ai.service", provider, server.Base(), "polish-model", "sk-polish");
         request.config["prompt"] = "把口语整理成书面语。";
         const auto result = ApiCredentialTest::Run(request);
         REQUIRE(result.ok);
@@ -153,12 +153,12 @@ TEST_CASE(credential_test_polish_probe_accepts_plain_text)
     // 回复只有思考段：不算可用的润色文本。
     LocalChatServer server;
     server.SetReplyText("<think>还没想完");
-    REQUIRE(!ApiCredentialTest::Run(MakeRequest("voice.polish", "openai", server.Endpoint())).ok);
+    REQUIRE(!ApiCredentialTest::Run(MakeRequest("ai.service", "openai", server.Endpoint())).ok);
 }
 
 TEST_CASE(model_list_queries_the_models_endpoint_with_provider_headers)
 {
-    for (const char *service : {"ai.assistant", "voice.polish"})
+    for (const char *service : {"ai.assistant", "ai.service"})
     {
         LocalChatServer openai;
         auto result = ApiCredentialTest::FetchModels(
@@ -214,7 +214,7 @@ TEST_CASE(model_list_failures_tell_the_user_to_type_the_model_name)
         // Claude 的鉴权失败不重试：重试只留给「不认 limit 参数」的兼容网关。
         LocalChatServer server;
         server.SetModelsReply(403, R"({"type":"error","error":{"type":"permission_error","message":"forbidden"}})");
-        const auto result = ApiCredentialTest::FetchModels(MakeRequest("voice.polish", "claude", server.Base()));
+        const auto result = ApiCredentialTest::FetchModels(MakeRequest("ai.service", "claude", server.Base()));
         REQUIRE(!result.ok);
         REQUIRE(result.message.find("forbidden") != std::string::npos);
         REQUIRE(result.message.find(hint) != std::string::npos);

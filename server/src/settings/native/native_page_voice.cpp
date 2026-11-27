@@ -85,13 +85,6 @@ std::string Value(const std::shared_ptr<InputBox> &input)
     return Narrow(Trim(input->GetText()));
 }
 
-// 快照来了也不改正在输入的框：模型下载时每两秒就有一份新快照，不能把用户打到一半的字冲掉。
-void SetUnlessEditing(const std::shared_ptr<InputBox> &input, const std::wstring &text)
-{
-    if (!input->IsFocused())
-        input->SetText(text);
-}
-
 // `.voice-basic-row`: flex, space-between, centered, min-height 44px, padding 5px 0.
 VisualPtr BasicRow(VisualPtr left, VisualPtr right, float minHeight = 44.0f, float paddingY = 5.0f)
 {
@@ -159,13 +152,6 @@ Dropdown::Options GridDropdown()
     // Inside a `.voice-field`, whose font-weight: 500 the button and menu inherit.
     options.weight = DWRITE_FONT_WEIGHT_MEDIUM;
     return options;
-}
-
-std::shared_ptr<Dropdown> MakeGridDropdown(std::vector<DropdownOption> options)
-{
-    auto dropdown = std::make_shared<Dropdown>(std::move(options), GridDropdown());
-    dropdown->SetHeight(40.0f);
-    return dropdown;
 }
 
 // 列表行右侧的小按钮：与相邻页模型行的按钮同款，只是不要 100px 的最小宽度。
@@ -376,22 +362,10 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
     std::shared_ptr<StatusText> importStatus;
     std::set<std::string> pendingCorrections;
 
-    // 语音润色
-    std::string polishProvider = "openai";
-    // 语音润色自己的网络代理选择（voice_input.polish_proxy_mode）：none 直连（默认）| global 跟随高级页。
-    std::string polishProxyMode = "none";
-    std::shared_ptr<Dropdown> polishProviderDropdown;
-    std::shared_ptr<Dropdown> polishProxyDropdown;
-    std::shared_ptr<ModelCombo> polishModel;
-    std::shared_ptr<PlainButton> polishFetchButton;
-    std::shared_ptr<StatusText> polishFetchStatus;
-    std::shared_ptr<InputBox> polishToken;
-    std::shared_ptr<InputBox> polishEndpoint;
+    // 语音润色：只剩开关、提示词和一行跳转到「AI 服务」页的链接；接口地址、模型、Token、代理在那一页。
     Notice polishHint;
     std::shared_ptr<Dropdown> promptDropdown;
     std::shared_ptr<InputBox> prompt;
-    std::string pendingModelFetch;
-    std::unique_ptr<CredentialTest> polishTest;
     std::vector<Preset> presets = FallbackPresets();
     std::string promptId = "cleanup";
     std::map<std::string, std::string> customPrompts = {{"custom_1", ""}, {"custom_2", ""}, {"custom_3", ""}};
@@ -1006,48 +980,26 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
 
     // ---- 文本润色 ----
 
-    std::string SlotPath(const char *field) const
-    {
-        return "voice_input.polish_" + std::string(field) + "_" + polishProvider;
-    }
-
-    void ShowPolishSlot()
-    {
-        const SettingsModel &model = context.model;
-        SetUnlessEditing(polishEndpoint, Widen(model.GetString(SlotPath("endpoint"))));
-        SetUnlessEditing(polishModel->Input(), Widen(model.GetString(SlotPath("model"))));
-        SetUnlessEditing(polishToken, Widen(model.GetString(SlotPath("token"))));
-        polishEndpoint->SetPlaceholder(AiEndpointPlaceholder(polishProvider));
-        UpdatePolishHint();
-    }
-
+    // 开了润色开关、但「AI 服务」页还没填齐接口地址和模型时，提示一行（带跳转），告诉用户暂时不会生效。
     void UpdatePolishHint()
     {
         const SettingsModel &model = context.model;
-        const bool incomplete = Narrow(Trim(Widen(model.GetString(SlotPath("endpoint"))))).empty() ||
-                                Narrow(Trim(Widen(model.GetString(SlotPath("model"))))).empty();
+        const std::string provider = ChatProtocol::NormalizeProvider(model.GetString("ai_service.provider", "openai"));
+        const auto slot = [&](const char *map) {
+            const Json *slots = model.Find(std::string("ai_service.") + map);
+            if (!slots || !slots->is_object())
+                return std::string();
+            const auto found = slots->find(provider);
+            return found != slots->end() && found->is_string() ? Narrow(Trim(Widen(found->get<std::string>())))
+                                                               : std::string();
+        };
+        const bool incomplete =
+            ChatProtocol::NormalizeEndpoint(ChatProtocol::KindOfProvider(provider), slot("endpoints")).empty() ||
+            slot("models").empty();
         polishHint.Set(model.GetBool("voice_input.polish_text") && incomplete
-                           ? L"接口地址和模型都填好之后润色才会生效；没填时识别结果原样上屏。"
+                           ? L"还没有填写「AI 服务」，润色暂时不会生效；接口地址和模型填好后才会生效。"
                            : L"",
                        TextRole::Muted);
-    }
-
-    void SwitchPolishProvider(const std::string &provider)
-    {
-        // 各服务商的地址、模型、Token 分开保存；输入框失焦时已经写进了原来那一槽，这里只换显示。
-        polishProvider = provider;
-        Write("voice_input.polish_provider", provider);
-        const SettingsModel &model = context.model;
-        polishEndpoint->SetText(Widen(model.GetString(SlotPath("endpoint"))));
-        polishModel->Input()->SetText(Widen(model.GetString(SlotPath("model"))));
-        polishToken->SetText(Widen(model.GetString(SlotPath("token"))));
-        polishEndpoint->SetPlaceholder(AiEndpointPlaceholder(provider));
-        // 上一个服务商查到的模型清单、测试结果都不再适用。
-        polishModel->SetModels({});
-        polishFetchStatus->Clear();
-        if (polishTest)
-            polishTest->Reset();
-        UpdatePolishHint();
     }
 
     std::string BuiltinPrompt(const std::string &id) const
@@ -1109,90 +1061,6 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         Write("voice_input.polish_prompt", "");
     }
 
-    // 润色实际会用的 system 提示词：就是提示词框里此刻显示的那一段（预设、改过的预设或自定义）。
-    // 自定义槽位空着时 Server 退回「精炼整理」，这里跟它一致。
-    std::string ResolvedPrompt() const
-    {
-        const std::string shown = Narrow(prompt->GetText());
-        return Trim(Widen(shown)).empty() ? BuiltinPrompt("cleanup") : shown;
-    }
-
-    // 「测试连接」发给宿主的配置：界面上此刻填的这一份，不必先保存。字段见
-    // settings/api_credential_test.h：值全部是字符串，provider / endpoint / model / token，
-    // 外加已经解析好的提示词 prompt（为空就不带，由宿主用它的通用提示）。
-    Json PolishTestConfig() const
-    {
-        Json config = {{"provider", polishProvider},
-                       {"endpoint", Value(polishEndpoint)},
-                       {"model", Value(polishModel->Input())},
-                       {"token", Value(polishToken)},
-                       {"proxy", polishProxyMode}};
-        const std::string resolved = ResolvedPrompt();
-        if (!resolved.empty())
-            config["prompt"] = resolved;
-        return config;
-    }
-
-    // 「查询模型」只需要知道去哪里问、带什么凭据。
-    Json PolishModelListConfig() const
-    {
-        return Json{{"provider", polishProvider},
-                    {"endpoint", Value(polishEndpoint)},
-                    {"token", Value(polishToken)},
-                    {"proxy", polishProxyMode}};
-    }
-
-    void FetchPolishModels()
-    {
-        if (!pendingModelFetch.empty())
-            return;
-        if (Value(polishEndpoint).empty())
-        {
-            polishFetchStatus->Set(L"请先填写接口地址。", "error");
-            return;
-        }
-        pendingModelFetch = context.model.NewRequestId("models");
-        polishFetchButton->SetDisabled(true);
-        polishFetchButton->SetText(L"查询中…");
-        polishFetchStatus->Set(L"正在查询模型列表…", "pending");
-        context.model.Post(
-            "apiModelList",
-            Json{{"requestId", pendingModelFetch}, {"service", "voice.polish"}, {"config", PolishModelListConfig()}});
-    }
-
-    void OnPolishModels(const Json &message)
-    {
-        if (pendingModelFetch.empty() || message.value("requestId", std::string()) != pendingModelFetch)
-            return;
-        pendingModelFetch.clear();
-        polishFetchButton->SetDisabled(false);
-        polishFetchButton->SetText(L"查询模型");
-        if (!message.value("ok", false))
-        {
-            const std::string text = message.value("message", std::string());
-            polishFetchStatus->Set(text.empty() ? L"没查到，请手动填写模型名。" : Widen(text), "error");
-            return;
-        }
-        std::vector<std::wstring> names;
-        if (message.contains("models") && message["models"].is_array())
-        {
-            for (const auto &item : message["models"])
-            {
-                if (item.is_string() && !Trim(Widen(item.get<std::string>())).empty())
-                    names.push_back(Widen(item.get<std::string>()));
-            }
-        }
-        polishModel->SetModels(names);
-        if (names.empty())
-        {
-            const std::string text = message.value("message", std::string());
-            polishFetchStatus->Set(text.empty() ? L"没有返回可用的模型，请手动填写模型名。" : Widen(text), "error");
-            return;
-        }
-        polishFetchStatus->Set(L"查到 " + std::to_wstring(names.size()) + L" 个模型", "success");
-        polishModel->Open();
-    }
-
     // ---- 快照 -> 界面 ----
 
     void Sync()
@@ -1217,15 +1085,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
             if (!next.empty())
                 presets = std::move(next);
         }
-
-        const std::string provider = model.GetString("voice_input.polish_provider", "openai");
-        polishProvider = ChatProtocol::NormalizeProvider(provider);
-        polishProviderDropdown->SetValue(polishProvider);
-        polishProxyMode = model.GetString("voice_input.polish_proxy_mode", "none");
-        if (polishProxyMode != "none" && polishProxyMode != "global")
-            polishProxyMode = "none";
-        polishProxyDropdown->SetValue(polishProxyMode);
-        ShowPolishSlot();
+        UpdatePolishHint();
 
         promptId = model.GetString("voice_input.polish_prompt_id", "cleanup");
         if (promptId == "custom")
@@ -1577,7 +1437,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         page.AddSection(column);
     }
 
-    // 5. 文本润色：服务商、地址、模型、Token、测试连接、提示词。
+    // 5. 文本润色：开关、提示词，以及一行跳转到「AI 服务」页（接口地址、模型、Token、代理在那里）。
     void BuildPolish(PageBuilder &page)
     {
         auto column = std::make_shared<Column>(0.0f);
@@ -1585,7 +1445,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         // 改成了这个图标）。鼠标移上去或点一下显示提示，不抢焦点、滚动收起、深浅主题都对。
         auto titleRow = std::make_shared<Row>(6.0f);
         titleRow->SetAlign(Row::Align::Center);
-        titleRow->Add(MakeTitle(L"语音润色", L"OpenAI 兼容、Claude、接口地址、模型、Token、提示词"));
+        titleRow->Add(MakeTitle(L"语音润色", L"开关、提示词；接口在 AI 服务页"));
         titleRow->Add(std::make_shared<HelpTip>(L"开启后，每次说完话要等你填的接口把文字处理完才上屏，通常要等几秒。"
                                                 L"「边说边打字」方式不经过语音润色。",
                                                 HelpTip::Variant::Attention));
@@ -1593,91 +1453,19 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
             titleRow, BindToggle(context, "voice_input.polish_text", [this](bool) { UpdatePolishHint(); }));
         header->SetMargin({0.0f, 0.0f, 0.0f, 12.0f});
         column->Add(header);
-        column->Add(SectionDescription(L"识别完成后，把文字交给你自己填写的服务整理一遍再上屏。"
-                                       L"只会连接下面填的地址，可以是内网地址；出错或超时就原样上屏。"));
-        auto grid = std::make_shared<FormGrid>();
-        std::vector<DropdownOption> providers;
-        // 服务商清单、地址和模型的占位示例与 AI 联想页是同一份（native_page_voice_fields.h）：没有任何
-        // 内置地址，占位符只是告诉用户该填成什么样子，用的是内网地址的写法。
-        for (const auto &[id, label] : AiProviderChoices())
-            providers.push_back({label, id, false, {}});
-        polishProviderDropdown = MakeGridDropdown(std::move(providers));
-        polishProviderDropdown->SetOnChanged(
-            [this](size_t, const DropdownOption &option) { SwitchPolishProvider(option.value); });
-        grid->Add(std::make_shared<Field>(L"服务商", polishProviderDropdown));
-
-        // 地址、模型、Token 各占一整行：窗口再窄（最窄时卡片里只有 300 来宽）输入框也够用。
-        // 地址排在模型前面，因为「查询模型」要先有地址。
-        InputBox::Options endpointOptions;
-        endpointOptions.placeholder = AiEndpointPlaceholder(polishProvider);
-        polishEndpoint = std::make_shared<InputBox>(endpointOptions);
-        polishEndpoint->SetOnCommit([this](const std::wstring &text) {
-            Write(SlotPath("endpoint"), Narrow(Trim(text)));
-            UpdatePolishHint();
-        });
-        grid->Add(std::make_shared<Field>(L"接口地址（必填）", polishEndpoint), true);
-
-        // 模型下拉复用 AI 联想页的同一个控件，差别只是选中后写当前服务商的 polish_model_<id>。
-        polishModel = std::make_shared<ModelCombo>();
-        polishModel->SetOnPicked([this](const std::wstring &value) {
-            Write(SlotPath("model"), Narrow(Trim(value)));
-            UpdatePolishHint();
-        });
-        polishModel->SetOnFetch([this]() { FetchPolishModels(); });
-        polishModel->Input()->SetPlaceholder(AiModelPlaceholder());
-        polishModel->Input()->SetOnCommit([this](const std::wstring &text) {
-            Write(SlotPath("model"), Narrow(Trim(text)));
-            UpdatePolishHint();
-        });
-        polishFetchButton = std::make_shared<PlainButton>(L"查询模型", ModelFetchButtonStyle());
-        polishFetchButton->SetOnClick([this]() { FetchPolishModels(); });
-        auto polishModelRow = std::make_shared<Row>(8.0f);
-        polishModelRow->SetAlign(Row::Align::Stretch);
-        polishModelRow->Add(polishModel, 1.0f);
-        polishModelRow->Add(polishFetchButton);
-        polishFetchStatus = std::make_shared<StatusText>();
-        polishFetchStatus->SetMargin({0.0f, 7.0f, 0.0f, 0.0f});
-        auto polishModelField = std::make_shared<Field>(L"模型（必填）", polishModelRow);
-        polishModelField->Add(polishFetchStatus);
-        grid->Add(polishModelField, true);
-
-        InputBox::Options tokenOptions;
-        tokenOptions.font = MonospaceStyle();
-        tokenOptions.letterSpacing = MonospaceTokenSpacing();
-        tokenOptions.password = true;
-        tokenOptions.reveal = true;
-        polishToken = std::make_shared<InputBox>(tokenOptions);
-        polishToken->SetOnCommit([this](const std::wstring &text) { Write(SlotPath("token"), Narrow(Trim(text))); });
-        grid->Add(std::make_shared<Field>(L"Token（不需要鉴权的服务可以留空）", polishToken), true);
-
-        // 语音润色自己的代理选择，与「高级 → 网络代理」的全局设置分开：默认直连，这样内网或本机的接口
-        // 不会被系统代理挡住，也不影响检查更新等其他功能的代理设置。
-        polishProxyDropdown =
-            MakeGridDropdown(Options({{"none", L"不使用代理（直连）"}, {"global", L"跟随「高级 → 网络代理」的设置"}}));
-        polishProxyDropdown->SetOnChanged([this](size_t, const DropdownOption &option) {
-            polishProxyMode = option.value;
-            Write("voice_input.polish_proxy_mode", option.value);
-        });
-        auto proxyField = std::make_shared<Field>(L"网络代理", polishProxyDropdown);
-        proxyField->Add(MakeDescription(
-            L"这里的选择只管语音润色自己的请求（含测试连接、查询模型），优先于「高级 → 网络代理」："
-            L"选「直连」就一定直连，忽略系统 / 自定义 / 环境变量里的代理；选「跟随…」才走「高级 → 网络代理」。"
-            L"模型下载、检查更新、数据同步仍按「高级 → 网络代理」。内网或本机的接口通常要直连。"));
-        grid->Add(proxyField, true);
-        column->Add(grid);
+        column->Add(
+            SectionDescription(L"识别完成后，把文字交给你自己填写的服务整理一遍再上屏；出错或超时就原样上屏。"));
+        // 接口地址、模型、Token 和网络代理搬到了「AI 服务」页（和会议纪要总结共用），这里只放一行跳转链接。
+        TextStyle linkStyle = BodyStyle();
+        linkStyle.wrap = true;
+        auto link = std::make_shared<Label>(L"接口地址、模型、Token 和网络代理在「AI 服务」页设置。点这里前往。",
+                                            linkStyle, TextRole::Accent);
+        IndexSettingTitle(link, L"AI 服务 接口地址 模型 Token 代理");
+        link->SetOnClick([this]() { context.host.NavigateTo("ai-service"); });
+        link->SetMargin({0.0f, 2.0f, 0.0f, 0.0f});
+        column->Add(link);
         polishHint = MakeNotice({0.0f, 10.0f, 0.0f, 0.0f});
         column->Add(polishHint.box);
-
-        auto button = std::make_shared<PlainButton>(L"测试连接", CredentialButtonStyle());
-        auto status = std::make_shared<StatusText>();
-        auto testRow = std::make_shared<Row>(12.0f);
-        testRow->SetMargin({0.0f, 14.0f, 0.0f, 0.0f});
-        testRow->Add(button);
-        testRow->Add(status, 1.0f);
-        column->Add(testRow);
-        polishTest = std::make_unique<CredentialTest>(
-            context, button, status, []() { return std::string("voice.polish"); },
-            [this]() { return PolishTestConfig(); });
 
         // .voice-prompt-header: margin 18px 0 10px, items at the bottom.
         Dropdown::Options promptOptions = GridDropdown();
@@ -1823,10 +1611,6 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         PageBuilder page(L"语音输入");
         std::weak_ptr<VoicePage> weak = shared_from_this();
 
-        context.OnMessage("apiModelListResult", [weak](const Json &message) {
-            if (auto page = weak.lock())
-                page->OnPolishModels(message);
-        });
         context.OnMessage("localAsrModelDirectoryResponse", [weak](const Json &message) {
             if (auto page = weak.lock())
                 page->OnDirectoryResponse(message);

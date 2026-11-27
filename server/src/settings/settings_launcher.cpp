@@ -15,6 +15,7 @@ constexpr UINT kActivateSettings = WM_APP + 1;
 constexpr UINT kOpenSettingsAbout = WM_APP + 2;
 constexpr UINT kQuitSettings = WM_APP + 5;
 constexpr UINT kOpenSettingsVoice = WM_APP + 7;
+constexpr UINT kOpenSettingsAiService = WM_APP + 8;
 
 bool OpenSiblingApplication(const wchar_t *executable_name, const wchar_t *window_class)
 {
@@ -93,6 +94,11 @@ bool OpenSettingsAboutApplication()
 bool OpenSettingsVoiceApplication()
 {
     return OpenSettingsSection(kOpenSettingsVoice, L"--voice");
+}
+
+bool OpenSettingsAiServiceApplication()
+{
+    return OpenSettingsSection(kOpenSettingsAiService, L"--ai-service");
 }
 
 // 这是真正要求退出的通道（Server 自己也要终止），所以发 kQuitSettings 而不是 WM_CLOSE

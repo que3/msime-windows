@@ -33,17 +33,9 @@ struct VoiceInputConfig
     std::string local_asr_model = "x-asr-zh-en-streaming";
     // 模型安装目录（UTF-8 的绝对路径）；空 = <DataDir>\models\voice-asr。更改后不搬运已有模型。
     std::string local_asr_model_dir;
+    // 是否润色。接口地址、模型、Token 和网络代理搬到了 [ai_service]（AiServiceConfig，与会议纪要总结共用）；
+    // 这里只留开关和提示词。
     bool polish_text = false;
-    // 语音润色单独的网络代理选择：none 不使用代理、直连（默认）| global 跟随「高级 → 网络代理」。
-    // 内网或本机的润色接口通常要直连，不希望被系统代理挡住，所以默认直连，且与全局代理分开。
-    std::string polish_proxy_mode = "none";
-    // openai（OpenAI 兼容）| claude（Anthropic Messages）。没有内置地址，地址、模型、Token 都由用户填。
-    std::string polish_provider = "openai";
-    // 按服务商分槽保存，键为服务商 id（openai / claude）；对应 TOML 的
-    // polish_endpoint_<id> / polish_model_<id> / polish_token_<id>。占位 Token 加载时已当空。
-    std::map<std::string, std::string> polish_endpoints;
-    std::map<std::string, std::string> polish_models;
-    std::map<std::string, std::string> polish_tokens;
     // cleanup | faithful | zh2en | casual | custom_1 | custom_2 | custom_3
     std::string polish_prompt_id = "cleanup";
     // Legacy single custom prompt. Retained for config compatibility.
@@ -92,6 +84,22 @@ struct AiAssistantConfig
     // 当前生效的提示词：prompt_id 指向的槽位，空槽位用默认提示词。config.toml 里的 prompt 键是
     // 「自定义一」的出厂内容，prompt_custom_1 为空时沿用它。
     std::string prompt = AiAssistant::kDefaultPrompt;
+};
+
+// [ai_service] 段：语音润色与会议纪要总结共用的一套对话接口配置。AI 联想不用它（见 AiAssistantConfig）。
+// 没有任何内置地址；地址、模型、Token 都由用户填，按服务商（openai / claude）分槽保存。解析见
+// ai/ai_service_settings.h。
+struct AiServiceConfig
+{
+    // 当前服务商：openai（OpenAI 兼容的 Chat Completions）| claude（Anthropic Messages API）。
+    std::string provider = "openai";
+    // 按服务商 id 分槽的接口地址、模型和 Token。切换服务商互不覆盖；地址空着就不发请求。
+    std::map<std::string, std::string> endpoints{{"openai", ""}, {"claude", ""}};
+    std::map<std::string, std::string> models{{"openai", ""}, {"claude", ""}};
+    std::map<std::string, std::string> tokens{{"openai", ""}, {"claude", ""}};
+    // 单独的网络代理选择，和「高级 → 网络代理」的全局设置分开：
+    // none 不使用代理、直连（默认；内网或本机的接口通常要直连）| global 跟随全局设置。
+    std::string proxy_mode = "none";
 };
 
 // [network] 段：模型下载、AI、语音等所有出站请求共用的代理设置。
@@ -660,10 +668,9 @@ bool IsSystemAppsLightTheme();
 VoiceInputConfig GetConfiguredVoiceInput();
 // key 是 [voice_input] 里的 TOML 键名，写盘成功后同步进内存快照。不认识的键或不合法的值返回 false。
 // 字符串键：hotkey_mode（六个取值之一）、local_asr_model、local_asr_model_dir（空或绝对路径，写入后
-// 立即切换 local_asr::Root()）、polish_provider（openai | claude）、
-// polish_endpoint_openai / polish_model_openai / polish_token_openai、
-// polish_endpoint_claude / polish_model_claude / polish_token_claude、polish_prompt_id、polish_prompt、
-// polish_prompt_custom_1..3、language（zh-cn | en | auto）、commit_mode（tsf | sendinput | ctrl_v | live）。
+// 立即切换 local_asr::Root()）、polish_prompt_id、polish_prompt、polish_prompt_custom_1..3、
+// language（zh-cn | en | auto）、commit_mode（tsf | sendinput | ctrl_v | live）。
+// 润色的接口地址、模型、Token、服务商和代理在 [ai_service] 段（见 SetConfiguredAiServiceString）。
 bool SetConfiguredVoiceInputString(const std::string &key, const std::string &value);
 // 布尔键：voice_input（总开关）、hotkey_hold_space_lock、polish_text、start_sound、end_sound、
 // mute_system_audio、stream_inline_preedit，以及旧设置页的 notification_sound（同时写两个提示音）。
@@ -691,3 +698,11 @@ bool SetConfiguredAiAssistantString(const std::string &key, const std::string &v
 bool SetConfiguredAiAssistantProviderValue(std::string_view provider, std::string_view field, const std::string &value);
 bool SetConfiguredAiAssistantBool(const std::string &key, bool value);
 bool SetConfiguredAiAssistantInt(const std::string &key, int value);
+// [ai_service] 段（语音润色与会议纪要总结共用）。快照按值返回：润色请求在后台线程读它，加载时由 IPC 线程重写。
+AiServiceConfig GetConfiguredAiService();
+// key 可以是 provider、proxy_mode，以及带服务商后缀的槽位键 endpoint_<id> / model_<id> / token_<id>，
+// 或不带后缀的 endpoint / model / token（写当前服务商的槽位）。不认识的键或不合法的值返回 false。
+bool SetConfiguredAiServiceString(const std::string &key, const std::string &value);
+// 按服务商写槽位：field 是 endpoint / model / token，provider 是 openai / claude。设置页在两个服务商之间
+// 切换时用它指明目标，免得一次写入被当成写给后端此刻的活动服务商。
+bool SetConfiguredAiServiceProviderValue(std::string_view provider, std::string_view field, const std::string &value);

@@ -51,30 +51,8 @@ bool IsMouseHotkeyMode(HotkeyMode mode);
 bool IsCustomHotkeyMode(HotkeyMode mode);
 
 // ---- 文本润色 ----
-
-// 润色服务商 id：openai（OpenAI 兼容）、claude（Anthropic Messages）。顺序即设置页下拉的顺序。
-const std::vector<std::string_view> &PolishProviders();
-// 规范化成 openai / claude 之一；旧配置里残留的服务商名一律按 openai。
-std::string NormalizePolishProvider(std::string_view provider);
-// 各槽位在 [voice_input] 里的键名：polish_endpoint_<id> / polish_model_<id> / polish_token_<id>。
-// 不是 openai / claude 时返回空串。
-std::string PolishEndpointKey(std::string_view provider);
-std::string PolishModelKey(std::string_view provider);
-std::string PolishTokenKey(std::string_view provider);
-
-// 当前润色服务商的槽位，已经是可以直接发请求的形态。
-struct PolishSlot
-{
-    ChatProtocol::Kind kind = ChatProtocol::Kind::OpenAi;
-    std::string provider; // openai | claude
-    std::string endpoint; // ChatProtocol::NormalizeEndpoint 之后的地址；没填或不是 http(s) 地址时为空
-    std::string model;    // 去掉首尾空白
-    std::string token;    // 占位 Token 已当空；空 = 不带鉴权头（本机或内网不鉴权的服务）
-};
-
-PolishSlot ResolvePolishSlot(const VoiceInputConfig &config);
-// 地址与模型都填了才发得出请求；Token 可以为空。
-bool IsPolishSlotUsable(const PolishSlot &slot);
+// 润色的接口配置（服务商、地址、模型、Token、代理）在 [ai_service] 段，解析见 ai/ai_service_settings.h
+// 的 AiService::Resolve。这里只剩提示词与请求体构造——提示词仍存在 [voice_input]。
 
 struct PolishPromptPreset
 {
@@ -92,6 +70,7 @@ std::string WrapAsrUserMessage(const std::string &asr_text);
 // 另留出推理模型先「思考」再作答的余量。上限太小会把回复截在思考里，剥完为空就只能回退原文。
 int PolishMaxTokens(std::string_view asr_text);
 // 一次润色请求的请求体（UTF-8 JSON，stream=false）：system 是当前提示词，user 是 WrapAsrUserMessage
-// 包过的识别文本。线上形状按 slot.kind 由 ChatProtocol::BuildBody 决定。
-std::string BuildPolishRequestBody(const PolishSlot &slot, const VoiceInputConfig &config, const std::string &asr_text);
+// 包过的识别文本。线上形状按 kind 由 ChatProtocol::BuildBody 决定；model 来自 [ai_service] 的解析结果。
+std::string BuildPolishRequestBody(ChatProtocol::Kind kind, const std::string &model, const VoiceInputConfig &config,
+                                   const std::string &asr_text);
 } // namespace VoiceInput

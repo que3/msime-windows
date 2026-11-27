@@ -168,15 +168,15 @@ Result Run(const Request &request)
 {
     if (request.service == "ai.assistant")
         return TestAssistant(request);
-    if (request.service == "voice.polish")
+    if (request.service == "ai.service")
         return TestPolish(request);
     return {false, "不支持的配置测试类型。"};
 }
 
 ModelListResult FetchModels(const Request &request)
 {
-    // 联想页和语音润色页的「查询模型」走同一条路：模型清单只取决于服务商、接口地址和 Token。
-    if (request.service != "ai.assistant" && request.service != "voice.polish")
+    // 「AI 联想」页和「AI 服务」页的「查询模型」走同一条路：模型清单只取决于服务商、接口地址和 Token。
+    if (request.service != "ai.assistant" && request.service != "ai.service")
         return {false, "不支持的模型列表类型。", {}};
     const ChatProtocol::Kind kind = ChatProtocol::KindOfProvider(Value(request, "provider"));
     const std::string endpoint = Value(request, "endpoint");

@@ -265,6 +265,9 @@ extern std::string g_theme_handwriting;
 extern std::string g_theme_voice;
 extern std::shared_mutex g_voice_input_mutex;
 extern VoiceInputConfig g_voice_input;
+// [ai_service] 段：语音润色与会议纪要总结共用。润色请求在后台线程读它，加载时由 IPC 线程重写，所以也走快照锁。
+extern std::shared_mutex g_ai_service_mutex;
+extern AiServiceConfig g_ai_service; // guarded by g_ai_service_mutex
 extern AiAssistantConfig g_ai_assistant;
 // config.toml 里 [general] candidate_translations 当前的值：加载时读出，SyncCandidateRowCommitChords 写入后更新。
 extern bool g_candidate_row_commit_chords;
@@ -283,6 +286,7 @@ void RefreshEffectiveTsfPreeditStyle();
 // 文件缺失或写错时返回 false，调用方据此回落到小鹤。
 bool LoadShuangpinSchema(const std::string &schema);
 VoiceInputConfig SnapshotVoiceInput();
+AiServiceConfig SnapshotAiService();
 // voice_input.local_asr_model_dir 的规范化：去首尾空白，不是绝对路径的一律当作没填（返回空串）。
 std::string NormalizeVoiceModelDirectory(const std::string &value);
 // 规范化后的 local_asr_model_dir（UTF-8）转成路径；空串返回空路径（= 默认目录）。
@@ -301,6 +305,7 @@ void ResolveAiAssistantPrompt();
 bool SyncCandidateRowCommitChords();
 // 实现在 ime_config_services.cpp；声明与注释见 ime_config.h 的同名条目。
 bool SetConfiguredAiAssistantProviderValue(std::string_view provider, std::string_view field, const std::string &value);
+bool SetConfiguredAiServiceProviderValue(std::string_view provider, std::string_view field, const std::string &value);
 void RememberConfigWriteTime();
 
 // ime_config_toml.cpp
@@ -339,6 +344,9 @@ struct LegacyVoiceMigration
 LegacyVoiceMigration LegacyVoiceInputMigration(const std::map<std::string, std::string> &values);
 // InitImeConfig 在加载前调用：对 config.toml 就地做一次上面的迁移并写回；退役凭证清成空串。
 void MigrateLegacyVoiceInputKeys();
+// InitImeConfig 在 MigrateLegacyVoiceInputKeys 之后调用：没有模板可合并时，就地把 [voice_input] 的 polish_*
+// 接口配置搬进 [ai_service] 并写回；有模板时这步已由 SyncConfigWithInstalledTemplate 的合并完成，幂等。
+void MigrateLegacyAiServiceKeys();
 void SyncConfigWithInstalledTemplate();
 
 // 配置文件的 FNV-1a 64 位摘要，用来在修改时间不可靠时判断内容是否真的变了。

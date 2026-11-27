@@ -3,6 +3,7 @@
 #include "voice_input_service.h"
 #include "voice_input_gesture.h"
 #include "ai/chat_completions.h"
+#include "ai/ai_service_settings.h"
 #include "config/ime_config.h"
 #include "local_asr.h"
 #include "log/candidate_diag_log.h"
@@ -942,10 +943,10 @@ std::string ApplyCorrections(const std::string &text)
     return VoiceCorrections::ApplyCurrent(text);
 }
 
-bool ShouldPolish(const std::string &text, const VoiceInputConfig &config)
+bool ShouldPolish(const std::string &text, const VoiceInputConfig &config, const AiServiceConfig &ai_service)
 {
-    // 地址（规范化之后）或模型没填就不发请求：没有任何内置地址可以退回去用。
-    return config.polish_text && !text.empty() && VoiceInput::IsPolishSlotUsable(VoiceInput::ResolvePolishSlot(config));
+    // 开关开着，且 [ai_service] 当前服务商的地址（规范化之后）和模型都填了才润色：没有任何内置地址可退回去用。
+    return config.polish_text && !text.empty() && AiService::Resolve(ai_service).Usable();
 }
 
 // 诊断日志里只留失败的类别，以及不可能带着口述内容的那部分细节：连不上、超时这类本地错误原样记，
@@ -983,15 +984,18 @@ std::wstring DescribePolishFailure(const ChatCompletions::Result &reply)
 
 // 润色失败（连不上、超时、被拒绝、回复为空或全是思考）一律回退原文。voice_session 用来在用户
 // 取消这次语音之后尽早放弃请求。
-std::string Polish(const std::string &text, const VoiceInputConfig &config, std::uint64_t voice_session)
+std::string Polish(const std::string &text, const VoiceInputConfig &config, const AiServiceConfig &ai_service,
+                   std::uint64_t voice_session)
 {
-    if (!ShouldPolish(text, config))
+    if (!ShouldPolish(text, config, ai_service))
         return text;
-    const VoiceInput::PolishSlot slot = VoiceInput::ResolvePolishSlot(config);
+    const AiService::Resolved resolved = AiService::Resolve(ai_service);
+    const std::string endpoint = ChatProtocol::NormalizeEndpoint(resolved.kind, resolved.endpoint);
+    const std::wstring provider_name = string_to_wstring(ChatProtocol::ProviderOfKind(resolved.kind));
     std::string payload;
     try
     {
-        payload = VoiceInput::BuildPolishRequestBody(slot, config, text);
+        payload = VoiceInput::BuildPolishRequestBody(resolved.kind, resolved.model, config, text);
     }
     catch (const std::exception &)
     {
@@ -999,13 +1003,12 @@ std::string Polish(const std::string &text, const VoiceInputConfig &config, std:
         return text;
     }
     const ChatCompletions::Result reply = ChatCompletions::FetchContent(
-        slot.kind, slot.endpoint, slot.token, payload, kPolishTimeoutMs,
-        [voice_session] { return g_voice_session.load() != voice_session; },
-        ChatProtocol::ProxyModeForcesDirect(config.polish_proxy_mode));
+        resolved.kind, endpoint, resolved.token, payload, kPolishTimeoutMs,
+        [voice_session] { return g_voice_session.load() != voice_session; }, resolved.force_direct);
     if (!reply.content)
     {
         DIAG_LOGF(L"voice: polish failed ({}), provider={}, committing original asr text", DescribePolishFailure(reply),
-                  string_to_wstring(slot.provider));
+                  provider_name);
         return text;
     }
     std::string polished = ChatProtocol::StripReasoning(*reply.content);
@@ -1021,7 +1024,7 @@ std::string Polish(const std::string &text, const VoiceInputConfig &config, std:
         // 整段都是思考（剥完为空）或只有空白：按失败处理。
         DIAG_LOGF(L"voice: polish failed (reply is empty after stripping reasoning), provider={}, committing "
                   L"original asr text",
-                  string_to_wstring(slot.provider));
+                  provider_name);
         return text;
     }
     return polished;
@@ -2172,6 +2175,8 @@ void StopRecording(std::uint64_t voice_session, std::uintptr_t lock_ticket)
     }
     NotifyRecordingState();
     const VoiceInputConfig config = GetConfiguredVoiceInput();
+    // 润色的接口配置在 [ai_service]（与会议纪要总结共用），和语音配置一起快照下来，交给下面的异步任务。
+    const AiServiceConfig ai_service = GetConfiguredAiService();
     // Stop the visible recording state before any blocking capture: the UIA
     // query can take RPC time, and the overlay must not keep showing live input
     // while the recording is already over.
@@ -2254,9 +2259,9 @@ void StopRecording(std::uint64_t voice_session, std::uintptr_t lock_ticket)
                                              return task.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
                                          }),
                           g_network_tasks.end());
-    g_network_tasks.emplace_back(
-        std::async(std::launch::async, [samples = std::move(samples), client = std::move(stream_asr), config,
-                                        batch_recognition, stream_inline, live, voice_session, stop_target]() mutable {
+    g_network_tasks.emplace_back(std::async(
+        std::launch::async, [samples = std::move(samples), client = std::move(stream_asr), config, ai_service,
+                             batch_recognition, stream_inline, live, voice_session, stop_target]() mutable {
             // 边说边打字不润色、不出现「处理中」。模拟键入 / 粘贴这两种「上屏到输入框」的方式不该在提示条上
             // 把识别文字闪一下（Ctrl+V 方式用户看到的「瞬间弹出一个屏幕又瞬间消失」就是这个）。
             const bool field_commit = config.commit_mode == "sendinput" || config.commit_mode == "ctrl_v";
@@ -2274,7 +2279,8 @@ void StopRecording(std::uint64_t voice_session, std::uintptr_t lock_ticket)
                 ShowVoiceNotice(string_to_wstring(recognition.error) + L"。");
             else
                 recognition.text = ApplyCorrections(recognition.text); // 纠正词：识别最终文本，润色之前
-            const bool polishing = recognition.error.empty() && !live && ShouldPolish(recognition.text, config);
+            const bool polishing =
+                recognition.error.empty() && !live && ShouldPolish(recognition.text, config, ai_service);
             {
                 // Session changes and overlay updates share the send lock, so
                 // an old callback cannot repaint or hide a newer recording.
@@ -2307,7 +2313,8 @@ void StopRecording(std::uint64_t voice_session, std::uintptr_t lock_ticket)
             if (recognition.error.empty())
             {
                 // 润色会改写文字，结果上屏之前再过一遍纠正词；没润色的文本上面已经改过了。
-                text = polishing ? ApplyCorrections(Polish(recognition.text, config, voice_session)) : recognition.text;
+                text = polishing ? ApplyCorrections(Polish(recognition.text, config, ai_service, voice_session))
+                                 : recognition.text;
             }
             {
                 std::lock_guard<std::mutex> send_lock(g_send_mutex);

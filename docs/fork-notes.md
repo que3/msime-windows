@@ -60,7 +60,7 @@
 | 后台检查更新，**仅当**用户打开了「自动下载更新」（`appearance.auto_download_update`，默认关） | Server 里的 `server/src/settings/update_check.cpp`：启动 2 分钟后一次，之后每 6 小时一次 | 同上 |
 | 打字时的 AI 联想，**仅当**总开关已开且接口地址和模型都已填写 | `server/src/ai/ai_assistant*.cpp` → `chat_completions.cpp` | 用户填写的接口地址 |
 | 录音结束后的语音润色，**仅当**润色已开且接口地址和模型都已填写 | `server/src/voice-input/voice_input_service.cpp` → `server/src/ai/chat_completions.cpp` | 用户填写的接口地址 |
-| 在 AI 联想页或语音输入页点「测试连接」「查询模型」 | `server/src/settings/api_credential_test.cpp` | 用户填写的接口地址 |
+| 在 AI 联想页或 AI 服务页点「测试连接」「查询模型」 | `server/src/settings/api_credential_test.cpp`（宿主服务名 `ai.assistant` / `ai.service`） | 用户填写的接口地址 |
 | 在数据同步页点「测试连接」「立即上传」「刷新设备」「恢复…」 | `server/src/settings/sync_service.cpp` → `remote_store_*.cpp` | 用户填写的 WebDAV 或 S3 地址 |
 
 不在表里的几件事：

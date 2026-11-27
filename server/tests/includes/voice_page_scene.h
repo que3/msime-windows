@@ -50,13 +50,15 @@ class NullHost : public native_settings::HostServices
     void CloseModal() override
     {
     }
-    void NavigateTo(const std::string &) override
+    void NavigateTo(const std::string &pageId) override
     {
+        navigated.push_back(pageId);
     }
     void ScrollIntoView(const msimeui::Visual &) override
     {
     }
     std::wstring confirmMessage;
+    std::vector<std::string> navigated;
 
   private:
     msimeui::Window &window_;
@@ -123,13 +125,6 @@ inline Json DefaultVoice()
                 {"local_asr_runtime_url", "https://github.com/example/runtime.tar.bz2"},
                 {"local_asr_vad_url", "https://github.com/example/silero_vad.onnx"},
                 {"polish_text", false},
-                {"polish_provider", "openai"},
-                {"polish_endpoint_openai", ""},
-                {"polish_model_openai", ""},
-                {"polish_token_openai", ""},
-                {"polish_endpoint_claude", ""},
-                {"polish_model_claude", ""},
-                {"polish_token_claude", ""},
                 {"polish_prompt_id", "cleanup"},
                 {"polish_prompt", ""},
                 {"polish_prompt_custom_1", ""},
@@ -141,6 +136,16 @@ inline Json DefaultVoice()
                 {"mute_system_audio", false},
                 {"stream_inline_preedit", false},
                 {"commit_mode", "tsf"}};
+}
+
+// 快照里 [ai_service] 一节的出厂样子：语音润色的接口地址、模型、Token、代理都在这里（与纪要总结共用）。
+inline Json DefaultAiService()
+{
+    return Json{{"provider", "openai"},
+                {"endpoints", {{"openai", ""}, {"claude", ""}}},
+                {"models", {{"openai", ""}, {"claude", ""}}},
+                {"tokens", {{"openai", ""}, {"claude", ""}}},
+                {"proxy_mode", "none"}};
 }
 
 inline void Pump(ULONGLONG milliseconds)
@@ -173,7 +178,13 @@ class VoicePageScene
 
     void Snapshot(const Json &voice)
     {
-        model.Receive(Json{{"type", "configSnapshot"}, {"data", {{"voice_input", voice}}}}.dump());
+        Snapshot(voice, DefaultAiService());
+    }
+
+    void Snapshot(const Json &voice, const Json &aiService)
+    {
+        model.Receive(
+            Json{{"type", "configSnapshot"}, {"data", {{"voice_input", voice}, {"ai_service", aiService}}}}.dump());
         harness.Layout();
     }
 

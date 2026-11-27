@@ -1244,13 +1244,13 @@
     "valid": true
   },
   {
-    "name": "credential test for voice polish",
+    "name": "credential test for ai service",
     "message": {
       "type": "apiCredentialTest",
       "protocolVersion": 1,
       "data": {
         "requestId": "credential-1",
-        "service": "voice.polish",
+        "service": "ai.service",
         "config": {
           "provider": "claude",
           "endpoint": "http://192.168.1.10:8000",
@@ -1310,7 +1310,7 @@
       "protocolVersion": 1,
       "data": {
         "requestId": "credential-1",
-        "service": "voice.polish",
+        "service": "ai.service",
         "config": {
           "provider": "claude",
           "endpoint": "http://192.168.1.10:8000",

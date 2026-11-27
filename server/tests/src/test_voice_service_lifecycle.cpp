@@ -40,6 +40,10 @@ struct VoiceInputConfig
     bool end_sound = false;
     std::string commit_mode = "tsf", local_asr_model;
 };
+// 润色的接口配置搬到了 [ai_service]；这组生命周期用例只看润色开关（g_polish_enabled），接口细节不参与。
+struct AiServiceConfig
+{
+};
 struct RecognitionResult
 {
     std::string text, error;
@@ -199,6 +203,10 @@ VoiceInputConfig GetConfiguredVoiceInput()
 {
     return {};
 }
+AiServiceConfig GetConfiguredAiService()
+{
+    return {};
+}
 void RestoreSystemAudioIfMuted()
 {
 }
@@ -232,11 +240,11 @@ std::string ApplyCorrections(const std::string &text)
         corrected.replace(at, 5, "right");
     return corrected;
 }
-bool ShouldPolish(const std::string &, const VoiceInputConfig &)
+bool ShouldPolish(const std::string &, const VoiceInputConfig &, const AiServiceConfig &)
 {
     return g_polish_enabled;
 }
-std::string Polish(const std::string &text, const VoiceInputConfig &, std::uint64_t)
+std::string Polish(const std::string &text, const VoiceInputConfig &, const AiServiceConfig &, std::uint64_t)
 {
     ++g_polishes;
     g_polish_input = text;

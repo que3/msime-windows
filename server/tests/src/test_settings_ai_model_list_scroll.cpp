@@ -469,7 +469,7 @@ TEST_CASE(settings_shared_credential_test_keeps_default_feedback_without_ai_obse
     auto status = std::make_shared<StatusText>();
     auto config = std::make_shared<Json>(Json{{"token", ""}});
     // Retain the helper with the scene because PageContext owns its message listener.
-    new CredentialTest(scene.context, button, status, []() { return "voice.polish"; }, [config]() { return *config; });
+    new CredentialTest(scene.context, button, status, []() { return "ai.service"; }, [config]() { return *config; });
     auto root = std::make_shared<native_settings::Row>(10.0f);
     root->Add(button);
     root->Add(status);

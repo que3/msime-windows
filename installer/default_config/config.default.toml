@@ -496,23 +496,9 @@ local_asr_model = "x-asr-zh-en-streaming"
 # 模型安装目录（绝对路径）。留空表示默认的 <数据目录>\models\voice-asr。
 # 更改后不会搬运已下载的模型，新目录里找不到的模型按未安装处理。
 local_asr_model_dir = ""
-# 语音润色（可选）。只连接下面由你自己填写的地址，可以是本机或内网服务；没有任何内置地址，
-# 地址或模型没填时不会发出请求。
+# 语音润色（可选）。识别完成后把文字交给你自己填写的接口整理一遍再上屏；接口地址、模型、Token 和网络代理
+# 在 ai_service 段（与会议纪要总结共用），这里只有开关和提示词。地址或模型没填时不会发出请求。
 polish_text = false
-# 语音润色单独的网络代理选择，和「高级 → 网络代理」的全局设置分开：
-# none   不使用代理、直连（默认；内网或本机的接口通常要直连）
-# global 跟随「高级 → 网络代理」的设置
-polish_proxy_mode = "none"
-# 润色接口: openai（OpenAI 兼容的 Chat Completions）| claude（Anthropic Messages）
-polish_provider = "openai"
-# 两种接口各存一份地址、模型和 Token，切换时互不覆盖。
-# 地址示例：http://192.168.1.10:8000/v1/chat/completions；Token 可以留空（不鉴权的本机或内网服务）。
-polish_endpoint_openai = ""
-polish_model_openai = ""
-polish_token_openai = ""
-polish_endpoint_claude = ""
-polish_model_claude = ""
-polish_token_claude = ""
 # 润色提示词: cleanup | faithful | zh2en | casual | custom_1 | custom_2 | custom_3
 polish_prompt_id = "cleanup"
 # 旧版单槽位提示词，升级时作为“自定义一”的回退值。
@@ -535,6 +521,30 @@ stream_inline_preedit = true
 #   ctrl_v    结束后经剪贴板粘贴
 #   live      边说边打字：说话过程中直接把字打进输入框，结束即完成、不经过语音润色
 commit_mode = "tsf"
+
+#
+# AI Service
+# AI 服务：语音润色与会议纪要总结共用的对话接口配置。AI 联想不用它（见 ai_assistant 段）。
+# 没有任何内置地址：接口地址、模型、Token 都由你填写，可以是内网或本机的服务；地址空着就不会发请求。
+#
+[ai_service]
+# 服务商（接口协议）：
+# openai ：OpenAI 兼容的 Chat Completions（vLLM、Ollama、LM Studio、one-api 等网关都讲这个）
+# claude ：Anthropic Messages API
+provider = "openai"
+# 两个服务商各存一组接口地址、模型和 Token，切换服务商不会互相覆盖。
+# 接口地址填完整 URL，例如 http://192.168.1.10:8000/v1/chat/completions（claude 为 .../v1/messages）；
+# 只填到主机（http://192.168.1.10:8000）或 /v1 时会自动补全路径。Token 可以留空（不鉴权的服务）。
+endpoint_openai = ""
+model_openai = ""
+token_openai = ""
+endpoint_claude = ""
+model_claude = ""
+token_claude = ""
+# 单独的网络代理选择，和「高级 → 网络代理」的全局设置分开：
+# none   不使用代理、直连（默认；内网或本机的接口通常要直连）
+# global 跟随「高级 → 网络代理」的设置
+proxy_mode = "none"
 
 #
 # Soft Keyboard

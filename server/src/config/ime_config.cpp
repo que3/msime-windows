@@ -245,6 +245,10 @@ std::string g_theme_voice = "follow";
 // across file I/O or IPC: a hook that blocks on a cross-process wait would stall typing system-wide.
 std::shared_mutex g_voice_input_mutex;
 VoiceInputConfig g_voice_input; // guarded by g_voice_input_mutex
+// [ai_service]：语音润色与会议纪要总结共用的接口配置。润色请求在后台线程读它，加载时由 IPC 线程重写，和
+// g_voice_input 同样走快照锁，读者不会在重写途中看到半截的字符串或 map。
+std::shared_mutex g_ai_service_mutex;
+AiServiceConfig g_ai_service; // guarded by g_ai_service_mutex
 } // namespace ime_config_detail
 
 namespace
@@ -292,6 +296,12 @@ VoiceInputConfig SnapshotVoiceInput()
     return g_voice_input;
 }
 
+AiServiceConfig SnapshotAiService()
+{
+    std::shared_lock<std::shared_mutex> lock(g_ai_service_mutex);
+    return g_ai_service;
+}
+
 std::string NormalizeVoiceModelDirectory(const std::string &value)
 {
     const size_t first = value.find_first_not_of(" \t\r\n");
@@ -327,6 +337,12 @@ void PublishVoiceInput(VoiceInputConfig voice)
     local_asr::SetRootOverride(VoiceModelDirectoryPath(voice.local_asr_model_dir));
     std::unique_lock<std::shared_mutex> lock(g_voice_input_mutex);
     g_voice_input = std::move(voice);
+}
+
+void PublishAiService(AiServiceConfig service)
+{
+    std::unique_lock<std::shared_mutex> lock(g_ai_service_mutex);
+    g_ai_service = std::move(service);
 }
 } // namespace
 
@@ -893,19 +909,6 @@ bool LoadImeConfig()
         voice.local_asr_model_dir =
             NormalizeVoiceModelDirectory(tbl["voice_input"]["local_asr_model_dir"].value_or(std::string()));
         voice.polish_text = tbl["voice_input"]["polish_text"].value_or(false);
-        // 语音润色单独的代理选择：none 直连（默认）| global 跟随全局。非法值归 none。
-        voice.polish_proxy_mode =
-            ChatProtocol::NormalizeProxyMode(tbl["voice_input"]["polish_proxy_mode"].value_or(std::string("none")));
-        voice.polish_provider =
-            VoiceInput::NormalizePolishProvider(tbl["voice_input"]["polish_provider"].value_or(std::string("openai")));
-        for (const auto provider : VoiceInput::PolishProviders())
-        {
-            const std::string id(provider);
-            voice.polish_endpoints[id] = tbl["voice_input"][VoiceInput::PolishEndpointKey(id)].value_or(std::string());
-            voice.polish_models[id] = tbl["voice_input"][VoiceInput::PolishModelKey(id)].value_or(std::string());
-            voice.polish_tokens[id] =
-                VoiceInput::UsableToken(tbl["voice_input"][VoiceInput::PolishTokenKey(id)].value_or(std::string()));
-        }
         voice.polish_prompt = tbl["voice_input"]["polish_prompt"].value_or(std::string());
         voice.polish_prompt_id = tbl["voice_input"]["polish_prompt_id"].value_or(std::string("cleanup"));
         if (voice.polish_prompt_id == "custom")
@@ -933,16 +936,35 @@ bool LoadImeConfig()
             voice.commit_mode = "tsf";
         }
         PublishVoiceInput(std::move(voice));
-        g_ai_assistant.enabled = tbl["ai_assistant"]["enabled"].value_or(false);
-        // 服务商只有 openai / claude。旧配置里别的 id（deepseek、jev、自建服务商……）一律按 openai 处理。
-        const std::string stored_ai_provider = tbl["ai_assistant"]["provider"].value_or(std::string());
-        g_ai_assistant.provider = ChatProtocol::NormalizeProvider(stored_ai_provider);
         const auto trimmed = [](const std::string &value) {
             const size_t begin = value.find_first_not_of(" \t\r\n");
             if (begin == std::string::npos)
                 return std::string();
             return value.substr(begin, value.find_last_not_of(" \t\r\n") - begin + 1);
         };
+        {
+            // [ai_service]：语音润色与会议纪要总结共用的接口配置。服务商只有 openai / claude，别的 id 按 openai。
+            AiServiceConfig service;
+            service.provider = ChatProtocol::NormalizeProvider(tbl["ai_service"]["provider"].value_or(std::string()));
+            for (const std::string_view provider : AiAssistant::kProviderIds)
+            {
+                const std::string id(provider);
+                service.endpoints[id] =
+                    trimmed(tbl["ai_service"][AiAssistant::SlotKey("endpoint", id)].value_or(std::string()));
+                service.models[id] =
+                    trimmed(tbl["ai_service"][AiAssistant::SlotKey("model", id)].value_or(std::string()));
+                // 占位符（<YOUR_...>、FAKESECRET_...）不是凭据。
+                service.tokens[id] = ChatProtocol::UsableToken(
+                    tbl["ai_service"][AiAssistant::SlotKey("token", id)].value_or(std::string()));
+            }
+            service.proxy_mode =
+                ChatProtocol::NormalizeProxyMode(tbl["ai_service"]["proxy_mode"].value_or(std::string("none")));
+            PublishAiService(std::move(service));
+        }
+        g_ai_assistant.enabled = tbl["ai_assistant"]["enabled"].value_or(false);
+        // 服务商只有 openai / claude。旧配置里别的 id（deepseek、jev、自建服务商……）一律按 openai 处理。
+        const std::string stored_ai_provider = tbl["ai_assistant"]["provider"].value_or(std::string());
+        g_ai_assistant.provider = ChatProtocol::NormalizeProvider(stored_ai_provider);
         for (const std::string_view provider : AiAssistant::kProviderIds)
         {
             const std::string id(provider);
@@ -1123,6 +1145,8 @@ void InitImeConfig()
     SyncConfigWithInstalledTemplate();
     // 旧版 [voice_input] 的键（四个快捷键开关、单槽润色地址）在加载之前折算成新键并写回文件，只做一次。
     MigrateLegacyVoiceInputKeys();
+    // 没有模板可合并时（开发环境、从别处拷来的配置），把 [voice_input] 的 polish_* 接口配置搬进 [ai_service]。
+    MigrateLegacyAiServiceKeys();
     if (LoadImeConfig())
     {
         PersistAiAssistantMigration();

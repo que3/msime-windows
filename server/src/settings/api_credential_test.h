@@ -28,7 +28,8 @@
 //       prompt           可选，system 提示词；缺省或空串用默认提示词
 //       candidate_limit  可选，"1" 到 "10"
 //
-//   "voice.polish"  语音润色。发 system + user 两条消息，回复剥掉思考段后非空就算通过。
+//   "ai.service"    语音润色与会议纪要总结共用的接口（[ai_service]）。发 system + user 两条消息，
+//                   回复剥掉思考段后非空就算通过。
 //       provider / endpoint / model / token / proxy   含义同上
 //       prompt           可选，润色用的 system 提示词；缺省用一句通用的整理提示
 //

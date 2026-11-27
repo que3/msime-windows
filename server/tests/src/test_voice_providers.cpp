@@ -72,114 +72,18 @@ TEST_CASE(voice_placeholder_tokens_read_as_empty)
     REQUIRE_EQ(VoiceInput::UsableToken("sk-a-real-looking-token"), std::string("sk-a-real-looking-token"));
 }
 
-// 润色只有两种接口，各占一个槽位；键名由服务商 id 拼出来，别的 id 没有槽位。
-TEST_CASE(voice_polish_providers_and_slot_keys)
-{
-    const auto &providers = VoiceInput::PolishProviders();
-    REQUIRE_EQ(providers.size(), std::size_t{2});
-    REQUIRE_EQ(providers[0], std::string_view("openai"));
-    REQUIRE_EQ(providers[1], std::string_view("claude"));
-
-    REQUIRE_EQ(VoiceInput::PolishEndpointKey("openai"), std::string("polish_endpoint_openai"));
-    REQUIRE_EQ(VoiceInput::PolishModelKey("openai"), std::string("polish_model_openai"));
-    REQUIRE_EQ(VoiceInput::PolishTokenKey("openai"), std::string("polish_token_openai"));
-    REQUIRE_EQ(VoiceInput::PolishEndpointKey("claude"), std::string("polish_endpoint_claude"));
-    REQUIRE_EQ(VoiceInput::PolishModelKey("Claude"), std::string("polish_model_claude"));
-    REQUIRE_EQ(VoiceInput::PolishTokenKey("claude"), std::string("polish_token_claude"));
-    for (const char *retired : {"deepseek", "siliconflow", "custom", ""})
-    {
-        REQUIRE(VoiceInput::PolishEndpointKey(retired).empty());
-        REQUIRE(VoiceInput::PolishModelKey(retired).empty());
-        REQUIRE(VoiceInput::PolishTokenKey(retired).empty());
-    }
-
-    REQUIRE_EQ(VoiceInput::NormalizePolishProvider("claude"), std::string("claude"));
-    REQUIRE_EQ(VoiceInput::NormalizePolishProvider(" Claude "), std::string("claude"));
-    REQUIRE_EQ(VoiceInput::NormalizePolishProvider("openai"), std::string("openai"));
-    // 旧配置里残留的服务商名一律按 OpenAI 兼容处理。
-    REQUIRE_EQ(VoiceInput::NormalizePolishProvider("deepseek"), std::string("openai"));
-    REQUIRE_EQ(VoiceInput::NormalizePolishProvider(""), std::string("openai"));
-}
-
-// 没有任何内置地址：默认配置解析出来的槽位是空的，发不出请求。
-TEST_CASE(voice_polish_slot_is_empty_by_default)
-{
-    const VoiceInputConfig config;
-    REQUIRE(!config.polish_text);
-    const VoiceInput::PolishSlot slot = VoiceInput::ResolvePolishSlot(config);
-    REQUIRE_EQ(slot.provider, std::string("openai"));
-    REQUIRE(slot.kind == ChatProtocol::Kind::OpenAi);
-    REQUIRE(slot.endpoint.empty());
-    REQUIRE(slot.model.empty());
-    REQUIRE(slot.token.empty());
-    REQUIRE(!VoiceInput::IsPolishSlotUsable(slot));
-}
-
-TEST_CASE(voice_polish_slot_follows_the_selected_provider)
-{
-    VoiceInputConfig config;
-    config.polish_endpoints["openai"] = "  http://192.168.1.10:8000/v1  ";
-    config.polish_models["openai"] = " qwen3 ";
-    config.polish_tokens["openai"] = "sk-openai";
-    config.polish_endpoints["claude"] = "http://10.0.0.8:8080";
-    config.polish_models["claude"] = "claude-model";
-    config.polish_tokens["claude"] = "<YOUR_POLISH_TOKEN_CLAUDE>";
-
-    config.polish_provider = "openai";
-    VoiceInput::PolishSlot slot = VoiceInput::ResolvePolishSlot(config);
-    REQUIRE(slot.kind == ChatProtocol::Kind::OpenAi);
-    // 只写到 /v1 的地址补全成对话接口；首尾空白去掉。
-    REQUIRE_EQ(slot.endpoint, std::string("http://192.168.1.10:8000/v1/chat/completions"));
-    REQUIRE_EQ(slot.model, std::string("qwen3"));
-    REQUIRE_EQ(slot.token, std::string("sk-openai"));
-    REQUIRE(VoiceInput::IsPolishSlotUsable(slot));
-
-    config.polish_provider = "claude";
-    slot = VoiceInput::ResolvePolishSlot(config);
-    REQUIRE(slot.kind == ChatProtocol::Kind::Claude);
-    REQUIRE_EQ(slot.provider, std::string("claude"));
-    REQUIRE_EQ(slot.endpoint, std::string("http://10.0.0.8:8080/v1/messages"));
-    REQUIRE_EQ(slot.model, std::string("claude-model"));
-    // 占位 Token 当空；Token 为空的槽位照样可用（不鉴权的本机或内网服务）。
-    REQUIRE(slot.token.empty());
-    REQUIRE(VoiceInput::IsPolishSlotUsable(slot));
-
-    // 完整写出的地址原样使用。
-    config.polish_endpoints["claude"] = "https://gateway.internal/anthropic/v1/messages";
-    REQUIRE_EQ(VoiceInput::ResolvePolishSlot(config).endpoint,
-               std::string("https://gateway.internal/anthropic/v1/messages"));
-
-    // 不是 http(s) 地址、或者模型没填：槽位不可用。
-    config.polish_endpoints["claude"] = "10.0.0.8:8080";
-    REQUIRE(VoiceInput::ResolvePolishSlot(config).endpoint.empty());
-    REQUIRE(!VoiceInput::IsPolishSlotUsable(VoiceInput::ResolvePolishSlot(config)));
-    config.polish_endpoints["claude"] = "http://10.0.0.8:8080";
-    config.polish_models["claude"] = "   ";
-    REQUIRE(!VoiceInput::IsPolishSlotUsable(VoiceInput::ResolvePolishSlot(config)));
-
-    // 旧配置里残留的服务商名用 OpenAI 兼容槽位。
-    config.polish_provider = "siliconflow";
-    slot = VoiceInput::ResolvePolishSlot(config);
-    REQUIRE_EQ(slot.provider, std::string("openai"));
-    REQUIRE_EQ(slot.model, std::string("qwen3"));
-}
-
 // 两种接口的请求体：system 是当前提示词，user 是包过的识别文本，不流式，max_tokens 随口述长度变化。
+// kind 与 model 来自 [ai_service] 的解析（AiService::Resolve），提示词仍来自 [voice_input]。
 TEST_CASE(voice_polish_request_body_per_protocol)
 {
     VoiceInputConfig config;
     config.polish_prompt_id = "faithful";
-    config.polish_endpoints["openai"] = "http://127.0.0.1:8000/v1";
-    config.polish_models["openai"] = "qwen3";
-    config.polish_endpoints["claude"] = "http://127.0.0.1:8001";
-    config.polish_models["claude"] = "claude-model";
     const std::string text = "明天下午三点开会";
     const std::string prompt = VoiceInput::ResolvePolishSystemPrompt(config);
     const int max_tokens = VoiceInput::PolishMaxTokens(text);
 
-    config.polish_provider = "openai";
     const nlohmann::json openai =
-        nlohmann::json::parse(VoiceInput::BuildPolishRequestBody(VoiceInput::ResolvePolishSlot(config), config, text));
+        nlohmann::json::parse(VoiceInput::BuildPolishRequestBody(ChatProtocol::Kind::OpenAi, "qwen3", config, text));
     REQUIRE_EQ(openai.at("model").get<std::string>(), std::string("qwen3"));
     REQUIRE_EQ(openai.at("stream").get<bool>(), false);
     REQUIRE_EQ(openai.at("max_tokens").get<int>(), max_tokens);
@@ -195,9 +99,8 @@ TEST_CASE(voice_polish_request_body_per_protocol)
     REQUIRE(!openai.contains("enable_thinking"));
     REQUIRE(!openai.contains("system"));
 
-    config.polish_provider = "claude";
-    const nlohmann::json claude =
-        nlohmann::json::parse(VoiceInput::BuildPolishRequestBody(VoiceInput::ResolvePolishSlot(config), config, text));
+    const nlohmann::json claude = nlohmann::json::parse(
+        VoiceInput::BuildPolishRequestBody(ChatProtocol::Kind::Claude, "claude-model", config, text));
     REQUIRE_EQ(claude.at("model").get<std::string>(), std::string("claude-model"));
     REQUIRE_EQ(claude.at("stream").get<bool>(), false);
     REQUIRE_EQ(claude.at("max_tokens").get<int>(), max_tokens);

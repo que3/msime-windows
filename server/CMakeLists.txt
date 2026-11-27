@@ -238,6 +238,7 @@ set(SRC_FILES
     "./src/ai/ai_assistant_reply.cpp"
     "./src/ai/ai_assistant_reply.h"
     "./src/ai/ai_assistant_settings.h"
+    "./src/ai/ai_service_settings.h"
     "./src/ai/chat_completions.cpp"
     "./src/ai/chat_completions.h"
     "./src/ai/chat_protocol.cpp"
@@ -656,6 +657,7 @@ add_executable(${SETTINGS_EXECUTABLE_NAME} WIN32
     "./src/settings/native/native_page_handwriting.cpp"
     "./src/settings/native/native_page_tools.cpp"
     "./src/settings/native/native_page_ai.cpp"
+    "./src/settings/native/native_page_ai_service.cpp"
     "./src/settings/native/native_page_floating_toolbar.cpp"
     "./src/settings/native/native_page_stats.cpp"
     "./src/settings/native/native_page_sync.cpp"
@@ -719,6 +721,7 @@ add_executable(${SETTINGS_EXECUTABLE_NAME} WIN32
     "./src/ai/ai_assistant_request.cpp"
     "./src/ai/ai_assistant_request.h"
     "./src/ai/ai_assistant_settings.h"
+    "./src/ai/ai_service_settings.h"
     "./src/voice-input/voice_providers.cpp"
     "./src/voice-input/voice_providers.h"
     # 语音录音自定义快捷键：设置页的「快捷键」页录键框按它校验并显示冲突原因。
