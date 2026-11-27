@@ -2718,6 +2718,11 @@ AudioCapture::~AudioCapture() = default;
 
 bool AudioCapture::start(AudioCallback callback)
 {
+    return start(AudioCaptureOptions{}, std::move(callback));
+}
+
+bool AudioCapture::start(const AudioCaptureOptions &, AudioCallback callback)
+{
     std::unique_lock<std::mutex> lock(g_capture_mutex);
     g_capture_entered = true;
     g_capture_cv.notify_all();
@@ -2725,6 +2730,11 @@ bool AudioCapture::start(AudioCallback callback)
     g_capture_cv.wait(lock, [] { return g_capture_release; });
     g_audio_callback = std::move(callback);
     return true;
+}
+
+AudioCaptureError AudioCapture::last_start_error() const
+{
+    return AudioCaptureError::None;
 }
 
 void AudioCapture::stop()
