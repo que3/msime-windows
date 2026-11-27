@@ -158,8 +158,12 @@
             "enum": [
               "choose",
               "reset",
-              "open"
+              "open",
+              "openCustom"
             ]
+          },
+          "modelId": {
+            "type": "string"
           }
         },
         "required": [

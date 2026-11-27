@@ -286,7 +286,7 @@ bool IsCustomModel(const ModelEntry &model)
 // 掉，标记留在盘上，下次 ReadinessError 看到它就拒绝自动加载并提示用户。
 fs::path CustomCrashMarker(const ModelEntry &model)
 {
-    return ModelDirectory(model) / ".load-crashed";
+    return ModelDirectory(model) / local_asr::kLoadCrashMarker;
 }
 
 bool CustomCrashMarkerPresent(const ModelEntry &model)

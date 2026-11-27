@@ -16,7 +16,7 @@ export type ClientMessage =
   | { "type": "localAsrModelDelete"; "protocolVersion"?: 1; "data": { "modelId": string } }
   | { "type": "localAsrModelImport"; "protocolVersion"?: 1; "data": { "modelId": string } }
   | { "type": "localAsrModelStatusRequest"; "protocolVersion"?: 1 }
-  | { "type": "localAsrModelDirectoryRequest"; "protocolVersion"?: 1; "data": { "requestId": string; "action": "choose" | "reset" | "open" } }
+  | { "type": "localAsrModelDirectoryRequest"; "protocolVersion"?: 1; "data": { "requestId": string; "action": "choose" | "reset" | "open" | "openCustom"; "modelId"?: string } }
   | { "type": "voiceCorrectionsRequest"; "protocolVersion"?: 1; "data": { "requestId": string; "action": "list" | "add" | "delete" | "import" | "readFile" | "export"; "from"?: string; "to"?: string; "text"?: string; "mode"?: "append" | "replace" } }
   | { "type": "neuralModelDownload"; "protocolVersion"?: 1 }
   | { "type": "neuralModelImport"; "protocolVersion"?: 1 }
@@ -109,7 +109,7 @@ export type SettingsMessage =
   | { "type": "localAsrModelDelete"; "protocolVersion"?: 1; "data": { "modelId": string } }
   | { "type": "localAsrModelImport"; "protocolVersion"?: 1; "data": { "modelId": string } }
   | { "type": "localAsrModelStatusRequest"; "protocolVersion"?: 1 }
-  | { "type": "localAsrModelDirectoryRequest"; "protocolVersion"?: 1; "data": { "requestId": string; "action": "choose" | "reset" | "open" } }
+  | { "type": "localAsrModelDirectoryRequest"; "protocolVersion"?: 1; "data": { "requestId": string; "action": "choose" | "reset" | "open" | "openCustom"; "modelId"?: string } }
   | { "type": "voiceCorrectionsRequest"; "protocolVersion"?: 1; "data": { "requestId": string; "action": "list" | "add" | "delete" | "import" | "readFile" | "export"; "from"?: string; "to"?: string; "text"?: string; "mode"?: "append" | "replace" } }
   | { "type": "neuralModelDownload"; "protocolVersion"?: 1 }
   | { "type": "neuralModelImport"; "protocolVersion"?: 1 }

@@ -40,6 +40,10 @@ inline constexpr char kInstalledMarker[] = ".installed";
 // 自定义模型（用户自己放进目录的 sherpa-onnx 模型）的 id 前缀：custom:<目录名>。
 inline constexpr char kCustomIdPrefix[] = "custom:";
 
+// 自定义模型加载崩溃标记：上次加载它时进程异常退出（见 local_asr.cpp 的护栏）。
+// 它留在模型目录里，设置页据此提示用户，删掉它（或删掉目录）就清除。
+inline constexpr char kLoadCrashMarker[] = ".load-crashed";
+
 // 一份钉死的远端文件。host/path 是 HTTPS 直链（GitHub release 资产经 302 跳到 CDN）。
 struct RemoteFile
 {
@@ -445,6 +449,76 @@ inline std::string SourceUrl(const RemoteFile &file)
     for (const wchar_t *p = file.path; *p; ++p)
         url.push_back(static_cast<char>(*p));
     return url;
+}
+
+inline bool IsCustomId(std::string_view id)
+{
+    return id.rfind(kCustomIdPrefix, 0) == 0;
+}
+
+// 上次加载这个自定义模型时进程异常退出：目录里留着 kLoadCrashMarker。内置模型不设这个标记。
+inline bool HasLoadCrashMarker(const ModelEntry &model)
+{
+    if (!IsCustomId(model.id))
+        return false;
+    std::error_code error;
+    const std::filesystem::path marker = ModelDirectory(model) / kLoadCrashMarker;
+    return std::filesystem::exists(marker, error) && !error;
+}
+
+// 模型文件在磁盘上占的字节数（files 列出的那些；目录项如 tokenizer 递归求和）。供设置页显示自定义模型大小。
+inline long long ModelFilesDiskSize(const ModelEntry &model)
+{
+    const std::filesystem::path directory = ModelDirectory(model);
+    long long total = 0;
+    std::error_code error;
+    for (const ModelFileEntry &file : model.files)
+    {
+        const std::filesystem::path path = directory / file.path;
+        const std::filesystem::file_status status = std::filesystem::status(path, error);
+        if (error)
+            continue;
+        if (std::filesystem::is_directory(status))
+        {
+            for (std::filesystem::recursive_directory_iterator it(path, error), end; !error && it != end;
+                 it.increment(error))
+            {
+                std::error_code size_error;
+                if (it->is_regular_file(size_error) && !size_error)
+                {
+                    const std::uintmax_t size = std::filesystem::file_size(it->path(), size_error);
+                    if (!size_error)
+                        total += static_cast<long long>(size);
+                }
+            }
+        }
+        else if (std::filesystem::is_regular_file(status))
+        {
+            const std::uintmax_t size = std::filesystem::file_size(path, error);
+            if (!error)
+                total += static_cast<long long>(size);
+        }
+    }
+    return total;
+}
+
+// 推断出的类型给普通人看的说法：「流式 / 整句 · 家族名」。
+inline std::string HumanModelType(ModelKind kind)
+{
+    switch (kind)
+    {
+    case ModelKind::OnlineTransducer:
+        return "流式 · Transducer";
+    case ModelKind::OfflineTransducer:
+        return "整句 · Transducer";
+    case ModelKind::OfflineSenseVoice:
+        return "整句 · SenseVoice";
+    case ModelKind::OfflineFunAsrNano:
+        return "整句 · Fun-ASR";
+    case ModelKind::OfflineParaformer:
+        return "整句 · Paraformer";
+    }
+    return "整句";
 }
 
 // ---- 自己放进目录的 sherpa-onnx 模型（自定义模型）----

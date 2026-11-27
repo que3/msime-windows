@@ -49,6 +49,8 @@ ActionResult CheckModelDirectory(const std::string &utf8_directory, std::string 
 ActionResult SetModelDirectory(const std::string &utf8_directory);
 // 在资源管理器里打开当前目录，没有就先建。
 ActionResult OpenModelDirectory(HWND owner);
+// 在资源管理器里打开某个自定义模型自己的目录（<模型目录>\<目录名>）。model_id 形如 custom:<目录名>。
+ActionResult OpenCustomModelDirectory(HWND owner, const std::string &model_id);
 // 文件夹选择对话框，从当前目录开始；取消时返回空路径。
 std::filesystem::path PromptForModelDirectory(HWND owner);
 

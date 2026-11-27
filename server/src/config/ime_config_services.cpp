@@ -8,6 +8,7 @@
 #include "ai/ai_assistant_settings.h"
 #include "ai/chat_protocol.h"
 #include "voice-input/local_asr_catalog.h"
+#include "voice-input/voice_hotkey_chord.h"
 #include "voice-input/voice_providers.h"
 
 using namespace ime_config_detail;
@@ -20,6 +21,10 @@ VoiceInputConfig GetConfiguredVoiceInput()
 bool SetConfiguredVoiceInputString(const std::string &key, const std::string &value)
 {
     if (key == "hotkey_mode" && !VoiceInput::IsValidHotkeyMode(value))
+        return false;
+    // 自定义快捷键串：空串（清空 / 还没设）允许；非空必须能解析成合法组合键（语法层面）。能不能用作语音
+    // 快捷键（有没有带修饰键、有没有冲突）由设置页在录入时判断，这里只挡住写不回来的畸形串。
+    if (key == "hotkey_custom" && !value.empty() && !VoiceHotkeyChord::Parse(value).has_value())
         return false;
     if (key == "language" && value != "zh-cn" && value != "en" && value != "auto")
         return false;
@@ -72,6 +77,8 @@ bool SetConfiguredVoiceInputString(const std::string &key, const std::string &va
     std::string VoiceInputConfig::*target = nullptr;
     if (key == "hotkey_mode")
         target = &VoiceInputConfig::hotkey_mode;
+    else if (key == "hotkey_custom")
+        target = &VoiceInputConfig::hotkey_custom;
     else if (key == "local_asr_model")
         target = &VoiceInputConfig::local_asr_model;
     else if (key == "polish_provider")

@@ -401,6 +401,9 @@ set(SRC_FILES
     "./src/voice-input/local_asr_catalog.h"
     "./src/voice-input/voice_providers.cpp"
     "./src/voice-input/voice_providers.h"
+    # 语音录音自定义快捷键的解析 / 格式化 / 校验（纯模块，钩子与设置页共用）。
+    "./src/voice-input/voice_hotkey_chord.cpp"
+    "./src/voice-input/voice_hotkey_chord.h"
     # 语音纠正词：Server 套用，设置页增删与导入导出，两个进程共用同一份实现。
     "./src/voice-input/voice_corrections.cpp"
     "./src/voice-input/voice_corrections.h"
@@ -712,6 +715,9 @@ add_executable(${SETTINGS_EXECUTABLE_NAME} WIN32
     "./src/ai/ai_assistant_settings.h"
     "./src/voice-input/voice_providers.cpp"
     "./src/voice-input/voice_providers.h"
+    # 语音录音自定义快捷键：设置页的「快捷键」页录键框按它校验并显示冲突原因。
+    "./src/voice-input/voice_hotkey_chord.cpp"
+    "./src/voice-input/voice_hotkey_chord.h"
     # 语音纠正词：Server 套用，设置页增删与导入导出，两个进程共用同一份实现。
     "./src/voice-input/voice_corrections.cpp"
     "./src/voice-input/voice_corrections.h"

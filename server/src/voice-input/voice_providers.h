@@ -30,21 +30,25 @@ enum class HotkeyMode
     RCtrlRAlt,         // rctrl_ralt：长按右 Ctrl+右 Alt
     MouseMiddleToggle, // mouse_middle_toggle：单击鼠标中键开始，再单击结束
     MouseMiddleHold,   // mouse_middle_hold：按住鼠标中键录音，松开结束
+    CustomToggle, // custom_toggle：按一下自定义快捷键开始，再按一下结束（chord 存在 hotkey_custom）
+    CustomHold, // custom_hold：按住自定义快捷键录音，松开结束
 };
 
 // 出厂默认：单击鼠标中键开始、再单击结束。只影响新安装；已有用户的值按升级规则原样保留。
 inline constexpr std::string_view kDefaultHotkeyMode = "mouse_middle_toggle";
 
-// 六个取值，顺序即设置页单选组的顺序。
+// 八个取值，顺序即设置页单选组的顺序。
 const std::vector<std::string_view> &HotkeyModeIds();
 bool IsValidHotkeyMode(std::string_view id);
 // 不认识的取值按默认的 ralt 处理。
 HotkeyMode ParseHotkeyMode(std::string_view id);
 std::string_view HotkeyModeId(HotkeyMode mode);
-// 长按类方式（ralt / ctrl_win / rctrl_ralt / mouse_middle_hold）：hotkey_hold_space_lock 只对它们有效。
+// 长按类方式（ralt / ctrl_win / rctrl_ralt / mouse_middle_hold / custom_hold）：空格锁定只对它们有效。
 bool IsHoldHotkeyMode(HotkeyMode mode);
 // 两种鼠标中键方式：要装 WH_MOUSE_LL。
 bool IsMouseHotkeyMode(HotkeyMode mode);
+// 两种自定义快捷键方式：快捷键本身存在 voice_input.hotkey_custom（voice_hotkey_chord.h）。
+bool IsCustomHotkeyMode(HotkeyMode mode);
 
 // ---- 文本润色 ----
 

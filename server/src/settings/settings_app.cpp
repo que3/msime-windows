@@ -585,6 +585,7 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
           {"voice_input",
            {{"enabled", voice.enabled},
             {"hotkey_mode", voice.hotkey_mode},
+            {"hotkey_custom", voice.hotkey_custom},
             {"hotkey_hold_space_lock", voice.hotkey_hold_space_lock},
             {"local_asr_model", voice.local_asr_model},
             {"local_asr_model_dir", voice.local_asr_model_dir},
@@ -621,7 +622,25 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
                                                       {"memoryHint", entry.memory_hint},
                                                       {"license", entry.license},
                                                       {"url", local_asr::SourceUrl(entry.archive)},
-                                                      {"needsVad", local_asr::NeedsVad(entry)}});
+                                                      {"needsVad", local_asr::NeedsVad(entry)},
+                                                      {"custom", false}});
+                 }
+                 // 用户自己放进目录的自定义模型：同一个列表里标「自定义」，没有下载 / 删除，只有打开文件夹。
+                 // 名称 = 目录名，大小按磁盘上的文件算，类型由目录名与文件推断（HumanModelType）。
+                 for (const local_asr::ModelEntry *custom : local_asr::DiscoverCustomModels())
+                 {
+                     const std::string_view id_view(custom->id);
+                     const std::string folder(id_view.substr(sizeof(local_asr::kCustomIdPrefix) - 1));
+                     catalog.push_back(
+                         nlohmann::json{{"id", custom->id},
+                                        {"title", custom->title},
+                                        {"custom", true},
+                                        {"folder", folder},
+                                        {"typeText", local_asr::HumanModelType(custom->kind)},
+                                        {"sizeBytes", local_asr::ModelFilesDiskSize(*custom)},
+                                        {"needsVad", local_asr::NeedsVad(*custom)},
+                                        {"advantage",
+                                         "你自己放进模型目录的模型，类型是按目录名和文件推断出来的。"}});
                  }
                  return catalog;
              }()},
@@ -1379,6 +1398,13 @@ void HandleLocalAsrModelDirectoryRequest(HWND hwnd, const json::object &data)
     if (action == "open")
     {
         respond(voice_settings_host::OpenModelDirectory(hwnd));
+        return;
+    }
+    if (action == "openCustom")
+    {
+        const std::string model_id =
+            data.contains("modelId") ? json::value_to<std::string>(data.at("modelId")) : std::string();
+        respond(voice_settings_host::OpenCustomModelDirectory(hwnd, model_id));
         return;
     }
     std::string directory;

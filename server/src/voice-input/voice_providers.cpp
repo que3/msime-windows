@@ -104,7 +104,8 @@ std::string UsableToken(std::string_view token)
 const std::vector<std::string_view> &HotkeyModeIds()
 {
     static const std::vector<std::string_view> kIds{
-        "ralt", "ctrl_f9", "ctrl_win", "rctrl_ralt", "mouse_middle_toggle", "mouse_middle_hold"};
+        "ralt",          "ctrl_f9",    "ctrl_win", "rctrl_ralt", "mouse_middle_toggle", "mouse_middle_hold",
+        "custom_toggle", "custom_hold"};
     return kIds;
 }
 
@@ -130,6 +131,10 @@ HotkeyMode ParseHotkeyMode(std::string_view id)
         return HotkeyMode::MouseMiddleToggle;
     if (id == "mouse_middle_hold")
         return HotkeyMode::MouseMiddleHold;
+    if (id == "custom_toggle")
+        return HotkeyMode::CustomToggle;
+    if (id == "custom_hold")
+        return HotkeyMode::CustomHold;
     return HotkeyMode::RAlt;
 }
 
@@ -147,6 +152,10 @@ std::string_view HotkeyModeId(HotkeyMode mode)
         return "mouse_middle_toggle";
     case HotkeyMode::MouseMiddleHold:
         return "mouse_middle_hold";
+    case HotkeyMode::CustomToggle:
+        return "custom_toggle";
+    case HotkeyMode::CustomHold:
+        return "custom_hold";
     case HotkeyMode::RAlt:
         break;
     }
@@ -156,12 +165,17 @@ std::string_view HotkeyModeId(HotkeyMode mode)
 bool IsHoldHotkeyMode(HotkeyMode mode)
 {
     return mode == HotkeyMode::RAlt || mode == HotkeyMode::CtrlWin || mode == HotkeyMode::RCtrlRAlt ||
-           mode == HotkeyMode::MouseMiddleHold;
+           mode == HotkeyMode::MouseMiddleHold || mode == HotkeyMode::CustomHold;
 }
 
 bool IsMouseHotkeyMode(HotkeyMode mode)
 {
     return mode == HotkeyMode::MouseMiddleToggle || mode == HotkeyMode::MouseMiddleHold;
+}
+
+bool IsCustomHotkeyMode(HotkeyMode mode)
+{
+    return mode == HotkeyMode::CustomToggle || mode == HotkeyMode::CustomHold;
 }
 
 const std::vector<std::string_view> &PolishProviders()

@@ -379,6 +379,27 @@ ActionResult OpenModelDirectory(HWND owner)
     return result;
 }
 
+ActionResult OpenCustomModelDirectory(HWND owner, const std::string &model_id)
+{
+    ActionResult result;
+    if (model_id.rfind(local_asr::kCustomIdPrefix, 0) != 0)
+    {
+        result.message = "这不是一个自定义模型。";
+        return result;
+    }
+    const std::string name = model_id.substr(sizeof(local_asr::kCustomIdPrefix) - 1);
+    const fs::path directory = local_asr::CustomModelDirectory(name);
+    std::error_code error;
+    if (name.empty() || !fs::is_directory(directory, error) || error)
+    {
+        result.message = "这个模型的目录已经不在了。";
+        return result;
+    }
+    ShellExecuteW(owner, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    result.ok = true;
+    return result;
+}
+
 fs::path PromptForModelDirectory(HWND owner)
 {
     return ShowFileDialog(owner, false, true, L"选择保存语音模型的文件夹", NearestExisting(local_asr::Root()), nullptr);

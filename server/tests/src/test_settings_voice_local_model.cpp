@@ -27,14 +27,12 @@ using namespace voice_page_test;
 using native_settings::HelpTip;
 using native_settings::RadioOption;
 
-// 页面上的单选圈按从上到下的顺序：前六个是录音快捷键，接着每个模型一个。
-constexpr size_t kHotkeyRadios = 6;
-
+// 录音快捷键已挪到「快捷键」页，语音页上可见的单选圈就是模型行（批量导入面板默认收起，它的单选不可见）。
 std::vector<RadioOption *> ModelRadios(VoicePageScene &scene)
 {
     const auto radios = scene.Visible<RadioOption>();
-    REQUIRE(radios.size() >= kHotkeyRadios + 3);
-    return {radios.begin() + kHotkeyRadios, radios.begin() + kHotkeyRadios + 3};
+    REQUIRE(radios.size() >= 3);
+    return {radios.begin(), radios.begin() + 3};
 }
 
 Json WithStatus(Json voice, const std::string &id, const Json &status)
@@ -440,5 +438,132 @@ TEST_CASE(voice_page_polls_disk_state_while_on_screen)
     REQUIRE(scene.Sent("localAsrModelStatusRequest").size() == 1);
     Pump(1500);
     REQUIRE(scene.Sent("localAsrModelStatusRequest").size() >= 3);
+    scene.onScreen = false;
+}
+
+// ---- 放进目录的模型：压缩包发现、自定义模型、崩溃标记、随磁盘变化 ----
+
+namespace
+{
+// 一份带自定义模型的快照：内置三个之外再加一个 custom:my-asr。
+Json CustomVoice()
+{
+    Json voice = DefaultVoice();
+    voice["local_asr_catalog"].push_back(
+        Json{{"id", "custom:my-asr"},
+             {"title", "my-asr"},
+             {"custom", true},
+             {"folder", "my-asr"},
+             {"typeText", "流式 · Transducer"},
+             {"sizeBytes", static_cast<long long>(47185920)},
+             {"needsVad", false},
+             {"advantage", "你自己放进模型目录的模型，类型是按目录名和文件推断出来的。"}});
+    voice["local_asr_status"]["custom:my-asr"] = Status("ready", true);
+    return voice;
+}
+} // namespace
+
+// 内置模型的压缩包放在目录里：行显示「已找到压缩包」，「安装」按钮走下载 / 导入流程（不弹文件对话框）。
+TEST_CASE(voice_page_archive_found_offers_install)
+{
+    auto &scene = VoicePageScene::Create();
+    scene.Snapshot(WithStatus(DefaultVoice(), "x-asr-zh-en-streaming", Status("archive")));
+    REQUIRE(scene.LabelContaining(L"已找到压缩包"));
+    auto *install = scene.FindButton(L"安装");
+    REQUIRE(install != nullptr);
+    scene.sent.clear();
+    scene.Click(install);
+    const auto posts = scene.Sent("localAsrModelDownload");
+    REQUIRE(posts.size() == 1);
+    REQUIRE(posts[0]["data"].value("modelId", std::string()) == "x-asr-zh-en-streaming");
+    scene.onScreen = false;
+}
+
+// 模型标题由单选项（RadioOption）渲染，不是 Label；按文字找单选项。
+RadioOption *FindModelRadio(VoicePageScene &scene, const std::wstring &text)
+{
+    for (auto *radio : scene.Visible<RadioOption>())
+        if (radio->GetText() == text)
+            return radio;
+    return nullptr;
+}
+
+// 自定义模型：标「自定义」、有「打开文件夹」、「?」提示说明它是推断出来的；选中写 custom:<目录名>。
+TEST_CASE(voice_page_custom_model_row_select_and_open)
+{
+    auto &scene = VoicePageScene::Create();
+    scene.Snapshot(CustomVoice());
+    REQUIRE(FindModelRadio(scene, L"my-asr") != nullptr);
+    REQUIRE(scene.LabelContaining(L"自定义"));
+    REQUIRE(scene.LabelContaining(L"流式 · Transducer"));
+    REQUIRE(scene.FindButton(L"打开文件夹") != nullptr);
+    bool tipFound = false;
+    for (auto *tip : scene.Visible<HelpTip>())
+        if (tip->GetText().find(L"推断") != std::wstring::npos)
+            tipFound = true;
+    REQUIRE(tipFound);
+
+    native_settings::RadioOption *custom = FindModelRadio(scene, L"my-asr");
+    REQUIRE(custom != nullptr);
+    scene.sent.clear();
+    scene.Click(custom);
+    REQUIRE(scene.ConfigWritten("voice_input.local_asr_model", std::string("custom:my-asr")));
+
+    // 「打开文件夹」发 openCustom，并带上这个自定义模型的 id。模型目录区也有一个同名按钮，自定义模型行
+    // 的那个在下面：取最靠下的一个点。
+    auto folderButtons = scene.Buttons(L"打开文件夹");
+    REQUIRE(folderButtons.size() >= 2); // 一个是模型目录的，一个是这个自定义模型的
+    scene.sent.clear();
+    scene.Click(folderButtons.back());
+    bool openCustomSeen = false;
+    for (const Json &message : scene.Sent("localAsrModelDirectoryRequest"))
+    {
+        if (message["data"].value("action", std::string()) == "openCustom")
+        {
+            REQUIRE(message["data"].value("modelId", std::string()) == "custom:my-asr");
+            openCustomSeen = true;
+        }
+    }
+    REQUIRE(openCustomSeen);
+    scene.onScreen = false;
+}
+
+// 带崩溃标记的自定义模型：说清问题，并告诉用户怎么清除（删 .load-crashed 标记或整个目录）。
+TEST_CASE(voice_page_custom_crash_marker_shows_problem)
+{
+    auto &scene = VoicePageScene::Create();
+    Json voice = CustomVoice();
+    voice["local_asr_status"]["custom:my-asr"] = Status("crashed", true);
+    scene.Snapshot(voice);
+    REQUIRE(scene.LabelContaining(L"已暂停"));
+    REQUIRE(scene.LabelContaining(L".load-crashed"));
+    scene.onScreen = false;
+}
+
+// 自定义模型随磁盘增删：新快照里出现就加行，消失就隐藏。
+TEST_CASE(voice_page_custom_model_follows_disk_changes)
+{
+    auto &scene = VoicePageScene::Create();
+    scene.Snapshot(DefaultVoice());
+    REQUIRE(FindModelRadio(scene, L"my-asr") == nullptr);
+    scene.Snapshot(CustomVoice());
+    REQUIRE(FindModelRadio(scene, L"my-asr") != nullptr);
+    scene.Snapshot(DefaultVoice()); // 目录被删：行隐藏
+    REQUIRE(FindModelRadio(scene, L"my-asr") == nullptr);
+    scene.onScreen = false;
+}
+
+// 选中的自定义模型目录消失：和内置模型「未安装」同等对待，给出明确提示。
+TEST_CASE(voice_page_selected_custom_model_gone_warns)
+{
+    auto &scene = VoicePageScene::Create();
+    Json voice = CustomVoice();
+    voice["local_asr_model"] = "custom:my-asr";
+    scene.Snapshot(voice);
+    REQUIRE(FindModelRadio(scene, L"my-asr") != nullptr);
+    Json gone = DefaultVoice();
+    gone["local_asr_model"] = "custom:my-asr";
+    scene.Snapshot(gone);
+    REQUIRE(scene.LabelContaining(L"自定义模型已经不在了"));
     scene.onScreen = false;
 }

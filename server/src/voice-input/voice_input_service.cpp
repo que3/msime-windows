@@ -7,6 +7,7 @@
 #include "local_asr.h"
 #include "log/candidate_diag_log.h"
 #include "voice_corrections.h"
+#include "voice_hotkey_chord.h"
 #include "voice_providers.h"
 #include "ipc/ipc.h"
 #include "system_audio_muter.h"
@@ -134,14 +135,25 @@ constexpr wchar_t kHookCommandWindowClass[] = L"MetasequoiaImeVoiceHookThreadWin
 // atomic 里由 ApplyHotkeyMode 更新，钩子里不去取配置锁。
 std::atomic<VoiceInput::HotkeyMode> g_hotkey_mode{VoiceInput::HotkeyMode::RAlt};
 std::atomic<bool> g_ralt_pressed{false};
+std::atomic<bool> g_lmenu_pressed{false};
 std::atomic<bool> g_lctrl_pressed{false};
 std::atomic<bool> g_rctrl_pressed{false};
+std::atomic<bool> g_lshift_pressed{false};
+std::atomic<bool> g_rshift_pressed{false};
 std::atomic<bool> g_lwin_pressed{false};
 std::atomic<bool> g_rwin_pressed{false};
 std::atomic<bool> g_f9_pressed{false};
 std::atomic<bool> g_ctrl_f9_consumed{false};
 std::atomic<bool> g_suppress_ralt_until_up{false};
 std::atomic<bool> g_suppress_win_until_up{false};
+// 自定义快捷键（custom_toggle / custom_hold）：ApplyHotkeyMode 解析 hotkey_custom 后放进这两个 atomic，
+// 钩子里直接拿来和事件比对，不进配置锁。g_custom_vk == 0 表示没设或解析不出来，这时自定义方式什么都不做。
+std::atomic<unsigned> g_custom_vk{0};
+std::atomic<unsigned> g_custom_mods{0};
+// 吞掉了一次自定义主键的按下：同一次按下的自动重复和对应的抬起也要吞掉（成对，不吞半个）。
+std::atomic<bool> g_custom_key_swallowed{false};
+// 自定义主键当前是否按着（custom_hold 判断是否还按住）。
+std::atomic<bool> g_custom_key_pressed{false};
 // 吞掉了一次 Esc 按下（用来取消录音）：同一次按下的自动重复和对应的抬起也要吞掉。
 std::atomic<bool> g_esc_swallowed{false};
 // 吞掉了一次鼠标中键按下：对应的抬起也要吞掉。按下和抬起必须成对——放行了按下就不能吞抬起，
@@ -153,7 +165,8 @@ enum class HoldShortcut
     RAlt,
     CtrlWin,
     RCtrlRAlt,
-    MouseMiddle
+    MouseMiddle,
+    Custom
 };
 std::atomic<HoldShortcut> g_active_hold_shortcut{HoldShortcut::None};
 constexpr UINT kStartRecordingMessage = WM_APP + 181;
@@ -399,7 +412,51 @@ bool ShouldInstallMouseHook(const VoiceInputConfig &config)
 
 void ApplyHotkeyMode(const VoiceInputConfig &config)
 {
-    g_hotkey_mode.store(VoiceInput::ParseHotkeyMode(config.hotkey_mode), std::memory_order_release);
+    const VoiceInput::HotkeyMode mode = VoiceInput::ParseHotkeyMode(config.hotkey_mode);
+    // 自定义方式：解析快捷键串到 vk + 修饰键掩码。解析不出来（或不是自定义方式）时清零，钩子据此不动作。
+    unsigned vk = 0;
+    unsigned mods = 0;
+    if (VoiceInput::IsCustomHotkeyMode(mode))
+    {
+        if (const std::optional<VoiceHotkeyChord::Chord> chord = VoiceHotkeyChord::Parse(config.hotkey_custom))
+        {
+            vk = chord->vk;
+            mods = chord->modifiers;
+        }
+    }
+    g_custom_vk.store(vk, std::memory_order_release);
+    g_custom_mods.store(mods, std::memory_order_release);
+    g_hotkey_mode.store(mode, std::memory_order_release);
+}
+
+// 当前按着的修饰键掩码（VoiceHotkeyChord 的 Ctrl/Alt/Shift/Win），全部从钩子维护的 atomic 读，这样
+// 在用合成事件驱动的测试里也成立（合成事件不更新真实的 GetAsyncKeyState）。
+unsigned CurrentModifierMask()
+{
+    unsigned mask = 0;
+    if (g_lctrl_pressed || g_rctrl_pressed)
+        mask |= VoiceHotkeyChord::Ctrl;
+    if (g_lmenu_pressed || g_ralt_pressed)
+        mask |= VoiceHotkeyChord::Alt;
+    if (g_lshift_pressed || g_rshift_pressed)
+        mask |= VoiceHotkeyChord::Shift;
+    if (g_lwin_pressed || g_rwin_pressed)
+        mask |= VoiceHotkeyChord::Win;
+    return mask;
+}
+
+// up 的这个键是不是自定义快捷键里某个「必需的修饰键」？是的话 custom_hold 要据此结束。
+bool IsRequiredModifierUp(unsigned vk, unsigned mods)
+{
+    if ((mods & VoiceHotkeyChord::Ctrl) && (vk == VK_LCONTROL || vk == VK_RCONTROL))
+        return true;
+    if ((mods & VoiceHotkeyChord::Alt) && (vk == VK_LMENU || vk == VK_RMENU))
+        return true;
+    if ((mods & VoiceHotkeyChord::Shift) && (vk == VK_LSHIFT || vk == VK_RSHIFT))
+        return true;
+    if ((mods & VoiceHotkeyChord::Win) && (vk == VK_LWIN || vk == VK_RWIN))
+        return true;
+    return false;
 }
 
 HHOOK InstallLowLevelHook(int id, HOOKPROC procedure)
@@ -426,8 +483,11 @@ void RemoveLowLevelHook(HHOOK &hook)
 void ResetKeyboardShortcutState()
 {
     g_ralt_pressed = false;
+    g_lmenu_pressed = false;
     g_lctrl_pressed = false;
     g_rctrl_pressed = false;
+    g_lshift_pressed = false;
+    g_rshift_pressed = false;
     g_lwin_pressed = false;
     g_rwin_pressed = false;
     g_f9_pressed = false;
@@ -437,6 +497,8 @@ void ResetKeyboardShortcutState()
     g_esc_swallowed = false;
     // 钩子卸掉之后不会再有「该吞的抬起」：标记不清的话，下次装回钩子时会吞掉一个按下已经放行的抬起。
     g_mbutton_swallowed = false;
+    g_custom_key_swallowed = false;
+    g_custom_key_pressed = false;
     g_active_hold_shortcut = HoldShortcut::None;
     g_lock_state = 0;
 }
@@ -453,6 +515,9 @@ bool IsHoldShortcutPressed(HoldShortcut shortcut)
         return g_rctrl_pressed && g_ralt_pressed;
     case HoldShortcut::MouseMiddle:
         // 中键的按下和抬起由鼠标钩子自己配对，键盘上的任何抬起都不结束它。
+        return true;
+    case HoldShortcut::Custom:
+        // 自定义长按的结束（主键或必需修饰键松开）在专门的分支里判定，不走这条通用的「抬起即结束」。
         return true;
     default:
         return false;
@@ -566,28 +631,46 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
     const VoiceInput::HotkeyMode mode = g_hotkey_mode.load(std::memory_order_acquire);
     const HoldShortcut active_before = g_active_hold_shortcut.load();
 
-    if (key->vkCode == VK_LCONTROL || key->vkCode == VK_RCONTROL)
+    // 修饰键按下 / 抬起的实时状态。自定义快捷键要用到全部四种修饰键，所以左右 Ctrl / Alt / Shift / Win
+    // 都跟踪（旧的几种触发方式只用到其中一部分）。
     {
-        auto &state = key->vkCode == VK_LCONTROL ? g_lctrl_pressed : g_rctrl_pressed;
-        if (down)
-            state = true;
-        else if (up)
-            state = false;
-    }
-    else if (key->vkCode == VK_LWIN || key->vkCode == VK_RWIN)
-    {
-        auto &state = key->vkCode == VK_LWIN ? g_lwin_pressed : g_rwin_pressed;
-        if (down)
-            state = true;
-        else if (up)
-            state = false;
-    }
-    else if (key->vkCode == VK_RMENU)
-    {
-        if (down)
-            g_ralt_pressed = true;
-        else if (up)
-            g_ralt_pressed = false;
+        std::atomic<bool> *state = nullptr;
+        switch (key->vkCode)
+        {
+        case VK_LCONTROL:
+            state = &g_lctrl_pressed;
+            break;
+        case VK_RCONTROL:
+            state = &g_rctrl_pressed;
+            break;
+        case VK_LWIN:
+            state = &g_lwin_pressed;
+            break;
+        case VK_RWIN:
+            state = &g_rwin_pressed;
+            break;
+        case VK_RMENU:
+            state = &g_ralt_pressed;
+            break;
+        case VK_LMENU:
+            state = &g_lmenu_pressed;
+            break;
+        case VK_LSHIFT:
+            state = &g_lshift_pressed;
+            break;
+        case VK_RSHIFT:
+            state = &g_rshift_pressed;
+            break;
+        default:
+            break;
+        }
+        if (state)
+        {
+            if (down)
+                state->store(true);
+            else if (up)
+                state->store(false);
+        }
     }
 
     // 录音期间即使 TIP 已经失去激活，也必须还能用 Esc 收掉这次录音。提示条是
@@ -608,6 +691,67 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
             return 1;
         if (up && g_esc_swallowed.exchange(false))
             return 1;
+    }
+
+    // 自定义快捷键（custom_toggle / custom_hold）。放在 !g_ime_active 判定之前：开始录音只在输入法激活时，
+    // 而「再按一下结束 / 松开结束」在输入法失活之后也要能收掉正在进行的录音（与 Esc 同一道理）。
+    if (mode == VoiceInput::HotkeyMode::CustomToggle || mode == VoiceInput::HotkeyMode::CustomHold)
+    {
+        const unsigned main_vk = g_custom_vk.load(std::memory_order_acquire);
+        const unsigned required = g_custom_mods.load(std::memory_order_acquire);
+        if (main_vk != 0 && key->vkCode == main_vk)
+        {
+            if (down)
+            {
+                // 同一次按下的自动重复：吞过就继续吞；没吞过（修饰键不齐的误触）就放行。
+                if (g_custom_key_swallowed.load())
+                    return 1;
+                if (CurrentModifierMask() != required)
+                    return CallNextHookEx(g_keyboard_hook, code, wparam, lparam);
+                const bool ime_active = g_ime_active.load();
+                const bool recording = g_recording.load();
+                // 输入法没激活、也没有录音要收：这次按下不属于我们，原样放行。
+                if (!ime_active && !recording)
+                    return CallNextHookEx(g_keyboard_hook, code, wparam, lparam);
+                g_custom_key_swallowed = true;
+                g_custom_key_pressed = true;
+                if (mode == VoiceInput::HotkeyMode::CustomToggle)
+                {
+                    // 录音中这条 Toggle 绑定当前会话，只会结束这一次；空闲时由控制线程决定开始。
+                    PostRecordingControlMessage(kToggleRecordingMessage, CurrentLockTicket());
+                }
+                else if (!ime_active)
+                {
+                    // 按住说话但输入法已失活：这次按下只负责结束正在进行的那次录音，不开新的。
+                    PostRecordingControlMessage(kStopRecordingMessage, CurrentLockTicket());
+                }
+                else if (g_active_hold_shortcut.load() == HoldShortcut::None)
+                {
+                    ActivateHoldShortcut(HoldShortcut::Custom);
+                }
+                return 1;
+            }
+            if (up)
+            {
+                g_custom_key_pressed = false;
+                const bool swallowed = g_custom_key_swallowed.exchange(false);
+                if (mode == VoiceInput::HotkeyMode::CustomHold && g_active_hold_shortcut.load() == HoldShortcut::Custom)
+                {
+                    g_active_hold_shortcut = HoldShortcut::None;
+                    ReleaseHoldShortcut();
+                }
+                // 吞过按下才吞对应的抬起；没吞过的抬起放行给应用。
+                if (swallowed)
+                    return 1;
+            }
+        }
+        else if (mode == VoiceInput::HotkeyMode::CustomHold && up &&
+                 g_active_hold_shortcut.load() == HoldShortcut::Custom && IsRequiredModifierUp(key->vkCode, required))
+        {
+            // 任一必需修饰键松开即结束长按。修饰键的抬起本身放行给应用（不吞），只是不再有录音在等它。
+            g_active_hold_shortcut = HoldShortcut::None;
+            ReleaseHoldShortcut();
+        }
     }
 
     if (!g_ime_active)

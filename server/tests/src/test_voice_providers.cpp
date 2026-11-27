@@ -14,7 +14,7 @@
 TEST_CASE(voice_hotkey_modes_round_trip)
 {
     const auto &ids = VoiceInput::HotkeyModeIds();
-    REQUIRE_EQ(ids.size(), std::size_t{6});
+    REQUIRE_EQ(ids.size(), std::size_t{8});
     std::set<VoiceInput::HotkeyMode> seen;
     for (const std::string_view id : ids)
     {
@@ -44,13 +44,22 @@ TEST_CASE(voice_hotkey_modes_classify_hold_and_mouse)
     REQUIRE(VoiceInput::IsHoldHotkeyMode(HotkeyMode::CtrlWin));
     REQUIRE(VoiceInput::IsHoldHotkeyMode(HotkeyMode::RCtrlRAlt));
     REQUIRE(VoiceInput::IsHoldHotkeyMode(HotkeyMode::MouseMiddleHold));
+    REQUIRE(VoiceInput::IsHoldHotkeyMode(HotkeyMode::CustomHold));
     REQUIRE(!VoiceInput::IsHoldHotkeyMode(HotkeyMode::CtrlF9));
     REQUIRE(!VoiceInput::IsHoldHotkeyMode(HotkeyMode::MouseMiddleToggle));
+    REQUIRE(!VoiceInput::IsHoldHotkeyMode(HotkeyMode::CustomToggle));
     // 鼠标类：只有它们需要低级鼠标钩子。
     REQUIRE(VoiceInput::IsMouseHotkeyMode(HotkeyMode::MouseMiddleToggle));
     REQUIRE(VoiceInput::IsMouseHotkeyMode(HotkeyMode::MouseMiddleHold));
-    for (const HotkeyMode mode : {HotkeyMode::RAlt, HotkeyMode::CtrlF9, HotkeyMode::CtrlWin, HotkeyMode::RCtrlRAlt})
+    for (const HotkeyMode mode : {HotkeyMode::RAlt, HotkeyMode::CtrlF9, HotkeyMode::CtrlWin, HotkeyMode::RCtrlRAlt,
+                                  HotkeyMode::CustomToggle, HotkeyMode::CustomHold})
         REQUIRE(!VoiceInput::IsMouseHotkeyMode(mode));
+    // 自定义类：两种自定义方式用 hotkey_custom 里的快捷键。
+    REQUIRE(VoiceInput::IsCustomHotkeyMode(HotkeyMode::CustomToggle));
+    REQUIRE(VoiceInput::IsCustomHotkeyMode(HotkeyMode::CustomHold));
+    for (const HotkeyMode mode : {HotkeyMode::RAlt, HotkeyMode::CtrlF9, HotkeyMode::CtrlWin, HotkeyMode::RCtrlRAlt,
+                                  HotkeyMode::MouseMiddleToggle, HotkeyMode::MouseMiddleHold})
+        REQUIRE(!VoiceInput::IsCustomHotkeyMode(mode));
 }
 
 TEST_CASE(voice_placeholder_tokens_read_as_empty)
