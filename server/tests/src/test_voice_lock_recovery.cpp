@@ -225,7 +225,7 @@ std::wstring OverlayTranscript()
 
 // The partial-result callback of the streaming session that is currently alive.
 // Guarded by g_asr_mutex.
-std::function<void(const std::string &)> g_partial_callback;
+std::function<void(const std::string &, const std::string &)> g_partial_callback;
 const void *g_partial_owner = nullptr;
 
 void SetAsrText(const std::string &text)
@@ -244,14 +244,15 @@ std::string AsrText()
 // worker thread would.
 bool EmitPartial(const std::string &text)
 {
-    std::function<void(const std::string &)> callback;
+    std::function<void(const std::string &, const std::string &)> callback;
     {
         std::lock_guard<std::mutex> lock(g_asr_mutex);
         callback = g_partial_callback;
     }
     if (!callback)
         return false;
-    callback(text);
+    // 测试替身里把「整段」和「已定稿」当作同一串：这些用例不验证增量打字，只验证会话与锁的时序。
+    callback(text, text);
     return true;
 }
 
@@ -2622,6 +2623,11 @@ std::string ReadinessError(const std::string &model_id)
 }
 
 bool SupportsStreaming(const std::string &model_id)
+{
+    return model_id == "fake-streaming";
+}
+
+bool IsTrueStreaming(const std::string &model_id)
 {
     return model_id == "fake-streaming";
 }

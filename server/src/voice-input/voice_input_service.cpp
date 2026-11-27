@@ -19,6 +19,7 @@
 #include "voice_commit_policy.h"
 #include "voice_control_policy.h"
 #include "voice_input_delivery.h"
+#include "voice_live_typing.h"
 
 #include <curl/curl.h>
 #include <windows.h>
@@ -72,6 +73,17 @@ VoiceInput::Target g_inline_owner;
 // cancellation's UIA capture ran outside the lock.
 std::uint64_t g_inline_owner_session = 0;
 std::wstring g_last_inline_preedit;
+// 「边说边打字」(commit_mode = "live") 本次录音的状态；守 g_send_mutex。录音期间把识别出的字直接打进
+// 输入框（SendInput），不走输入法组合、不润色。
+struct LiveTypingState
+{
+    bool active = false;   // 开录时拿到了可打字的编辑目标
+    bool detached = false; // 目标变了或注入被截断：停止继续打字，剩余文字结束时给结果卡片
+    VoiceInput::Target target; // 开录时绑定的输入目标，每批打字前核对它还是不是当前焦点
+    std::wstring typed;        // 本次录音已经打进输入框的文字（UTF-16），退格只删这部分
+    std::uint64_t session = 0; // 绑定它的录音会话
+};
+LiveTypingState g_live;
 std::thread g_control_thread;
 std::mutex g_control_mutex;
 std::condition_variable g_control_cv;
@@ -826,6 +838,79 @@ std::size_t SendTextViaSendInput(const std::wstring &text)
     });
 }
 
+// 发 count 次退格（VK_BACK 的按下/抬起对），返回成功发出的次数。和打字走同一条 SendInput 通道，次数
+// 对不上（UIPI 把注入截断）就让调用方停手。退格键不是 Unicode 注入，不会被本输入法的 VK_PACKET 重映射
+// 碰到；本输入法在没有组合时也不吃退格（见 windows/src/.../CompositionProcessorEngine_KeyClassify.cpp），
+// 边说边打字时输入框里是已上屏的普通文字、没有组合，所以退格就删普通文字。
+std::size_t SendBackspaces(std::size_t count)
+{
+    std::size_t sent = 0;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        INPUT input[2]{};
+        input[0].type = INPUT_KEYBOARD;
+        input[0].ki.wVk = VK_BACK;
+        input[1] = input[0];
+        input[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        if (SendInput(2, input, sizeof(INPUT)) != 2)
+        {
+            break;
+        }
+        ++sent;
+    }
+    return sent;
+}
+
+bool IsLiveCommitMode(const VoiceInputConfig &config)
+{
+    return config.commit_mode == "live";
+}
+
+// 把 desired 增量地打进输入框。必须在 g_send_mutex 下调用。规划由纯函数 PlanLiveTyping 决定（退格数 +
+// 要打的文字）；目标变了、规划判定改口不安全、或注入被截断，都停止继续打字，已经打进去的文字原样留着。
+void LiveTypeUpdate(std::uint64_t voice_session, const std::wstring &desired)
+{
+    if (!g_live.active || g_live.detached || g_live.session != voice_session || g_voice_session != voice_session)
+    {
+        return;
+    }
+    const VoiceInput::LiveTypingStep step = VoiceInput::PlanLiveTyping(g_live.typed, desired);
+    if (!step.safe)
+    {
+        // 改口要删的尾部跨了代理对或换行：保守放弃这次改口，已打入的留着（结束时再补一次）。
+        return;
+    }
+    if (step.backspaces == 0 && step.to_type.empty())
+    {
+        return;
+    }
+    // 目标变了（焦点窗口/输入框不是开录时那个）就停：不再退格、不再打字，已打进去的不删。
+    if (!VoiceInput::IsTargetCurrentFast(g_live.target))
+    {
+        g_live.detached = true;
+        return;
+    }
+    if (step.backspaces != 0)
+    {
+        const std::size_t deleted = SendBackspaces(step.backspaces);
+        g_live.typed.resize(g_live.typed.size() - deleted);
+        if (deleted != step.backspaces)
+        {
+            g_live.detached = true;
+            return;
+        }
+    }
+    if (!step.to_type.empty())
+    {
+        const std::size_t typed = SendTextViaSendInput(step.to_type);
+        g_live.typed.append(step.to_type, 0, typed);
+        if (typed != step.to_type.size())
+        {
+            g_live.detached = true;
+        }
+    }
+}
+
 bool CopyUnicodeTextToClipboard(const std::wstring &text)
 {
     const SIZE_T bytes = (text.size() + 1) * sizeof(wchar_t);
@@ -1284,6 +1369,32 @@ std::size_t SendTextViaTsf(const std::wstring &text, const VoiceInput::Target &r
     return offset;
 }
 
+// 「边说边打字」结束时的收尾：把最后一段文字补齐（和录音期间同一套增量规则），然后收起提示条。
+// 开录时没拿到可打字的目标，或中途目标变了（detached），把全文交给结果卡片兜底——文字不丢。这个方式
+// 不润色、不出现「处理中」。
+void FlushLiveTyping(const std::string &utf8, std::uint64_t voice_session)
+{
+    const std::wstring text = string_to_wstring(utf8);
+    std::lock_guard<std::mutex> send_lock(g_send_mutex);
+    if (g_voice_session != voice_session)
+    {
+        return;
+    }
+    if (g_live.active && !g_live.detached)
+    {
+        LiveTypeUpdate(voice_session, text);
+    }
+    const bool to_card = !g_live.active || g_live.detached;
+    g_overlay.set_compact_status(WaveOverlay::CompactStatus::None);
+    g_overlay.set_actions_visible(false);
+    g_overlay.hide();
+    g_overlay.set_transcript(L"");
+    if (to_card && !text.empty())
+    {
+        g_result_card.show(voice_session, text);
+    }
+}
+
 void CommitRecognizedText(const std::string &utf8, const VoiceInputConfig &config, bool stream_inline,
                           const VoiceInput::Target &stop_target, std::uint64_t voice_session)
 {
@@ -1314,7 +1425,18 @@ void CommitRecognizedText(const std::string &utf8, const VoiceInputConfig &confi
     ctx.fast_valid = VoiceInput::IsTargetCurrentFast(final_target) &&
                      (!VoiceInput::HasBoundRoute(final_target) || IsPipeRouteCurrent(final_target));
     ctx.stream_inline_this_session = stream_inline;
-    ctx.inline_owner_matches = stream_inline && VoiceInput::SameTarget(g_inline_owner, final_target);
+    // 用 SameCompositionOwner 而不是严格的 SameTarget：录音开始绑定 inline 预编辑的那一刻起，到识别出
+    // 最终文字（流式 Finish 补 1.2 秒静音 + 解码，开了润色再加一次往返）往往要两三秒，这期间焦点代
+    // （generation）很容易被碰一下就变——尤其 Chromium/Electron 宿主（如聊天对话框）在我们每次跨进程
+    // UIA 查询目标时就会把窗口内的焦点事件计数加一（“accessibility warm-up”，见 voice_target 注释）。
+    // 严格 SameTarget 会因为这个与 TSF 组合是否仍在、路由是否仍活毫无关系的计数变化而判不相等，于是最
+    // 终文字不走“替换已有组合”的 CommitComposition，而落到 CommitTsf：先 CancelVoiceComposition 把预览
+    // 删掉（用户看到字消失），再 InsertText 重新插入（两三秒后又出现）——这正是用户报告的“结束后文字先
+    // 消失、等两三秒再显示”。DLL 在焦点代变化时刻意保留语音组合与管道纪元（见 windows/src 的
+    // _HandleCommitVoiceComposition 与 SameCompositionOwner 注释），所以只要仍是同一个组合宿主（窗口/
+    // 路由/UIA runtime id 一致，忽略焦点代），就应当原地替换预览、不闪。真正切了目标仍会落到卡片兜底：
+    // 下面统一的 fast_valid + 活路由（has_bound_route）再把关一次，忽略焦点代不放松安全性。
+    ctx.inline_owner_matches = stream_inline && VoiceInput::SameCompositionOwner(g_inline_owner, final_target);
     ctx.has_bound_route = IsPipeRouteCurrent(final_target);
     ctx.mode = NormalizeCommitMode(config.commit_mode);
 
@@ -1507,6 +1629,9 @@ bool StartRecording()
     g_recorded_frames = 0;
     const bool use_streaming = UsesStreamingAsr(config);
     const bool want_inline = ShouldStreamInlinePreedit(config);
+    const bool live = IsLiveCommitMode(config);
+    // 真流式逐字打；整句模型（VAD 伪流式）只打已定稿的句子，草稿不打。
+    const bool true_streaming = local_asr::IsTrueStreaming(config.local_asr_model);
     const VoiceOverlayAnchor overlay_anchor = CaptureVoiceOverlayAnchor();
     std::uint64_t voice_session = 0;
     // Clear the previous session's inline composition before the new session
@@ -1538,7 +1663,23 @@ bool StartRecording()
             g_stream_inline_this_session.store(true);
         }
     }
-    g_overlay.set_show_transcript(!g_stream_inline_this_session.load());
+    if (live)
+    {
+        // 「边说边打字」：绑定开录时的输入目标。拿不到可打字的目标（不可编辑、未知）时 active 保持 false，
+        // 整段录音照常进行，结束后把全文交给结果卡片兜底。用 CaptureVoiceTarget 取，TSF 可认证的目标
+        // 后续按窗口代校验，能扛住 Chromium 的焦点抖动。
+        const VoiceInput::Target target = CaptureVoiceTarget();
+        std::lock_guard<std::mutex> send_lock(g_send_mutex);
+        g_live = LiveTypingState{};
+        g_live.session = voice_session;
+        if (g_voice_session == voice_session && VoiceInput::IsTargetCurrentFast(target))
+        {
+            g_live.active = true;
+            g_live.target = target;
+        }
+    }
+    // 边说边打字只显示录音状态，不在提示条上重复显示文字（字已经直接打进输入框了）。
+    g_overlay.set_show_transcript(!g_stream_inline_this_session.load() && !live);
     g_overlay.set_compact_status(WaveOverlay::CompactStatus::None);
     // 录音中就把取消/确认按钮亮出来。长按 RAlt 时松手事件可能因为切换输入法、
     // Alt-Tab 或别的低级键盘钩子而丢失，而提示条是 HWND_TOPMOST 的独立窗口，
@@ -1550,11 +1691,21 @@ bool StartRecording()
         // 识别中的文字：inline 时写进光标处的预编辑，否则显示在提示条上。
         // 开录那一刻没绑上 inline（路由还在激活、焦点状态还没报上来）时，前几次出字再各试一次。
         auto late_bind = std::make_shared<InlineLateBind>();
-        auto on_partial = [voice_session, want_inline, late_bind](const std::string &text) {
+        auto on_partial = [voice_session, want_inline, live, true_streaming, late_bind](const std::string &full,
+                                                                                        const std::string &finalized) {
             if (g_voice_session != voice_session)
                 return;
+            if (live)
+            {
+                // 边说边打字：真流式逐字打 full；整句模型只打已定稿的 finalized（草稿不打，它会大改）。
+                // 纠正词先套用在识别文本上，再做增量。
+                const std::wstring desired = string_to_wstring(ApplyCorrections(true_streaming ? full : finalized));
+                std::lock_guard<std::mutex> send_lock(g_send_mutex);
+                LiveTypeUpdate(voice_session, desired);
+                return;
+            }
             // 纠正词在显示和写进 inline 预编辑之前套用：用户看到的、最后留在输入框里的都是改过的字。
-            const std::wstring wide = string_to_wstring(ApplyCorrections(text));
+            const std::wstring wide = string_to_wstring(ApplyCorrections(full));
             if (want_inline)
                 TryLateBindInlineOwner(voice_session, *late_bind);
             std::lock_guard<std::mutex> send_lock(g_send_mutex);
@@ -1653,7 +1804,22 @@ void StopRecording(std::uint64_t voice_session, std::uintptr_t lock_ticket)
         g_cue_player.play_end();
     auto stream_asr = std::move(g_stream_asr);
     const bool batch_recognition = !stream_asr;
-    if (!stream_inline)
+    const bool live = IsLiveCommitMode(config);
+    if (live)
+    {
+        // 边说边打字：字已经直接打进输入框，结束时不再在提示条上显示识别文字。流式已逐字打完，提示条收起；
+        // 整句/批量模型结束后还要补识别最后一段，期间保留状态圈作反馈。
+        g_overlay.set_show_transcript(false);
+        g_overlay.set_transcript(L"");
+        g_overlay.set_compact_status(batch_recognition ? WaveOverlay::CompactStatus::Recognizing
+                                                       : WaveOverlay::CompactStatus::None);
+        g_overlay.set_actions_visible(false);
+        if (batch_recognition)
+            g_overlay.show();
+        else
+            g_overlay.hide();
+    }
+    else if (!stream_inline)
     {
         g_overlay.set_compact_status(batch_recognition ? WaveOverlay::CompactStatus::Recognizing
                                                        : WaveOverlay::CompactStatus::None);
@@ -1695,7 +1861,10 @@ void StopRecording(std::uint64_t voice_session, std::uintptr_t lock_ticket)
                           g_network_tasks.end());
     g_network_tasks.emplace_back(
         std::async(std::launch::async, [samples = std::move(samples), client = std::move(stream_asr), config,
-                                        batch_recognition, stream_inline, voice_session, stop_target]() mutable {
+                                        batch_recognition, stream_inline, live, voice_session, stop_target]() mutable {
+            // 边说边打字不润色、不出现「处理中」。模拟键入 / 粘贴这两种「上屏到输入框」的方式不该在提示条上
+            // 把识别文字闪一下（Ctrl+V 方式用户看到的「瞬间弹出一个屏幕又瞬间消失」就是这个）。
+            const bool field_commit = config.commit_mode == "sendinput" || config.commit_mode == "ctrl_v";
             RecognitionResult recognition;
             if (client)
             {
@@ -1710,14 +1879,14 @@ void StopRecording(std::uint64_t voice_session, std::uintptr_t lock_ticket)
                 ShowVoiceNotice(string_to_wstring(recognition.error) + L"。");
             else
                 recognition.text = ApplyCorrections(recognition.text); // 纠正词：识别最终文本，润色之前
-            const bool polishing = recognition.error.empty() && ShouldPolish(recognition.text, config);
+            const bool polishing = recognition.error.empty() && !live && ShouldPolish(recognition.text, config);
             {
                 // Session changes and overlay updates share the send lock, so
                 // an old callback cannot repaint or hide a newer recording.
                 std::lock_guard<std::mutex> send_lock(g_send_mutex);
                 if (g_voice_session != voice_session)
                     return;
-                if (!batch_recognition && !stream_inline)
+                if (!batch_recognition && !stream_inline && !live && !field_commit)
                 {
                     if (!recognition.error.empty())
                         g_overlay.set_transcript(string_to_wstring(recognition.error));
@@ -1749,16 +1918,21 @@ void StopRecording(std::uint64_t voice_session, std::uintptr_t lock_ticket)
                 std::lock_guard<std::mutex> send_lock(g_send_mutex);
                 if (g_voice_session != voice_session)
                     return;
-                if (!batch_recognition && !polishing && !stream_inline && !text.empty())
+                if (!batch_recognition && !polishing && !stream_inline && !live && !field_commit && !text.empty())
                     g_overlay.set_transcript(string_to_wstring(text));
             }
             if (!text.empty() && g_voice_session == voice_session)
-                CommitRecognizedText(text, config, stream_inline, stop_target, voice_session);
+            {
+                if (live)
+                    FlushLiveTyping(text, voice_session);
+                else
+                    CommitRecognizedText(text, config, stream_inline, stop_target, voice_session);
+            }
             {
                 std::lock_guard<std::mutex> send_lock(g_send_mutex);
                 if (g_voice_session != voice_session)
                     return;
-                if (batch_recognition || stream_inline || polishing)
+                if (batch_recognition || stream_inline || polishing || live)
                 {
                     g_overlay.set_compact_status(WaveOverlay::CompactStatus::None);
                     g_overlay.set_actions_visible(false);
