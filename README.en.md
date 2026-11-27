@@ -26,12 +26,12 @@ This repository (`que3/msime-windows`) is a fork of [Metasequoia IME for Windows
 - **Network rule.** Nothing connects on its own after installation. Only these do, and [PRIVACY.md](PRIVACY.md) states for each one where it connects and what it sends:
   - Model downloads you click in Settings (speech-recognition models and the models used for sentence candidates).
   - The update check, which reads this repository's GitHub Releases. By default it runs only when you click 检查更新 (Check for updates); a periodic background check happens only after you turn on 自动下载更新 (Download updates automatically).
-  - AI suggestions and voice text polishing: off by default, and they talk only to the endpoint you typed in (an OpenAI-compatible or Claude endpoint; an address on your own network works).
+  - AI suggestions and voice polishing: off by default, and they talk only to the endpoint you typed in (an OpenAI-compatible or Claude endpoint; an address on your own network works).
   - Data sync: off by default, and it talks only to the WebDAV or S3 address you typed in.
 
   The network proxy setting (设置 → 高级 → 网络代理) applies to all of them.
 - **AI suggestions.** Two provider kinds, OpenAI-compatible and Claude. Endpoint, model and token are typed by the user; there is no built-in address. Results appear as a second row of the candidate window instead of being inserted among the candidates. Pick from that row with `Tab` followed by a digit or `Space` (the default), or switch to `Ctrl + Enter` / `Ctrl + digit`, or click with the mouse.
-- **Voice input.** Recognition runs on the local machine only. Models are downloaded on demand (five to choose from, one of them a small Paraformer model) and the model folder can be changed. There are six mutually exclusive recording triggers, including clicking and holding the middle mouse button. Correction words are new. Optional text polishing talks only to the endpoint you typed in.
+- **Voice input.** Recognition runs on the local machine only. Models are downloaded on demand (five to choose from, one of them a small Paraformer model) and the model folder can be changed. There are six mutually exclusive recording triggers, including clicking and holding the middle mouse button. Correction words are new. Optional voice polishing talks only to the endpoint you typed in.
 - **Update source.** The in-app update check reads this repository's [Releases](https://github.com/que3/msime-windows/releases). The upstream website's update manifest and download mirror are no longer contacted.
 
 ### Signing (read before installing)
@@ -60,7 +60,7 @@ You need the **Microsoft Visual C++ 2015–2022 Redistributable (x64)**. The Ser
 - Optional AI suggestions through your own OpenAI-compatible or Claude endpoint, shown as a second row of the candidate window
 - Mixed Chinese-English input, emoji and kaomoji, symbols, a dedicated English candidate mode
 - Local input statistics (off by default): character counts and active time stay on this machine; view and clean them under Settings → Statistics
-- Voice input recognized on the local machine, with correction words and optional text polishing through your own endpoint
+- Voice input recognized on the local machine, with correction words and optional voice polishing through your own endpoint
 - Handwriting, on-screen keyboard, floating toolbar, clipboard history
 - User dictionary management, candidate frequency tuning, skins with light and dark variants
 - Optional sync of settings and user words to your own WebDAV or S3-compatible storage
@@ -71,7 +71,7 @@ Details are in [docs/features.md](docs/features.md) (Chinese).
 
 An input method sees every keystroke, so the boundaries are stated explicitly in [PRIVACY.md](PRIVACY.md): which features reach the network, what each one sends, what the defaults are, and how to turn each off.
 
-In short: a fresh install makes no network request until you click something that needs one. Recorded audio never leaves the machine. Typed text leaves it only if you enable AI suggestions or voice text polishing, and then only to the endpoint you configured. There is no telemetry, analytics or crash reporting of any kind.
+In short: a fresh install makes no network request until you click something that needs one. Recorded audio never leaves the machine. Typed text leaves it only if you enable AI suggestions or voice polishing, and then only to the endpoint you configured. There is no telemetry, analytics or crash reporting of any kind.
 
 ## Building and contributing
 

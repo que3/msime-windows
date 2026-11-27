@@ -35,9 +35,7 @@ VisualPtr BuildHelpPage(PageContext &context)
         };
         paragraph({{L"水杉输入法是一款 Windows 平台的中文输入法。目前支持 Windows11/Windows10 平台。", {}}}, 0.0f);
         paragraph({{L"完整的使用说明见 ", {}},
-                   {L"Wiki", "https://github.com/metasequoiaime/msime-windows/wiki"},
-                   {L"，遇到问题可以先查看 ", {}},
-                   {L"常见问题（FAQ）", "https://github.com/metasequoiaime/msime-windows/wiki/FAQ"},
+                   {L"完整使用说明", "https://github.com/que3/msime-windows/blob/HEAD/docs/user-guide.md"},
                    {L"。", {}}},
                   0.0f);
         const auto section = [&](const wchar_t *title, std::vector<const wchar_t *> texts) {
@@ -59,7 +57,7 @@ VisualPtr BuildHelpPage(PageContext &context)
                  L"接口，内网地址也可以）：输入法没有内置任何公网服务地址，地址没填就不会发出请求。"
                  L"需要经代理访问时，可在「高级」页设置网络代理。",
                  L"语音输入的识别在这台电脑上完成：用的是下载到本机的模型，录音不会离开这台电脑。"
-                 L"可选的文本润色只连接你在「语音输入」页自己填写的地址。",
+                 L"可选的语音润色只连接你在「语音输入」页自己填写的地址。",
                  L"更多功能欢迎自由探索~"});
         auto card = std::make_shared<PaddedSection>(doc, Thickness{28.0f, 24.0f, 28.0f, 26.0f});
         // .default-ime-section { margin-top: 24px } collapses with the 18px below.

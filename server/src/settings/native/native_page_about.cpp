@@ -24,8 +24,6 @@ namespace native_settings
 {
 namespace
 {
-// 官网只在用户点击这一行时才在浏览器里打开，输入法自己不访问它。
-constexpr char kWebsiteUrl[] = "https://msime.app/";
 // The version the page shows (partials/about-settings.html), sourced from version.txt.
 constexpr char kShownVersion[] = "v" MSIME_PRODUCT_VERSION;
 
@@ -702,8 +700,6 @@ VisualPtr BuildAboutPage(PageContext &context)
     const std::string licenseUrl = RepositoryFileUrl("LICENSE");
     const std::string privacyUrl = RepositoryFileUrl("PRIVACY.md");
     const Link documents[] = {
-        // The space before the detail <span> belongs to the title text.
-        {L"官网 ", L"msime.app", kWebsiteUrl},
         {L"开源许可协议", nullptr, licenseUrl.c_str()},
         {L"隐私政策", nullptr, privacyUrl.c_str()},
     };
