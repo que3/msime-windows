@@ -22,6 +22,7 @@ Every claim below is checkable against this repository. Where a default matters,
 | Update check | manual only | You click 检查更新; or, only if you enabled 自动下载更新, a background check every six hours | `api.github.com` and `github.com`, for this repository's releases |
 | AI suggestions | off | Typing, once the feature is on and an endpoint and model are filled in | The endpoint you typed in |
 | Voice polishing | off | Finishing a recording, once polishing is on and an endpoint and model are filled in | The endpoint you typed in |
+| Meeting-minutes summarization | off | Finishing one meeting, once AI 纪要总结 is on and an endpoint and model are filled in | The endpoint you typed in |
 | Connection test, model list | — | You click 测试连接 or 查询模型 on the AI 联想 or AI 服务 page | The endpoint you typed in |
 | Data sync | off | You click 测试连接, 立即上传, 刷新设备 or 恢复 on the sync page | The WebDAV or S3 address you typed in |
 
@@ -36,6 +37,7 @@ Links in the Settings window (website, wiki, FAQ, issue tracker, licence, this n
 Models are not shipped in the installer, apart from the small sentence model that needs no download. A model is fetched only when you click its download button, over HTTPS with a plain `GET`; the request carries no identifier beyond your IP address and a `User-Agent` naming the program. You can also download the file in a browser and use 导入 (Import), in which case the input method makes no request at all.
 
 - **Speech-recognition models, the sherpa-onnx runtime and the voice-activity model** (设置 → 语音输入): release assets of `k2-fsa/sherpa-onnx` on `github.com`. Each file's size and SHA-256 are pinned in `server/src/voice-input/local_asr_catalog.h`; a file that does not match is rejected.
+- **The speaker model for meeting minutes** (设置 → 会议纪要, about 35 MB: a pyannote segmentation model and a 3D-Speaker voiceprint model): release assets of `k2-fsa/sherpa-onnx` on `github.com`, pinned by size and SHA-256 in the same file. It is optional; without it, meeting minutes still separate you (microphone) from the other side (system audio).
 - **Trigram model `sc.lm` and the "effect first" neural sentence model** (设置 → 输入 → 整句候选): release assets of `metasequoiaime/chinese-ime-lm` on `github.com`, pinned by size and SHA-256 in `server/src/settings/lattice_model.cpp` and `neural_model.cpp`.
 - **octagram grammar models** (same section): 万象 LTS from `cnb.cool` first and from `amzxyz/rime-wanxiang-data` on `github.com` as the fallback; 八股文 from `lotem/rime-octagram-data` on `github.com`; 白霜 from `gaboolic/rime-frost` on `raw.githubusercontent.com`. These are checked for a valid file format before they are installed but are not pinned to a hash, because their publishers retrain them (`server/src/settings/collocation_model.cpp`).
 
@@ -62,6 +64,14 @@ Once configured, a request is made while you type a complete pinyin string in fu
 **Voice polishing is optional and off by default** (`[voice_input] polish_text = false`). When it is on and both an endpoint and a model are filled in, the recognized text — not the audio — is sent to the OpenAI-compatible or Claude endpoint you typed in. The endpoint, model and token live in the shared `[ai_service]` section (`endpoint_openai` / `endpoint_claude`, set on the 「AI 服务」 settings page, shared with meeting-minutes summarization); the polishing prompt stays in `[voice_input]`. The request carries the polishing prompt and the token if you entered one. There is no built-in address. If the request fails or takes longer than eight seconds, the recognized text is committed unchanged.
 
 Correction words are applied locally from `<DataDir>\voice_corrections.txt`.
+
+### Meeting minutes
+
+`[meeting_minutes]` records nothing until you start a meeting from the toolbar 「纪」 button, the hotkey, or the tray menu. When you do, it records two audio streams — your **microphone** (the device chosen on the 语音输入 page) and the **sound your computer is playing** (system-audio loopback) — and recognizes them into text **entirely on this computer**, with the same local sherpa-onnx models as voice input. Which streams are recorded (both, microphone only, or system only) is set on the 会议纪要 page.
+
+- **Where the audio lives, and for how long.** While a meeting is being recorded and processed, both streams are written as WAV files under `<DataDir>\meeting\<timestamp>\` — inside the data directory, deliberately not in your Documents folder, so a cloud-sync client does not pick them up. After a meeting is processed successfully these working files are **deleted**, unless you turn on 保留录音文件 (keep recordings), in which case the two WAV files are moved next to the transcript. A meeting that was interrupted or failed keeps its working folder so the Server can finish it on next start; such folders are cleaned up after seven days. Recorded audio is never written to a network connection anywhere in the code.
+- **Where the text lives.** The transcript file, and the AI summary file when you enable it, are saved to `文档\水杉会议纪要` by default (you can change the folder), as UTF-8 `.txt` or `.md`.
+- **When text leaves the machine — only with AI summarization on.** `[meeting_minutes] ai_summary` ships as `false`. With it off, nothing from a meeting leaves this computer. With it on, and only when the 「AI 服务」 page has an endpoint and model filled in, the **recognized meeting text — not the audio** — is sent to the OpenAI-compatible or Claude endpoint you typed in (shared with voice polishing, in `[ai_service]`), together with the summary prompt and your token if you entered one. A single request times out after 300 seconds; a very long transcript is split into chunks and sent as several requests. The transcript is always written before any summary request, so it is never lost if summarization fails.
 
 ### Data sync
 
