@@ -22,7 +22,7 @@ $required = @(
 )
 
 # 目录类用户数据由 MigrateUserDataDir 单独 robocopy，迁移清单按文件解析取不到它们。
-$preservedDirectories = @('skins', 'helpcodes\custom', 'shuangpin', 'models')
+$preservedDirectories = @('skins', 'helpcodes\custom', 'shuangpin', 'models', 'meeting')
 
 function Get-PascalBody([string]$Text, [string]$Signature) {
     $start = [regex]::Match($Text, [regex]::Escape($Signature) + '\s*\(')
@@ -90,6 +90,16 @@ foreach ($name in $preserved) {
 foreach ($name in $migrated) {
     if ($preservedDirectories -contains $name) { continue }
     if (-not $preserved.Contains($name)) { throw "清单不同步：$name 换数据目录时会搬走，覆盖安装时却会被删掉" }
+}
+
+# 目录类用户数据：覆盖安装要保留（helpcodes\custom 随 helpcodes 的专门处理，不在白名单里），换数据目录要搬走。
+# meeting 是会议纪要还没整理完的录音：覆盖安装时 Server 被停掉，正在录的那场会议只剩这个目录。
+foreach ($directory in @('skins', 'shuangpin', 'models', 'meeting')) {
+    if (-not $preserved.Contains($directory)) { throw "覆盖安装会删除用户数据目录：$directory 不在 IsPreservedAppDataItem 名单里" }
+}
+$migrationBody = Get-PascalBody $iss 'function MigrateUserDataDir'
+foreach ($directory in $preservedDirectories) {
+    if (-not $migrationBody.Contains("'$directory`" `"'")) { throw "换数据目录会丢失用户数据目录：MigrateUserDataDir 没有搬 $directory" }
 }
 
 # Server 侧库名是这份清单的源头。改了 stats.db 之类的名字而不同步安装器，升级又会清零一次。

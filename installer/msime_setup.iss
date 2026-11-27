@@ -835,6 +835,15 @@ begin
   Result := CompareText(FileName, 'models') = 0;
 end;
 
+function IsMeetingWorkDirectory(const FileName: String): Boolean;
+begin
+  { 会议纪要的工作目录 <数据目录>\meeting\<开始时间>\：录制中或还没整理完的两路录音与 state.json。
+    覆盖安装会先停掉 Server，正在录的那场会议这时只剩这里的文件，新版 Server 启动后会接着整理，
+    所以覆盖安装不能删、换数据目录时跟着搬走；整理成功的会话 Server 自己会删，失败的它保留 7 天。
+    和 models 一样是「升级保留、卸载删除」。}
+  Result := CompareText(FileName, 'meeting') = 0;
+end;
+
 function IsPreservedAppDataItem(const FileName: String): Boolean;
 begin
   { 标记文件也要留下。它虽然会在 ssPostInstall 重写一遍，但安装若在中途失败，
@@ -849,6 +858,7 @@ begin
     IsUserShuangpinDirectory(FileName) or
     IsUserSyncStateFile(FileName) or
     IsCollocationModelDirectory(FileName) or
+    IsMeetingWorkDirectory(FileName) or
     (CompareText(FileName, DataDirMarkerName) = 0);
 end;
 
@@ -1598,6 +1608,19 @@ begin
       Exec(
         ExpandConstant('{sys}\robocopy.exe'),
         '"' + AddBackslash(OldDir) + 'models" "' + AddBackslash(NewDir) + 'models" ' +
+        '/E /MOVE /R:2 /W:1 /NJH /NJS /NP /NFL /NDL',
+        '',
+        SW_HIDE,
+        ewWaitUntilTerminated,
+        ResultCode
+      ) and (ResultCode < 8) and Moved;
+
+  { 还没整理完的会议录音同样搬走，新目录下的 Server 启动后接着整理。}
+  if DirExists(AddBackslash(OldDir) + 'meeting') then
+    Moved :=
+      Exec(
+        ExpandConstant('{sys}\robocopy.exe'),
+        '"' + AddBackslash(OldDir) + 'meeting" "' + AddBackslash(NewDir) + 'meeting" ' +
         '/E /MOVE /R:2 /W:1 /NJH /NJS /NP /NFL /NDL',
         '',
         SW_HIDE,
