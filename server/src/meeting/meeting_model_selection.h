@@ -113,7 +113,7 @@ inline Selection Resolve(const Inputs &in, const DiskQuery &q)
 
     if (s.model_id.empty())
     {
-        s.error = "没有可用于会议纪要的识别模型，请在设置里下载一个适合长会议的模型";
+        s.error = "还没有可用于会议纪要的识别模型，请先下载一个适合长会议的识别模型";
         return s;
     }
 
@@ -124,7 +124,7 @@ inline Selection Resolve(const Inputs &in, const DiskQuery &q)
         s.runtime_dir = in.voice_root;
     else
     {
-        s.error = "本地识别运行库尚未下载，请在设置里下载模型";
+        s.error = "本地识别运行库还没有下载，请重新下载一个识别模型（会顺带装好运行库）";
         return s;
     }
 
@@ -137,7 +137,7 @@ inline Selection Resolve(const Inputs &in, const DiskQuery &q)
         s.vad_root = in.voice_root;
     else
     {
-        s.error = "本地语音的断句模型（silero_vad）尚未下载，请在设置里下载模型";
+        s.error = "断句模型（silero_vad）还没有下载，请重新下载一个识别模型（会顺带装好它）";
         return s;
     }
 
@@ -162,11 +162,18 @@ inline Selection Resolve(const Inputs &in, const DiskQuery &q)
     const auto title = [&](const std::string &id) { return q.title_of ? q.title_of(id) : id; };
     if (!s.following_model)
     {
-        s.note = "纪要模型：" + title(s.model_id);
+        // 纪要自己选的模型被删掉了（或换了目录后那里没有）：如实说改用了谁。
+        s.note = s.fell_back_model
+                     ? "纪要选的 " + title(in.meeting_model) + " 在这个目录里还没有安装，改用 " + title(s.model_id)
+                     : "纪要模型：" + title(s.model_id);
     }
     else if (s.fell_back_model)
     {
-        s.note = "跟随语音输入（语音输入用的是 " + title(in.voice_model) + "，不适合长会议，纪要改用 " +
+        // 语音输入选的模型不能用于纪要有两种原因，分开说：它不适合长会议，或者它在纪要的目录里没装。
+        const bool voice_eligible =
+            !in.voice_model.empty() && q.model_known(s.root, in.voice_model) && q.meeting_eligible(in.voice_model);
+        const std::string reason = voice_eligible ? "在这个目录里还没有安装" : "不适合长会议";
+        s.note = "跟随语音输入（语音输入用的是 " + title(in.voice_model) + "，" + reason + "，纪要改用 " +
                  title(s.model_id) + "）";
     }
     else

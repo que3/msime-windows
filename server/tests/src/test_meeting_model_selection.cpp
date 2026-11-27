@@ -88,6 +88,33 @@ TEST_CASE(meeting_model_fallback_when_voice_ineligible)
     REQUIRE(s.note.find("不适合长会议") != std::string::npos);
 }
 
+TEST_CASE(meeting_model_fallback_note_tells_not_installed_from_ineligible)
+{
+    // 语音输入用的是合格的 sense-voice-small，只是这个目录里没装它：改用已装的合格模型，
+    // 说明里写「还没有安装」，不能说成「不适合长会议」。
+    FakeDisk disk;
+    disk.installed.insert(FakeDisk::Key("V:/voice", "paraformer-zh-small"));
+    disk.eligible = {"x-asr-zh-en-offline", "sense-voice-small", "paraformer-zh-small"};
+    disk.runtime_roots = {"V:/voice"};
+    disk.vad_roots = {"V:/voice"};
+    Inputs in = BaseInputs();
+    in.voice_model = "sense-voice-small";
+    const Selection s = Resolve(in, disk.Query());
+    REQUIRE(s.ok);
+    REQUIRE(s.fell_back_model);
+    REQUIRE_EQ(s.model_id, std::string("paraformer-zh-small"));
+    REQUIRE(s.note.find("还没有安装") != std::string::npos);
+    REQUIRE(s.note.find("不适合长会议") == std::string::npos);
+
+    // 纪要自己选的模型被删掉了：同样如实说改用了谁。
+    in.meeting_model = "x-asr-zh-en-offline";
+    const Selection own = Resolve(in, disk.Query());
+    REQUIRE(own.ok);
+    REQUIRE(own.fell_back_model);
+    REQUIRE_EQ(own.model_id, std::string("paraformer-zh-small"));
+    REQUIRE(own.note.find("还没有安装") != std::string::npos);
+}
+
 TEST_CASE(meeting_model_own_dir_and_model)
 {
     FakeDisk disk;
