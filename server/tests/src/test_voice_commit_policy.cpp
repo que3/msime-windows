@@ -139,9 +139,10 @@ void TestInlineOwnerMismatchForbidsCompositionCommit()
             ctx.inline_owner_matches = SameTarget(start, other);
             ctx.has_bound_route = true;
             CHECK(!ctx.inline_owner_matches);
-            const VoiceCommitAction expected = mode == CommitMode::Tsf         ? VoiceCommitAction::CommitTsf
-                                               : mode == CommitMode::SendInput ? VoiceCommitAction::CommitSendInput
-                                                                               : VoiceCommitAction::CommitCtrlV;
+            // SendInput mode with a live route now also inserts via TSF (InsertText) so the DLL's
+            // VK_PACKET remapping cannot corrupt English/digits; only CtrlV keeps its own mechanism.
+            const VoiceCommitAction expected =
+                mode == CommitMode::CtrlV ? VoiceCommitAction::CommitCtrlV : VoiceCommitAction::CommitTsf;
             CHECK(DecideVoiceCommit(ctx) == expected);
         }
     }
@@ -155,7 +156,9 @@ void TestSameTargetPerMode()
         CommitMode mode;
         VoiceCommitAction expected;
     } cases[] = {
-        {CommitMode::SendInput, VoiceCommitAction::CommitSendInput},
+        // With a live route bound, SendInput mode inserts via TSF (InsertText) instead of injecting
+        // keys, so the DLL's VK_PACKET remapping cannot turn English/digits into a pinyin composition.
+        {CommitMode::SendInput, VoiceCommitAction::CommitTsf},
         {CommitMode::CtrlV, VoiceCommitAction::CommitCtrlV},
         {CommitMode::Tsf, VoiceCommitAction::CommitTsf},
     };
@@ -167,6 +170,21 @@ void TestSameTargetPerMode()
         ctx.stream_inline_this_session = false;
         CHECK(DecideVoiceCommit(ctx) == entry.expected);
     }
+}
+
+void TestSendInputNoRouteStaysSendInput()
+{
+    // SendInput mode without a live route: our IME is not the active input method in that field, so
+    // nothing remaps the injected VK_PACKET; keep the plain SendInput injection.
+    Target native = MakeTarget(42);
+    native.client = 0;
+    native.epoch = 0;
+    native.focus_token = 0;
+    VoiceCommitContext ctx = MakeContext(CommitMode::SendInput);
+    ctx.same_target = CanCommitToTarget(native, native);
+    ctx.has_bound_route = false;
+    ctx.stream_inline_this_session = false;
+    CHECK(DecideVoiceCommit(ctx) == VoiceCommitAction::CommitSendInput);
 }
 
 void TestTsfNoRouteFallbackToSendInput()
@@ -284,6 +302,7 @@ int main()
         {"inline owner mismatch forbids composition commit", TestInlineOwnerMismatchForbidsCompositionCommit},
         {"same editable target keeps per-mode delivery", TestSameTargetPerMode},
         {"tsf without a route falls back to sendinput", TestTsfNoRouteFallbackToSendInput},
+        {"sendinput without a route stays sendinput", TestSendInputNoRouteStaysSendInput},
         {"composition commit on matching live owner", TestCompositionCommitOnMatchingOwner},
         {"control queue preserves explicit cancel", TestControlQueuePolicy},
     };

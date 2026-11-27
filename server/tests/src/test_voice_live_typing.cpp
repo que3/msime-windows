@@ -1,13 +1,16 @@
 // 「边说边打字」的增量打字规划（纯函数 VoiceInput::PlanLiveTyping）：追加、中途改口、缩短、代理对、
-// CR/LF 的保守放弃，以及退格数永不超过已打入长度。
+// CR/LF 的保守放弃，以及退格数永不超过已打入长度。再加 TSF/InsertText 通道专用的通道选择、回退不稳定
+// 尾部（HoldBackUnstableTail）与「不退格」状态机（LiveTypist(false)）。
 #include "voice-input/voice_live_typing.h"
 
 #include "tests/includes/test_framework.h"
 
 #include <string>
+#include <vector>
 
 namespace
 {
+using VoiceInput::HoldBackUnstableTail;
 using VoiceInput::LiveTypingStep;
 using VoiceInput::PlanLiveTyping;
 
@@ -211,5 +214,153 @@ TEST_CASE(live_typist_never_backspaces_more_than_typed)
     REQUIRE(sink.total_backspaces == 2);
     REQUIRE(sink.sunk == L"z");
     REQUIRE(typist.typed() == L"z");
+}
+
+// ---- 通道选择 ----
+
+TEST_CASE(live_channel_follows_route)
+{
+    // 有活管道路由就走 TSF/InsertText，否则走 SendInput。
+    REQUIRE(VoiceInput::ChooseLiveChannel(true) == VoiceInput::LiveTypeChannel::Tsf);
+    REQUIRE(VoiceInput::ChooseLiveChannel(false) == VoiceInput::LiveTypeChannel::SendInput);
+}
+
+// ---- 回退不稳定尾部 HoldBackUnstableTail（TSF 通道专用）----
+
+TEST_CASE(holdback_pure_chinese_is_fully_stable)
+{
+    // 纯中文定稿：一个字都不用留，全打。
+    REQUIRE(HoldBackUnstableTail(L"你好世界", {}) == L"你好世界");
+    REQUIRE(HoldBackUnstableTail(L"", {}).empty());
+}
+
+TEST_CASE(holdback_rule_b_trailing_word_held)
+{
+    // 规则 B 正例：尾部正在拼的英文词/数字留住。
+    REQUIRE(HoldBackUnstableTail(L"我用github", {}) == L"我用");
+    REQUIRE(HoldBackUnstableTail(L"价格是100", {}) == L"价格是");
+    REQUIRE(HoldBackUnstableTail(L"hello", {}).empty());
+}
+
+TEST_CASE(holdback_rule_b_delimited_word_is_stable)
+{
+    // 规则 B 反例：英文词/数字后面已经跟了分隔符（中文），这个词定了，全打。
+    REQUIRE(HoldBackUnstableTail(L"我用github搜", {}) == L"我用github搜");
+    REQUIRE(HoldBackUnstableTail(L"价格是100元", {}) == L"价格是100元");
+    REQUIRE(HoldBackUnstableTail(L"hello 世界", {}) == L"hello 世界");
+}
+
+TEST_CASE(holdback_rule_a_trailing_ascii_punct_held)
+{
+    // 规则 A 正例：尾部 ASCII 空格/标点留住（整理对它们的取舍依赖后一个字符）。
+    REQUIRE(HoldBackUnstableTail(L"hello,", {}) == L"hello");
+    REQUIRE(HoldBackUnstableTail(L"ok. ", {}) == L"ok");
+}
+
+TEST_CASE(holdback_rule_a_fullwidth_punct_is_stable)
+{
+    // 规则 A 反例：中文后的全角标点是整理按前一个字符当场定的，稳定，不留。
+    REQUIRE(HoldBackUnstableTail(L"你好，", {}) == L"你好，");
+    REQUIRE(HoldBackUnstableTail(L"hello, 世", {}) == L"hello, 世");
+}
+
+TEST_CASE(holdback_rule_c_correction_prefix_held)
+{
+    // 规则 C 正例：尾部正好是某条纠正词 from 的真前缀，留住等 from 配齐。
+    const std::vector<std::wstring> froms = {L"水杉输入法", L"AI模型"};
+    REQUIRE(HoldBackUnstableTail(L"我用水杉输", froms) == L"我用");
+    REQUIRE(HoldBackUnstableTail(L"这是AI模", froms) == L"这是");
+}
+
+TEST_CASE(holdback_rule_c_complete_from_not_held)
+{
+    // 规则 C 反例：from 已配齐（会被 Apply 换成 to，不再是真前缀），不留。单字的 from 没有真前缀。
+    const std::vector<std::wstring> froms = {L"水杉输入法", L"好"};
+    REQUIRE(HoldBackUnstableTail(L"我用水杉输入法了", froms) == L"我用水杉输入法了");
+    REQUIRE(HoldBackUnstableTail(L"你好", froms) == L"你好");
+}
+
+TEST_CASE(holdback_lone_high_surrogate_held)
+{
+    // 稳定前缀不以半个代理对收尾：孤立高位代理码元留到下次。
+    const std::wstring typed = L"a\xD83D"; // 'a' + 高位代理
+    REQUIRE(HoldBackUnstableTail(typed, {}) == L"a");
+}
+
+// ---- LiveTypist(false)：TSF/InsertText 通道，不退格 ----
+
+TEST_CASE(tsf_typist_streams_without_backspacing)
+{
+    // 配合 HoldBack 模拟 TSF 通道：定稿前缀每批来，录音期间留不稳定尾部，结束补全文；全程零退格、不重复。
+    VoiceInput::LiveTypist typist(/*allow_backspace=*/false);
+    FakeSink sink;
+    const std::vector<std::wstring> froms;
+    const auto push = [&](const std::wstring &finalized, bool final) {
+        typist.Update(final ? finalized : HoldBackUnstableTail(finalized, froms), sink);
+    };
+    push(L"我用github", false); // "github" 正在拼，留住
+    REQUIRE(sink.sunk == L"我用");
+    push(L"我用github搜", false); // 后面来了中文，"github" 定了，补上
+    REQUIRE(sink.sunk == L"我用github搜");
+    push(L"我用github搜索", true); // 结束补齐
+    REQUIRE(sink.sunk == L"我用github搜索");
+    REQUIRE(!typist.detached());
+    REQUIRE(sink.total_backspaces == 0); // TSF 通道从不退格
+}
+
+TEST_CASE(tsf_typist_completes_correction_without_backspacing)
+{
+    // 纠正词 from 正在配齐：留住真前缀，等 Apply 换好后原样追加，不退格。
+    VoiceInput::LiveTypist typist(/*allow_backspace=*/false);
+    FakeSink sink;
+    const std::vector<std::wstring> froms = {L"AI模型"};
+    typist.Update(HoldBackUnstableTail(L"用AI模", froms), sink); // → "用"
+    REQUIRE(sink.sunk == L"用");
+    // Apply 把定稿 "用AI模型" 换成 "用AI Model"；结束补齐打全文。
+    typist.Update(L"用AI Model", sink);
+    REQUIRE(sink.sunk == L"用AI Model");
+    REQUIRE(sink.total_backspaces == 0);
+    REQUIRE(!typist.detached());
+}
+
+TEST_CASE(tsf_typist_revision_detaches_without_backspacing)
+{
+    // TSF 通道真遇到要改口（退格）：一个退格都不发，直接 detach，已打入的留着，剩余交给卡片。
+    VoiceInput::LiveTypist typist(/*allow_backspace=*/false);
+    FakeSink sink;
+    typist.Update(L"我是中国", sink);
+    REQUIRE(sink.sunk == L"我是中国");
+    typist.Update(L"我是中文", sink); // 需要退格
+    REQUIRE(typist.detached());
+    REQUIRE(sink.total_backspaces == 0);
+    REQUIRE(sink.sunk == L"我是中国"); // 原样留着，不删
+}
+
+TEST_CASE(tsf_typist_route_lost_mid_session_detaches)
+{
+    // TSF 通道中途路由丢失（TargetCurrent 变 false）：安全 detach，不退格，已打入的留着。
+    VoiceInput::LiveTypist typist(/*allow_backspace=*/false);
+    FakeSink sink;
+    typist.Update(L"你好", sink);
+    REQUIRE(sink.sunk == L"你好");
+    sink.target_current = false;
+    typist.Update(L"你好世界", sink);
+    REQUIRE(typist.detached());
+    REQUIRE(sink.sunk == L"你好");
+    REQUIRE(sink.total_backspaces == 0);
+}
+
+TEST_CASE(tsf_typist_stop_flush_no_duplicate)
+{
+    // 结束补齐只追加 delta，不重复已打入的部分。
+    VoiceInput::LiveTypist typist(/*allow_backspace=*/false);
+    FakeSink sink;
+    const std::vector<std::wstring> froms;
+    typist.Update(HoldBackUnstableTail(L"今天天气", froms), sink); // 纯中文 → "今天天气"
+    REQUIRE(sink.sunk == L"今天天气");
+    typist.Update(L"今天天气真好", sink); // 结束补齐
+    REQUIRE(sink.sunk == L"今天天气真好");
+    REQUIRE(sink.send_text_calls == 2); // 两次各追加一段，没有重打
+    REQUIRE(sink.total_backspaces == 0);
 }
 } // namespace

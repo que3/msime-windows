@@ -74,13 +74,17 @@ VoiceInput::Target g_inline_owner;
 std::uint64_t g_inline_owner_session = 0;
 std::wstring g_last_inline_preedit;
 // 「边说边打字」(commit_mode = "live") 本次录音的状态；守 g_send_mutex。录音期间把识别出的字直接打进
-// 输入框（SendInput），不走输入法组合、不润色。
+// 输入框，不走输入法组合、不润色。通道开录时定一次（见 LiveTypeChannel）：本输入法正服务这个框（有活管道
+// 路由）就走 TSF/InsertText（绕过 VK_PACKET 重映射，中英文都原样上屏、不退格），否则走 SendInput（可退格）。
 struct LiveTypingState
 {
     bool active = false;       // 开录时拿到了可打字的编辑目标
-    VoiceInput::Target target; // 开录时绑定的输入目标，每批打字前核对它还是不是当前焦点
+    VoiceInput::Target target; // 开录时绑定的输入目标，每批打字前核对它还是不是当前焦点/活路由
     VoiceInput::LiveTypist typist; // 增量打字状态机（纯逻辑：退格/打字/detach、退格只删自己打进去的字）
     std::uint64_t session = 0; // 绑定它的录音会话
+    VoiceInput::LiveTypeChannel channel = VoiceInput::LiveTypeChannel::SendInput;
+    // TSF 通道专用：回退不稳定尾部时要比对的纠正词 from（开录时快照成 UTF-16）。
+    std::vector<std::wstring> correction_from;
 };
 LiveTypingState g_live;
 std::thread g_control_thread;
@@ -906,19 +910,6 @@ struct SendInputLiveSink : VoiceInput::LiveTypeSink
     const VoiceInput::Target &target_;
 };
 
-// 把 desired 增量地打进输入框。必须在 g_send_mutex 下调用。规划/退格/打字/detach 都在 LiveTypist 里，
-// 这里只接上真实出口并挡住过期会话。
-void LiveTypeUpdate(std::uint64_t voice_session, const std::wstring &desired)
-{
-    if (!g_live.active || g_live.typist.detached() || g_live.session != voice_session ||
-        g_voice_session != voice_session)
-    {
-        return;
-    }
-    SendInputLiveSink sink(g_live.target);
-    g_live.typist.Update(desired, sink);
-}
-
 bool CopyUnicodeTextToClipboard(const std::wstring &text)
 {
     const SIZE_T bytes = (text.size() + 1) * sizeof(wchar_t);
@@ -1377,6 +1368,53 @@ std::size_t SendTextViaTsf(const std::wstring &text, const VoiceInput::Target &r
     return offset;
 }
 
+// TSF/InsertText 出口：把稳定文字经 worker 的 InsertText opcode 直接提交进输入框（绕过 DLL 对注入
+// VK_PACKET 的重映射，中英文都原样上屏、没有下划线）。这条通道一个退格都不发——LiveTypist 用
+// allow_backspace=false 构造，真要改口就 detach；SendBackspaces 永远返回 0 只是兜底，正常到不了。
+// 目标核对走 OwnerRouteValid（当前焦点 + 活管道路由），路由中途丢了就让 LiveTypist detach，剩余走卡片。
+struct TsfLiveSink : VoiceInput::LiveTypeSink
+{
+    explicit TsfLiveSink(const VoiceInput::Target &route) : route_(route)
+    {
+    }
+    bool TargetCurrent() override
+    {
+        return OwnerRouteValid(route_);
+    }
+    std::size_t SendBackspaces(std::size_t /*count*/) override
+    {
+        return 0; // TSF 通道不退格；allow_backspace=false 的 LiveTypist 不会调用它。
+    }
+    std::size_t SendText(const std::wstring &text) override
+    {
+        return SendTextViaTsf(text, route_);
+    }
+    const VoiceInput::Target &route_;
+};
+
+// 把 desired 增量地打进输入框。必须在 g_send_mutex 下调用。规划/退格/打字/detach 都在 LiveTypist 里，
+// 这里按本次录音选定的通道接上真实出口、并挡住过期会话。final=true（结束补齐）时 TSF 通道不再回退不稳定
+// 尾部——录音已结束、文字已定稿，要把之前留着的尾巴补上。
+void LiveTypeUpdate(std::uint64_t voice_session, const std::wstring &desired, bool is_final = false)
+{
+    if (!g_live.active || g_live.typist.detached() || g_live.session != voice_session ||
+        g_voice_session != voice_session)
+    {
+        return;
+    }
+    if (g_live.channel == VoiceInput::LiveTypeChannel::Tsf)
+    {
+        // TSF 通道不退格：录音期间只打「回退掉不稳定尾部后」的稳定前缀；结束补齐时打全文。
+        const std::wstring stable =
+            is_final ? desired : VoiceInput::HoldBackUnstableTail(desired, g_live.correction_from);
+        TsfLiveSink sink(g_live.target);
+        g_live.typist.Update(stable, sink);
+        return;
+    }
+    SendInputLiveSink sink(g_live.target);
+    g_live.typist.Update(desired, sink);
+}
+
 // 「边说边打字」结束时的收尾：把最后一段文字补齐（和录音期间同一套增量规则），然后收起提示条。
 // 开录时没拿到可打字的目标，或中途目标变了（detached），把全文交给结果卡片兜底——文字不丢。这个方式
 // 不润色、不出现「处理中」。
@@ -1390,7 +1428,7 @@ void FlushLiveTyping(const std::string &utf8, std::uint64_t voice_session)
     }
     if (g_live.active && !g_live.typist.detached())
     {
-        LiveTypeUpdate(voice_session, text);
+        LiveTypeUpdate(voice_session, text, /*is_final=*/true);
     }
     const bool to_card = !g_live.active || g_live.typist.detached();
     g_overlay.set_compact_status(WaveOverlay::CompactStatus::None);
@@ -1677,13 +1715,29 @@ bool StartRecording()
         // 整段录音照常进行，结束后把全文交给结果卡片兜底。用 CaptureVoiceTarget 取，TSF 可认证的目标
         // 后续按窗口代校验，能扛住 Chromium 的焦点抖动。
         const VoiceInput::Target target = CaptureVoiceTarget();
+        // 纠正词 from 的快照放在锁外取（读磁盘），再在锁内装进会话状态。
+        std::vector<std::wstring> correction_from;
+        for (const VoiceCorrections::Entry &entry : VoiceCorrections::Load())
+        {
+            correction_from.push_back(string_to_wstring(entry.from));
+        }
         std::lock_guard<std::mutex> send_lock(g_send_mutex);
         g_live = LiveTypingState{};
         g_live.session = voice_session;
         if (g_voice_session == voice_session && VoiceInput::IsTargetCurrentFast(target))
         {
+            // 通道开录时定一次：本输入法正通过活管道服务这个框（和 TSF 上屏同一个判据：client/epoch/焦点
+            // token 仍是当前活动路由）就走 TSF/InsertText，否则走 SendInput。录音期间每次动作前再核对。
+            const bool has_live_route = target.client != 0 && target.epoch != 0 && IsPipeRouteCurrent(target);
+            g_live.channel = VoiceInput::ChooseLiveChannel(has_live_route);
             g_live.active = true;
             g_live.target = target;
+            // TSF 通道不退格、要靠 allow_backspace=false 的状态机在改口时 detach；SendInput 通道可退格。
+            g_live.typist = VoiceInput::LiveTypist(g_live.channel != VoiceInput::LiveTypeChannel::Tsf);
+            if (g_live.channel == VoiceInput::LiveTypeChannel::Tsf)
+            {
+                g_live.correction_from = std::move(correction_from);
+            }
         }
     }
     // 边说边打字只显示录音状态，不在提示条上重复显示文字（字已经直接打进输入框了）。
@@ -1705,11 +1759,16 @@ bool StartRecording()
                 return;
             if (live)
             {
-                // 边说边打字：真流式逐字打 full；整句模型只打已定稿的 finalized（草稿不打，它会大改）。
-                // 纠正词先套用在识别文本上，再做增量。
-                const std::wstring desired = string_to_wstring(ApplyCorrections(true_streaming ? full : finalized));
+                // 边说边打字：纠正词先套用在识别文本上，再做增量。
+                // SendInput 通道：真流式逐字打 full（草稿变了用退格改口）；整句模型只打已定稿的 finalized。
+                // TSF/InsertText 通道：不能退格，所以无论哪种模型都只打『已定稿前缀』finalized（local_asr 的
+                // OnlineDecoder 保证它断句定稿后不再改），再由 HoldBackUnstableTail 挡住拼接处仍会变的尾部。
                 std::lock_guard<std::mutex> send_lock(g_send_mutex);
-                LiveTypeUpdate(voice_session, desired);
+                if (g_voice_session != voice_session)
+                    return;
+                const bool tsf = g_live.channel == VoiceInput::LiveTypeChannel::Tsf;
+                const std::string &source = (tsf || !true_streaming) ? finalized : full;
+                LiveTypeUpdate(voice_session, string_to_wstring(ApplyCorrections(source)));
                 return;
             }
             // 纠正词在显示和写进 inline 预编辑之前套用：用户看到的、最后留在输入框里的都是改过的字。

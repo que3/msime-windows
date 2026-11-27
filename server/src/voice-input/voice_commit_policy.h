@@ -74,9 +74,14 @@ struct VoiceCommitContext
 //    auto-copies to the clipboard.
 //  * A target that stopped being the current editable focus or lost its route
 //    while the result was being finalized (fast_valid) routes to the card too.
-//  * A same editable target keeps the original per-mode delivery, and a Tsf
-//    mode without a live captured route falls back to SendInput exactly as the
-//    legacy default-commit fallback did.
+//  * A same editable target keeps the original per-mode delivery, with one
+//    correctness exception: a Tsf mode without a live captured route falls back
+//    to SendInput (legacy default-commit fallback), and conversely a SendInput
+//    mode WITH a live captured route inserts via TSF (InsertText). The DLL remaps
+//    injected VK_PACKET ASCII letters/digits/space back to ordinary virtual keys
+//    while it serves the field, so SendInput would corrupt English/digits in
+//    Chinese mode; InsertText commits plain text and bypasses that remapping.
+//    CtrlV always keeps its own clipboard mechanism (its paste is unaffected).
 //  * Inline composition is only taken when the committed target is still the
 //    composition owner; an owner mismatch forbids CommitComposition and uses
 //    the plain insert instead.
@@ -89,7 +94,11 @@ inline VoiceCommitAction DecideVoiceCommit(const VoiceCommitContext &ctx)
     switch (ctx.mode)
     {
     case CommitMode::SendInput:
-        return VoiceCommitAction::CommitSendInput;
+        // 「模拟键入」结束时一次性注入全文。可一旦本输入法正服务这个框（有活路由），注入的 VK_PACKET 里
+        // 的 ASCII 字母/数字/空格会被 DLL 重映射回普通虚拟键（见 windows/src/Key/KeyEventSinkInternal.h 的
+        // VKeyFromVKPacketAndWchar），中文态下英文词会变成拼音组合、被打乱。走 InsertText 则绕过重映射、原样
+        // 提交。没有活路由时本输入法不是这个框的活动输入法，不会重映射，照旧 SendInput。
+        return ctx.has_bound_route ? VoiceCommitAction::CommitTsf : VoiceCommitAction::CommitSendInput;
     case CommitMode::CtrlV:
         return VoiceCommitAction::CommitCtrlV;
     case CommitMode::Tsf:
