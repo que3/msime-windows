@@ -139,14 +139,31 @@ float LayoutWidth(IDWriteTextLayout *layout)
     return metrics.widthIncludingTrailingWhitespace;
 }
 
-// 文件路径 → 可读的链接文字（长路径中间省略）。
-std::wstring LinkDisplayText(const Content &content)
+// 文件路径 → 一行放得下的链接文字。先按字符数把长路径中间省略，再用实际字宽量：还超出 maxWidthDip 就继续
+// 缩，直到放得下。只按字符数省略是不够的——中文字比英文字母宽一倍，路径里中文一多（中文用户名、
+// 「水杉会议纪要」目录）就会超宽，而链接这一行不换行、超出部分会被裁掉，文件名的尾巴就看不见了。
+std::wstring LinkDisplayText(IDWriteFactory *dwrite, const Content &content, float maxWidthDip)
 {
     if (content.link_text.empty())
     {
         return {};
     }
-    return ElideMiddle(content.link_text, 48);
+    constexpr size_t kMaxChars = 48;
+    constexpr size_t kMinChars = 9;
+    size_t chars = std::min(content.link_text.size(), kMaxChars);
+    std::wstring candidate = ElideMiddle(content.link_text, chars);
+    while (dwrite && chars > kMinChars)
+    {
+        // 量宽度时不限宽：BuildLinkLayout 是不换行的单行布局。
+        ComPtr<IDWriteTextLayout> layout = BuildLinkLayout(dwrite, candidate, 100000.0f);
+        if (!layout || LayoutWidth(layout.Get()) <= maxWidthDip)
+        {
+            break;
+        }
+        --chars;
+        candidate = ElideMiddle(content.link_text, chars);
+    }
+    return candidate;
 }
 
 bool OpenLinkTarget(const std::wstring &target)
@@ -358,7 +375,7 @@ class BubbleWindow
             hasDesired_ = false;
         }
         content_ = content;
-        linkText_ = LinkDisplayText(content_);
+        linkText_ = LinkDisplayText(dwrite_.Get(), content_, kBubbleMaxWidthDip - 2.0f * kBubblePaddingDip);
 
         std::optional<RECT> anchorRect;
         if (AnchorProvider provider = CurrentProvider())
@@ -616,9 +633,10 @@ std::wstring ElideMiddle(const std::wstring &text, size_t maxChars)
     {
         return text;
     }
-    // 中间用「…」替换，前后各留一半（前面稍多，保留盘符）。
+    // 中间用「…」替换。前面留约三分之一（盘符和开头的目录），后面留约三分之二：路径最要紧的是末尾的
+    // 文件名（如「会议纪要_20261127_1403_总结.txt」），尽量让它完整露出来。
     const size_t keep = maxChars - 1; // 省略号占一个位置
-    const size_t front = (keep + 1) / 2;
+    const size_t front = std::max<size_t>(3, keep / 3);
     const size_t back = keep - front;
     return text.substr(0, front) + L"…" + text.substr(text.size() - back);
 }
@@ -802,7 +820,7 @@ D2D1_RECT_F Draw(ID2D1RenderTarget *target, IDWriteFactory *dwrite, const Colors
         }
     }
 
-    const std::wstring linkText = LinkDisplayText(content);
+    const std::wstring linkText = LinkDisplayText(dwrite, content, innerWidth);
     if (!linkText.empty() && link)
     {
         const float linkTop = textBottom + (content.text.empty() ? 0.0f : kTextLinkGapDip);

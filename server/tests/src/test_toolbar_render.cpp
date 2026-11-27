@@ -58,6 +58,11 @@ TEST_CASE(bubble_elide_middle_keeps_ends)
     REQUIRE(elided.find(L"\u2026") != std::wstring::npos);
     REQUIRE_EQ(elided.substr(0, 3), std::wstring(L"C:\\"));
     REQUIRE_EQ(elided.substr(elided.size() - 4), std::wstring(L".txt"));
+    // 后面留得比前面多：一条真实的输出路径省略到 48 个字符后，文件名是完整的。
+    const std::wstring output = L"C:\\Users\\Windows 10\\Documents\\水杉会议纪要\\会议纪要_20261127_1403_总结.txt";
+    const std::wstring shown = ToolbarBubble::ElideMiddle(output, 48);
+    REQUIRE(shown.size() <= 48);
+    REQUIRE(shown.find(L"\\会议纪要_20261127_1403_总结.txt") != std::wstring::npos);
 }
 
 TEST_CASE(bubble_layout_above_when_anchor_in_lower_half)
@@ -266,7 +271,10 @@ void RenderSkin(msimeui::DeviceResources &resources, const std::string &name, co
     ToolbarBubble::Colors bubbleColors = ToolbarBubble::ColorsFromSkin(skin);
     RECT work = {0, 0, 1920, 1080};
     RECT anchor = {40, 1000, 72, 1030};
-    ToolbarBubble::Layout bubbleLayout = ToolbarBubble::ComputeBubbleLayout(anchor, true, work, 1.0f, 240.0f, 34.0f);
+    // 内容宽度取气泡的上限（真实窗口里长路径就是撑到这个宽度），高度是一行正文 + 一行链接。
+    const float bubbleContentW = ToolbarBubble::kBubbleMaxWidthDip - 2.0f * ToolbarBubble::kBubblePaddingDip;
+    ToolbarBubble::Layout bubbleLayout =
+        ToolbarBubble::ComputeBubbleLayout(anchor, true, work, 1.0f, bubbleContentW, 40.0f);
     const float bubbleH = bubbleLayout.height + 16.0f;
     maxW = (std::max)(maxW, bubbleLayout.width + 20.0f);
     totalH += bubbleH;
@@ -310,7 +318,8 @@ void RenderSkin(msimeui::DeviceResources &resources, const std::string &name, co
     // 气泡：把布局平移到画布上这个位置绘制。
     ToolbarBubble::Content content;
     content.text = L"AI 总结已保存到：";
-    content.link_text = L"C:\\Users\\Me\\Documents\\会议纪要-2026.txt";
+    // 一条真实长度的输出路径：比气泡宽，必须中间省略而不是在右边被裁掉，文件名要完整露出来。
+    content.link_text = L"C:\\Users\\Windows 10\\Documents\\水杉会议纪要\\会议纪要_20261127_1403_总结.txt";
     content.link_target = content.link_text;
     dc->SetTransform(D2D1::Matrix3x2F::Translation(10.0f, y + 4.0f));
     ToolbarBubble::Draw(dc, resources.GetDWriteFactory(), bubbleColors, content, bubbleLayout);
