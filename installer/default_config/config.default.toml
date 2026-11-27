@@ -123,7 +123,7 @@ sentence_collocation_weak_penalty = -100.0
 sentence_collocation_rear_penalty = -18.0
 
 #
-# 网络代理：模型下载、检查更新、数据同步，以及连接到你所填地址的 AI 联想和语音文本润色共用。
+# 网络代理：模型下载、检查更新、数据同步，以及连接到你所填地址的 AI 联想和语音润色共用。
 # 语音识别在本机完成，不联网。
 # proxy_mode：system 跟随系统代理设置 / none 不使用代理（直连）/ custom 使用下面的 HTTP 代理。
 # proxy_server：custom 模式的 HTTP 代理地址，形如 127.0.0.1:7890；留空时按 system 处理。
@@ -485,9 +485,13 @@ local_asr_model = "x-asr-zh-en-streaming"
 # 模型安装目录（绝对路径）。留空表示默认的 <数据目录>\models\voice-asr。
 # 更改后不会搬运已下载的模型，新目录里找不到的模型按未安装处理。
 local_asr_model_dir = ""
-# 文本润色（可选）。只连接下面由你自己填写的地址，可以是本机或内网服务；没有任何内置地址，
+# 语音润色（可选）。只连接下面由你自己填写的地址，可以是本机或内网服务；没有任何内置地址，
 # 地址或模型没填时不会发出请求。
 polish_text = false
+# 语音润色单独的网络代理选择，和「高级 → 网络代理」的全局设置分开：
+# none   不使用代理、直连（默认；内网或本机的接口通常要直连）
+# global 跟随「高级 → 网络代理」的设置
+polish_proxy_mode = "none"
 # 润色接口: openai（OpenAI 兼容的 Chat Completions）| claude（Anthropic Messages）
 polish_provider = "openai"
 # 两种接口各存一份地址、模型和 Token，切换时互不覆盖。
@@ -578,6 +582,10 @@ endpoint_claude = ""
 model_claude = ""
 token_claude = ""
 candidate_limit = 3
+# AI 联想单独的网络代理选择，和「高级 → 网络代理」的全局设置分开：
+# none   不使用代理、直连（默认；内网或本机的接口通常要直连）
+# global 跟随「高级 → 网络代理」的设置
+proxy_mode = "none"
 # 候选窗里 AI 行（候选下方单独一行的 AI 建议）的选择方式，鼠标点击任何时候都能上屏：
 # tab  ：AI 行出现时按 Tab 把焦点切到 AI 行，此时数字键选 AI 行第 N 条、空格选第一条，再按 Tab 回到候选行。
 # ctrl ：Ctrl+Enter 上屏第一条，Ctrl+数字上屏第 N 条。候选窗显示期间这两组按键归输入法，应用收不到。

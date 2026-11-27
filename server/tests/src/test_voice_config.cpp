@@ -201,6 +201,7 @@ TEST_CASE(voice_config_templates_ship_only_the_new_keys)
         "local_asr_model",
         "local_asr_model_dir",
         "polish_text",
+        "polish_proxy_mode",
         "polish_provider",
         "polish_endpoint_openai",
         "polish_model_openai",
@@ -517,6 +518,40 @@ TEST_CASE(voice_config_setters_accept_only_the_new_keys)
         // 第二轮：重新加载之后读到的是同一份。
         InitImeConfig();
     }
+}
+
+// 语音润色的每功能代理键 polish_proxy_mode：出厂默认 none（直连），只收 none / global，round-trip 过一次重载。
+TEST_CASE(voice_config_polish_proxy_mode_defaults_to_none_and_round_trips)
+{
+    VoiceConfigSandbox sandbox(L"代理");
+    sandbox.Write(ShippedTemplate());
+    InitImeConfig();
+    // 出厂模板里就是 none，加载后也是 none。
+    REQUIRE_EQ(VoiceString(sandbox.Parse(), "polish_proxy_mode"), std::string("none"));
+    REQUIRE_EQ(GetConfiguredVoiceInput().polish_proxy_mode, std::string("none"));
+
+    // 只收 none / global，别的值拒绝、不落盘。
+    REQUIRE(!SetConfiguredVoiceInputString("polish_proxy_mode", "system"));
+    REQUIRE(!SetConfiguredVoiceInputString("polish_proxy_mode", "custom"));
+    REQUIRE_EQ(GetConfiguredVoiceInput().polish_proxy_mode, std::string("none"));
+
+    for (const char *mode : {"global", "none"})
+    {
+        REQUIRE(SetConfiguredVoiceInputString("polish_proxy_mode", mode));
+        REQUIRE_EQ(GetConfiguredVoiceInput().polish_proxy_mode, std::string(mode));
+        InitImeConfig();
+        REQUIRE_EQ(GetConfiguredVoiceInput().polish_proxy_mode, std::string(mode));
+    }
+
+    // 文件里存了个非法值：加载时回退到默认 none。
+    REQUIRE(SetConfiguredVoiceInputString("polish_proxy_mode", "global"));
+    std::string text = sandbox.Read();
+    const std::size_t at = text.find("polish_proxy_mode = \"global\"");
+    REQUIRE(at != std::string::npos);
+    text.replace(at, std::string("polish_proxy_mode = \"global\"").size(), "polish_proxy_mode = \"bogus\"");
+    sandbox.Write(text);
+    InitImeConfig();
+    REQUIRE_EQ(GetConfiguredVoiceInput().polish_proxy_mode, std::string("none"));
 }
 
 // 模型目录：写入后立刻切换 local_asr::Root()，重新加载后仍然生效，清空回到默认目录。

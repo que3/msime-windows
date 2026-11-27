@@ -378,9 +378,12 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
     std::shared_ptr<StatusText> importStatus;
     std::set<std::string> pendingCorrections;
 
-    // 文本润色
+    // 语音润色
     std::string polishProvider = "openai";
+    // 语音润色自己的网络代理选择（voice_input.polish_proxy_mode）：none 直连（默认）| global 跟随高级页。
+    std::string polishProxyMode = "none";
     std::shared_ptr<Dropdown> polishProviderDropdown;
+    std::shared_ptr<Dropdown> polishProxyDropdown;
     std::shared_ptr<ModelCombo> polishModel;
     std::shared_ptr<PlainButton> polishFetchButton;
     std::shared_ptr<StatusText> polishFetchStatus;
@@ -1026,7 +1029,8 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         Json config = {{"provider", polishProvider},
                        {"endpoint", Value(polishEndpoint)},
                        {"model", Value(polishModel->Input())},
-                       {"token", Value(polishToken)}};
+                       {"token", Value(polishToken)},
+                       {"proxy", polishProxyMode}};
         const std::string resolved = ResolvedPrompt();
         if (!resolved.empty())
             config["prompt"] = resolved;
@@ -1036,7 +1040,10 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
     // 「查询模型」只需要知道去哪里问、带什么凭据。
     Json PolishModelListConfig() const
     {
-        return Json{{"provider", polishProvider}, {"endpoint", Value(polishEndpoint)}, {"token", Value(polishToken)}};
+        return Json{{"provider", polishProvider},
+                    {"endpoint", Value(polishEndpoint)},
+                    {"token", Value(polishToken)},
+                    {"proxy", polishProxyMode}};
     }
 
     void FetchPolishModels()
@@ -1118,6 +1125,10 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         const std::string provider = model.GetString("voice_input.polish_provider", "openai");
         polishProvider = ChatProtocol::NormalizeProvider(provider);
         polishProviderDropdown->SetValue(polishProvider);
+        polishProxyMode = model.GetString("voice_input.polish_proxy_mode", "none");
+        if (polishProxyMode != "none" && polishProxyMode != "global")
+            polishProxyMode = "none";
+        polishProxyDropdown->SetValue(polishProxyMode);
         ShowPolishSlot();
 
         promptId = model.GetString("voice_input.polish_prompt_id", "cleanup");
@@ -1388,9 +1399,16 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
     void BuildPolish(PageBuilder &page)
     {
         auto column = std::make_shared<Column>(0.0f);
+        // 标题旁放一个「!」注意图标：开了之后要等接口处理完才上屏，先提醒一句（原来在开关下面的那句说明
+        // 改成了这个图标）。鼠标移上去或点一下显示提示，不抢焦点、滚动收起、深浅主题都对。
+        auto titleRow = std::make_shared<Row>(6.0f);
+        titleRow->SetAlign(Row::Align::Center);
+        titleRow->Add(MakeTitle(L"语音润色", L"OpenAI 兼容、Claude、接口地址、模型、Token、提示词"));
+        titleRow->Add(std::make_shared<HelpTip>(L"开启后，每次说完话要等你填的接口把文字处理完才上屏，通常要等几秒。"
+                                                L"「边说边打字」方式不经过语音润色。",
+                                                HelpTip::Variant::Attention));
         auto header = std::make_shared<SettingRow>(
-            MakeTitle(L"文本润色", L"OpenAI 兼容、Claude、接口地址、模型、Token、提示词"),
-            BindToggle(context, "voice_input.polish_text", [this](bool) { UpdatePolishHint(); }));
+            titleRow, BindToggle(context, "voice_input.polish_text", [this](bool) { UpdatePolishHint(); }));
         header->SetMargin({0.0f, 0.0f, 0.0f, 12.0f});
         column->Add(header);
         column->Add(SectionDescription(L"识别完成后，把文字交给你自己填写的服务整理一遍再上屏。"
@@ -1449,6 +1467,21 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         polishToken = std::make_shared<InputBox>(tokenOptions);
         polishToken->SetOnCommit([this](const std::wstring &text) { Write(SlotPath("token"), Narrow(Trim(text))); });
         grid->Add(std::make_shared<Field>(L"Token（不需要鉴权的服务可以留空）", polishToken), true);
+
+        // 语音润色自己的代理选择，与「高级 → 网络代理」的全局设置分开：默认直连，这样内网或本机的接口
+        // 不会被系统代理挡住，也不影响检查更新等其他功能的代理设置。
+        polishProxyDropdown =
+            MakeGridDropdown(Options({{"none", L"不使用代理（直连）"}, {"global", L"跟随「高级 → 网络代理」的设置"}}));
+        polishProxyDropdown->SetOnChanged([this](size_t, const DropdownOption &option) {
+            polishProxyMode = option.value;
+            Write("voice_input.polish_proxy_mode", option.value);
+        });
+        auto proxyField = std::make_shared<Field>(L"网络代理", polishProxyDropdown);
+        proxyField->Add(MakeDescription(
+            L"这里的选择只管语音润色自己的请求（含测试连接、查询模型），优先于「高级 → 网络代理」："
+            L"选「直连」就一定直连，忽略系统 / 自定义 / 环境变量里的代理；选「跟随…」才走「高级 → 网络代理」。"
+            L"模型下载、检查更新、数据同步仍按「高级 → 网络代理」。内网或本机的接口通常要直连。"));
+        grid->Add(proxyField, true);
         column->Add(grid);
         polishHint = MakeNotice({0.0f, 10.0f, 0.0f, 0.0f});
         column->Add(polishHint.box);

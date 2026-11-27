@@ -24,8 +24,10 @@ namespace NetworkProxy
 // WinHttpOpen 的替身：按当前代理配置打开会话句柄，失败返回 nullptr。
 HINTERNET OpenWinHttpSession(const wchar_t *user_agent);
 
-// 给 curl 句柄设好 CURLOPT_PROXY / CURLOPT_NOPROXY。
-void ApplyToCurl(CURL *curl);
+// 给 curl 句柄设好 CURLOPT_PROXY / CURLOPT_NOPROXY。force_direct 为真时忽略 [network] 配置，这次请求
+// 强制直连（AI 联想 / 语音润色选了「不使用代理（直连）」时用）：设一个显式空代理串，连环境变量和系统
+// 代理一并屏蔽，就是 none 模式对 libcurl 的做法。
+void ApplyToCurl(CURL *curl, bool force_direct = false);
 
 // 从 Windows 代理字符串（"host:port" 或 "http=a:1;https=b:2;socks=c:3"）里挑出给 HTTPS
 // 请求用的 HTTP 代理，返回 host:port；没有可用项时返回空串。暴露出来供测试。

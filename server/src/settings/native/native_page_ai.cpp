@@ -112,11 +112,16 @@ struct AiPage : std::enable_shared_from_this<AiPage>
         // 探测就会按默认值发请求，测的便不是用户眼前这份配置。提示词取页面本地持有的那一份：
         // 刚改完就点测试时，宿主镜像里还是旧值。空槽位传空串，宿主会换成默认提示词。
         const auto custom = customPrompts.find(promptId);
+        std::string proxyMode = "none";
+        if (const Json *stored = context.model.Find("ai_assistant.proxy_mode"); stored && stored->is_string())
+            proxyMode = stored->get<std::string>();
         return Json{{"provider", provider},
                     {"token", Trimmed(Narrow(token->GetText()))},
                     {"endpoint", Trimmed(Narrow(endpoint->GetText()))},
                     {"model", Trimmed(Narrow(model->Input()->GetText()))},
                     {"json_mode", jsonMode},
+                    // 测试连接 / 查询模型按当前的每功能代理选择走（none 直连 | global 跟随全局）。
+                    {"proxy", proxyMode},
                     {"prompt", custom == customPrompts.end() ? std::string() : custom->second},
                     // 兜底与 Sync() 保持一致：快照尚未到达时 GetInt 会回 0，
                     // 那样探测和 CredentialTest 的配置快照比对会误报「配置已变更」。
@@ -435,6 +440,19 @@ struct AiPage : std::enable_shared_from_this<AiPage>
                                             L"确认服务支持 JSON 模式时可选强制，不支持的服务会因此拒绝请求。"));
         jsonModeField = std::make_shared<Hideable>(jsonModeColumn);
         grid->Add(jsonModeField);
+
+        // AI 联想自己的代理选择，与「高级 → 网络代理」的全局设置分开：默认直连，这样内网或本机的接口不会
+        // 被系统代理挡住，也不影响检查更新等其他功能的代理设置。
+        auto proxyMode =
+            BindDropdown(context, "ai_assistant.proxy_mode",
+                         Options({{"none", L"不使用代理（直连）"}, {"global", L"跟随「高级 → 网络代理」的设置"}}));
+        proxyMode->SetHeight(40.0f);
+        auto proxyField = std::make_shared<Field>(L"网络代理", proxyMode);
+        proxyField->Add(MakeDescription(
+            L"这里的选择只管 AI 联想自己的请求（含测试连接、查询模型），优先于「高级 → 网络代理」："
+            L"选「直连」就一定直连，忽略系统 / 自定义 / 环境变量里的代理；选「跟随…」才走「高级 → 网络代理」。"
+            L"模型下载、检查更新、数据同步仍按「高级 → 网络代理」。内网或本机的接口通常要直连。"));
+        grid->Add(proxyField);
 
         column->Add(grid);
         return column;

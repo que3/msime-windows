@@ -40,20 +40,23 @@ struct Result
 
 // POST 一次请求并按 kind 取回复文本。endpoint 原样使用（调用方先用 ChatProtocol::NormalizeEndpoint 规范化），
 // payload 是 ChatProtocol::BuildBody 的结果。失败时 Result::failure 说明原因，detail 带上足够定位的信息。
-// token 为空时不带鉴权头（不鉴权的本机或内网服务）。
+// token 为空时不带鉴权头（不鉴权的本机或内网服务）。force_direct 为真时这次请求强制直连，不走 [network]
+// 代理（AI 联想 / 语音润色选了「不使用代理（直连）」时用）。
 Result FetchContent(ChatProtocol::Kind kind, const std::string &endpoint, const std::string &token,
-                    const std::string &payload, long timeout_ms, const std::function<bool()> &cancelled = {});
+                    const std::string &payload, long timeout_ms, const std::function<bool()> &cancelled = {},
+                    bool force_direct = false);
 
 // OpenAI 兼容接口的简写。
 Result FetchContent(const std::string &endpoint, const std::string &token, const std::string &payload, long timeout_ms,
-                    const std::function<bool()> &cancelled = {});
+                    const std::function<bool()> &cancelled = {}, bool force_direct = false);
 
 // 一步到位的对话请求：provider 是配置里的服务商 id（openai / claude，不认识的按 openai），endpoint 是
 // 用户填的地址。这里负责规范化地址、构造请求体、发送，并去掉回复里的 <think> 推理段；Result::content
 // 有值时一定非空。地址为空或不是 http(s) 时不联网，直接返回 Failure::Request。
 // AI 联想、语音润色和设置页的「测试连接」都走这一个入口，三处的请求形状因此不会各自跑偏。
 Result Send(std::string_view provider, std::string_view endpoint, std::string_view token,
-            const ChatProtocol::Request &request, long timeout_ms, const std::function<bool()> &cancelled = {});
+            const ChatProtocol::Request &request, long timeout_ms, const std::function<bool()> &cancelled = {},
+            bool force_direct = false);
 
 // 把失败原因格式化成一句中文。detail 非空时附在后面。
 std::string DescribeFailure(Failure failure, const std::string &detail);

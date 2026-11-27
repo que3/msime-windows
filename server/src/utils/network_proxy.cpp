@@ -116,10 +116,17 @@ HINTERNET OpenWinHttpSession(const wchar_t *user_agent)
                        0);
 }
 
-void ApplyToCurl(CURL *curl)
+void ApplyToCurl(CURL *curl, bool force_direct)
 {
     if (curl == nullptr)
         return;
+    if (force_direct)
+    {
+        // 这次请求强制直连，和 none 模式一样：空串是 libcurl 约定的「显式不用代理」，连 HTTPS_PROXY 等
+        // 环境变量和系统代理一并屏蔽。给选了「不使用代理（直连）」的 AI 联想 / 语音润色用。
+        curl_easy_setopt(curl, CURLOPT_PROXY, "");
+        return;
+    }
     const NetworkProxyConfig config = GetConfiguredNetworkProxy();
     std::string server = CustomServer(config);
     if (server.empty() && config.mode == "none")

@@ -426,6 +426,54 @@ TEST_CASE(ai_provider_slots_round_trip_without_mixing)
     fs::remove_all(unique_root, ec);
 }
 
+// AI 联想的每功能代理键 ai_assistant.proxy_mode：出厂默认 none（直连），只收 none / global，round-trip
+// 过一次重载，文件里的非法值加载时回退到 none。
+TEST_CASE(ai_assistant_proxy_mode_defaults_to_none_and_round_trips)
+{
+    namespace fs = std::filesystem;
+    const fs::path unique_root = MakeProfileRoot() / L"ai-proxy";
+    const fs::path data_dir = unique_root / L"metasequoiaime";
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    SeedTemplate(data_dir);
+    {
+        ScopedConfigLocation location(unique_root);
+        const auto stored = [&] {
+            return toml::parse(ReadText(data_dir / L"config.toml"))["ai_assistant"]["proxy_mode"].value_or(
+                std::string("?"));
+        };
+        InitImeConfig();
+        // 出厂默认直连。
+        REQUIRE_EQ(GetConfiguredAiAssistant().proxy_mode, std::string("none"));
+        REQUIRE_EQ(stored(), std::string("none"));
+
+        // 只收 none / global。
+        REQUIRE(!SetConfiguredAiAssistantString("proxy_mode", "system"));
+        REQUIRE(!SetConfiguredAiAssistantString("proxy_mode", "custom"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().proxy_mode, std::string("none"));
+
+        for (const char *mode : {"global", "none"})
+        {
+            REQUIRE(SetConfiguredAiAssistantString("proxy_mode", mode));
+            REQUIRE_EQ(GetConfiguredAiAssistant().proxy_mode, std::string(mode));
+            REQUIRE_EQ(stored(), std::string(mode));
+            InitImeConfig();
+            REQUIRE_EQ(GetConfiguredAiAssistant().proxy_mode, std::string(mode));
+        }
+
+        // 文件里是非法值：加载时回退到 none。
+        REQUIRE(SetConfiguredAiAssistantString("proxy_mode", "global"));
+        std::string text = ReadText(data_dir / L"config.toml");
+        const std::size_t at = text.find("proxy_mode = \"global\"");
+        REQUIRE(at != std::string::npos);
+        text.replace(at, std::string("proxy_mode = \"global\"").size(), "proxy_mode = \"bogus\"");
+        WriteText(data_dir / L"config.toml", text);
+        InitImeConfig();
+        REQUIRE_EQ(GetConfiguredAiAssistant().proxy_mode, std::string("none"));
+    }
+    fs::remove_all(unique_root, ec);
+}
+
 // [general] candidate_translations 是官方 TSF DLL 自己读的开关：为 true 时它把候选窗显示期间的 Ctrl+Enter /
 // Ctrl+数字交给 Server。它不进设置页，由配置层维护成「AI 联想可用，且 AI 行的选择方式是 ctrl」：
 // 加载时按文件自己的内容校正（该为 true 而键不存在时补进 [general]），相关设置一改就写回。

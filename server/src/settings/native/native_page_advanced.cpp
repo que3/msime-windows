@@ -562,8 +562,10 @@ VisualPtr BuildAdvancedPage(PageContext &context)
     {
         auto column = std::make_shared<Column>(0.0f);
         column->Add(MakeTitle(L"网络代理"));
-        column->Add(Description(L"模型下载、检查更新、数据同步，以及连接到你所填地址的 AI 联想和语音文本润色，"
-                                L"都走这里的设置，修改后立即生效"));
+        column->Add(Description(L"模型下载、检查更新、数据同步都走这里的设置，修改后立即生效。"
+                                L"AI 联想和语音润色各自有单独的网络代理选项，优先于这里（默认直连）："
+                                L"只有在那两页把它选成「跟随此设置」时，连接你所填的接口地址才会走这里，"
+                                L"否则一律直连，忽略这里的设置。"));
         auto options = std::make_shared<Column>(0.0f);
         options->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
         const std::pair<const char *, const wchar_t *> modes[] = {

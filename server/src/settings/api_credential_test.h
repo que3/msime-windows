@@ -22,15 +22,17 @@
 //                        ChatProtocol::NormalizeEndpoint
 //       model            模型名，必填
 //       token            可空。空串或占位符（<...>、FAKESECRET_...）不带鉴权头
+//       proxy            可选，"none" | "global"，缺省 none：这次测试走哪种网络代理，和功能本身的
+//                        每功能代理选择一致（none 直连、global 跟随「高级 → 网络代理」）。非法值按 none。
 //       json_mode        可选，"auto" | "force" | "off"，缺省 auto
 //       prompt           可选，system 提示词；缺省或空串用默认提示词
 //       candidate_limit  可选，"1" 到 "10"
 //
 //   "voice.polish"  语音润色。发 system + user 两条消息，回复剥掉思考段后非空就算通过。
-//       provider / endpoint / model / token   含义同上
+//       provider / endpoint / model / token / proxy   含义同上
 //       prompt           可选，润色用的 system 提示词；缺省用一句通用的整理提示
 //
-// 「查询模型」两个 service 的行为相同，只读 provider / endpoint / token：对
+// 「查询模型」两个 service 的行为相同，只读 provider / endpoint / token / proxy：对
 // ChatProtocol::ModelsEndpoint 推出的地址（对话地址的末段换成 /models）发 GET，openai 带
 // Authorization: Bearer，claude 带 x-api-key 与 anthropic-version。查不到时 ok=false，message 会提示
 // 用户直接填写模型名。

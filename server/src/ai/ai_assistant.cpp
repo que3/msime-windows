@@ -46,10 +46,11 @@ std::vector<std::string> Fetch(const AiAssistant::Request &request, uint64_t gen
     if (!AiAssistant::detail::ShouldRequest(request) || !g_running || g_generation.load() != generation)
         return {};
 
-    const auto fetched =
-        ChatCompletions::Send(config.provider, config.endpoint, config.token,
-                              AiAssistant::detail::BuildChatRequest(request), AiAssistant::detail::kRequestTimeoutMs,
-                              [generation] { return !g_running || g_generation.load() != generation; });
+    const auto fetched = ChatCompletions::Send(
+        config.provider, config.endpoint, config.token, AiAssistant::detail::BuildChatRequest(request),
+        AiAssistant::detail::kRequestTimeoutMs,
+        [generation] { return !g_running || g_generation.load() != generation; },
+        ChatProtocol::ProxyModeForcesDirect(config.proxy_mode));
     if (!g_running || g_generation.load() != generation || fetched.failure == ChatCompletions::Failure::Cancelled)
         return {};
     if (!fetched.content)

@@ -886,6 +886,9 @@ bool LoadImeConfig()
         voice.local_asr_model_dir =
             NormalizeVoiceModelDirectory(tbl["voice_input"]["local_asr_model_dir"].value_or(std::string()));
         voice.polish_text = tbl["voice_input"]["polish_text"].value_or(false);
+        // 语音润色单独的代理选择：none 直连（默认）| global 跟随全局。非法值归 none。
+        voice.polish_proxy_mode =
+            ChatProtocol::NormalizeProxyMode(tbl["voice_input"]["polish_proxy_mode"].value_or(std::string("none")));
         voice.polish_provider =
             VoiceInput::NormalizePolishProvider(tbl["voice_input"]["polish_provider"].value_or(std::string("openai")));
         for (const auto provider : VoiceInput::PolishProviders())
@@ -977,6 +980,9 @@ bool LoadImeConfig()
                 : AiAssistant::kDefaultCandidateLimit;
         g_ai_assistant.row_select_mode = AiAssistant::NormalizeRowSelectMode(
             tbl["ai_assistant"]["row_select_mode"].value_or(std::string(AiAssistant::kRowSelectTab)));
+        // AI 联想单独的代理选择：none 直连（默认）| global 跟随全局。非法值归 none。
+        g_ai_assistant.proxy_mode =
+            ChatProtocol::NormalizeProxyMode(tbl["ai_assistant"]["proxy_mode"].value_or(std::string("none")));
         // 文件里 DLL 读的那个开关此刻的值（上面 NeutralizeRemovedFeatureConfig 已按本文件的内容校正过）。
         g_candidate_row_commit_chords = tbl["general"]["candidate_translations"].value_or(false);
         g_ai_assistant.json_mode =

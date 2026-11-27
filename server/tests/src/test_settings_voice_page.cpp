@@ -383,10 +383,12 @@ TEST_CASE(voice_page_polish_uses_per_provider_slots)
     REQUIRE(lists.size() == 1);
     REQUIRE(lists[0]["data"]["service"] == "voice.polish");
     config = lists[0]["data"]["config"];
-    REQUIRE(config.size() == 3);
+    REQUIRE(config.size() == 4);
     REQUIRE(config["provider"] == "openai");
     REQUIRE(config["endpoint"] == "http://192.168.1.10:8000/v1");
     REQUIRE(config["token"] == "sk-openai");
+    // 每功能代理选择也随查询模型一并带上，默认 none（直连）。
+    REQUIRE(config["proxy"] == "none");
     scene.Receive(Json{{"type", "apiModelListResult"},
                        {"requestId", lists[0]["data"]["requestId"]},
                        {"ok", false},
@@ -424,6 +426,42 @@ TEST_CASE(voice_page_polish_uses_per_provider_slots)
     REQUIRE(tests[0]["data"]["config"]["token"] == "k");
     for (const std::string &path : scene.ConfigPathsWritten())
         REQUIRE(path.find("openai") == std::string::npos);
+    scene.onScreen = false;
+}
+
+// 语音润色分区有「网络代理」下拉（直连 / 跟随全局）：反映快照、改动写回 polish_proxy_mode，并随测试连接带上。
+TEST_CASE(voice_page_polish_proxy_dropdown_round_trips)
+{
+    auto &scene = VoicePageScene::Create();
+    Json voice = DefaultVoice();
+    voice["polish_text"] = true;
+    voice["polish_endpoint_openai"] = "http://10.0.0.2:8080/v1";
+    voice["polish_model_openai"] = "m";
+    scene.Snapshot(voice); // polish_proxy_mode 缺省 -> none（直连）
+
+    Dropdown *proxy = DropdownWithValue(scene, "none");
+    REQUIRE(proxy != nullptr);
+    REQUIRE(proxy->GetOptions().size() == 2);
+    REQUIRE(proxy->GetOptions()[0].value == "none");
+    REQUIRE(proxy->GetOptions()[0].label == L"不使用代理（直连）");
+    REQUIRE(proxy->GetOptions()[1].value == "global");
+
+    // 改成「跟随全局」：开下拉、↑ 跳到末项、回车（与服务商下拉同一套交互），写回 voice_input.polish_proxy_mode。
+    scene.sent.clear();
+    scene.harness.GiveWindowKeyboardFocus();
+    const auto rect = proxy->GetBounds();
+    scene.harness.Click(rect.x + 20.0f, rect.y + rect.height * 0.5f);
+    scene.harness.Key(VK_UP);
+    scene.harness.Key(VK_RETURN);
+    REQUIRE(proxy->GetValue() == "global");
+    REQUIRE(scene.ConfigWritten("voice_input.polish_proxy_mode", "global"));
+
+    // 测试连接的 config 里带上当前的代理选择。
+    scene.sent.clear();
+    scene.Click(scene.FindPlainButton(L"测试连接"));
+    const auto tests = scene.Sent("apiCredentialTest");
+    REQUIRE(tests.size() == 1);
+    REQUIRE(tests[0]["data"]["config"]["proxy"] == "global");
     scene.onScreen = false;
 }
 

@@ -27,6 +27,9 @@ struct VoiceInputConfig
     // 模型安装目录（UTF-8 的绝对路径）；空 = <DataDir>\models\voice-asr。更改后不搬运已有模型。
     std::string local_asr_model_dir;
     bool polish_text = false;
+    // 语音润色单独的网络代理选择：none 不使用代理、直连（默认）| global 跟随「高级 → 网络代理」。
+    // 内网或本机的润色接口通常要直连，不希望被系统代理挡住，所以默认直连，且与全局代理分开。
+    std::string polish_proxy_mode = "none";
     // openai（OpenAI 兼容）| claude（Anthropic Messages）。没有内置地址，地址、模型、Token 都由用户填。
     std::string polish_provider = "openai";
     // 按服务商分槽保存，键为服务商 id（openai / claude）；对应 TOML 的
@@ -67,6 +70,9 @@ struct AiAssistantConfig
     std::string model;
     std::string token;
     int candidate_limit = AiAssistant::kDefaultCandidateLimit;
+    // AI 联想单独的网络代理选择：none 不使用代理、直连（默认）| global 跟随「高级 → 网络代理」。
+    // 内网或本机的接口通常要直连，不希望被系统代理挡住，所以默认直连，且与全局代理分开。
+    std::string proxy_mode = "none";
     // 候选窗 AI 行的选择方式：tab | ctrl，见 AiAssistant::kRowSelectTab。
     std::string row_select_mode = AiAssistant::kRowSelectTab;
     // response_format 策略：auto | force | off，见 AiAssistant::UsesJsonObject。只对 openai 生效。
