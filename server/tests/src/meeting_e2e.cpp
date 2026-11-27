@@ -4,7 +4,7 @@
 // 记录耗时与峰值内存；AI 总结用一个记录请求的替身传输层（不连网络），验证请求体与分块。
 //
 // 用法：
-//   meeting_e2e <model_root> <model_id> <system_wav> <mic_wav> <out_dir> [speaker_seg_onnx speaker_emb_onnx]
+//   test_meeting_e2e <model_root> <model_id> <system_wav> <mic_wav> <out_dir> [speaker_seg_onnx speaker_emb_onnx]
 // 不传参数时打印用法并以 0 退出（CI 里不跑）。
 //
 // 不打开麦克风或回环设备；不连外网。

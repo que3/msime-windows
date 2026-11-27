@@ -5,7 +5,7 @@
 // 补静音逻辑生效），录完再 Finish()。用来验证 A3 只编译过、没端到端跑过的实时链路（section 7.4）。
 //
 // 用法：
-//   meeting_realtime <model_root> <model_id> <system_wav> <mic_wav> <out_dir> [speaker_seg_onnx speaker_emb_onnx]
+//   test_meeting_realtime <model_root> <model_id> <system_wav> <mic_wav> <out_dir> [speaker_seg_onnx speaker_emb_onnx]
 // 不传参数时打印用法并以 0 退出（CI 里不跑）。不打开麦克风或回环设备；不连外网（AI 总结用替身）。
 
 #ifndef NOMINMAX
@@ -112,7 +112,7 @@ int main(int argc, char **argv)
 {
     if (argc < 6)
     {
-        std::puts("usage: meeting_realtime <model_root> <model_id> <system_wav> <mic_wav> <out_dir> "
+        std::puts("usage: test_meeting_realtime <model_root> <model_id> <system_wav> <mic_wav> <out_dir> "
                   "[speaker_seg_onnx speaker_emb_onnx]");
         return 0;
     }

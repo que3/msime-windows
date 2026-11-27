@@ -132,6 +132,9 @@ add_executable(meeting_e2e
 target_include_directories(meeting_e2e PRIVATE ../src "${MSIME_REPO_ROOT}")
 target_compile_features(meeting_e2e PRIVATE cxx_std_17)
 target_compile_definitions(meeting_e2e PRIVATE NOMINMAX UNICODE _UNICODE)
+# 输出名带 test_ 前缀：打包脚本（installer/Prepare-PackageFiles.ps1）按 test_* / *Tests 排除测试程序，
+# 不带前缀的话这个手动工具会被当成产品文件装进安装包。
+set_target_properties(meeting_e2e PROPERTIES OUTPUT_NAME test_meeting_e2e)
 
 # 边录边识别实时链路验证工具（SPEC3 §5.6、§7.4）：手动运行，不进 ctest。把 wav 按块（可加速）经
 # PushMic / PushSystem 喂进管线再 Finish，走和采集回调相同的代码路径。见 src/meeting_realtime.cpp 的用法。
@@ -145,6 +148,7 @@ add_executable(meeting_realtime
 target_include_directories(meeting_realtime PRIVATE ../src "${MSIME_REPO_ROOT}")
 target_compile_features(meeting_realtime PRIVATE cxx_std_17)
 target_compile_definitions(meeting_realtime PRIVATE NOMINMAX UNICODE _UNICODE)
+set_target_properties(meeting_realtime PROPERTIES OUTPUT_NAME test_meeting_realtime)
 
 # 会议纪要服务编排内核（状态机、上限、恢复、文案）：全用替身，不碰设备 / 网络。
 add_executable(test_meeting_service_core

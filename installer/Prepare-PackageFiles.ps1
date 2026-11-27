@@ -388,6 +388,16 @@ Get-ChildItem -LiteralPath $targetServer -Recurse -File -Filter '*Tests.exe' |
     Remove-Item -Force
 Get-ChildItem -LiteralPath $targetServer -Recurse -File -Filter 'test_*.exe' |
     Remove-Item -Force
+# 上面两条只认名字。产品自己的可执行文件都以 MetasequoiaIme 开头；出现别的名字，多半是新加的手动工具
+# 或测试程序没按 test_* / *Tests 命名（会议纪要的两个端到端工具就这样混进过一次）。这里直接失败，
+# 不让来路不明的程序进安装包。
+$unexpectedExecutables = @(
+    Get-ChildItem -LiteralPath $targetServer -Recurse -File -Filter '*.exe' |
+        Where-Object { $_.BaseName -notlike 'MetasequoiaIme*' }
+)
+if ($unexpectedExecutables.Count -gt 0) {
+    throw "Server 输出目录里有不属于产品的可执行文件，拒绝打包：$(($unexpectedExecutables | ForEach-Object Name) -join ', ')。测试或手动工具请命名为 test_* 或 *Tests。"
+}
 if ($IncludeSymbols) {
     Get-ChildItem -LiteralPath $targetServer -Recurse -File -Filter '*Tests.pdb' |
         Remove-Item -Force
