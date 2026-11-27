@@ -400,6 +400,8 @@ int CaptureStopCount()
 std::mutex g_config_mutex;
 std::condition_variable g_config_cv;
 VoiceInputConfig g_config;
+// 润色的接口配置在 [ai_service]（与 g_config 同一把锁）。SetConfig 不动它，润色用例经 UseConfig 单独设。
+AiServiceConfig g_ai_config;
 bool g_block_next_config_read = false;
 bool g_config_read_entered = false;
 bool g_config_read_release = false;
@@ -410,6 +412,12 @@ void SetConfig(const VoiceInputConfig &config)
 {
     std::lock_guard<std::mutex> lock(g_config_mutex);
     g_config = config;
+}
+
+void SetAiServiceConfig(const AiServiceConfig &config)
+{
+    std::lock_guard<std::mutex> lock(g_config_mutex);
+    g_ai_config = config;
 }
 
 void BlockNextConfigRead()
@@ -474,16 +482,23 @@ VoiceInputConfig TestStreamingConfig(bool enabled, const char *mode = "ralt")
 }
 
 // Polishing through a user-typed endpoint. Nothing listens there: the chat
-// transport is a double.
-VoiceInputConfig TestPolishConfig(const char *provider, const char *endpoint)
+// transport is a double. 润色开关在 [voice_input]，接口配置在 [ai_service]。
+struct PolishScenario
 {
-    VoiceInputConfig config = TestConfig(true);
-    config.polish_text = true;
-    config.polish_provider = provider;
-    config.polish_endpoints[provider] = endpoint;
-    config.polish_models[provider] = "test-model";
-    config.polish_tokens[provider] = "sk-test";
-    return config;
+    VoiceInputConfig voice;
+    AiServiceConfig ai;
+};
+
+PolishScenario TestPolishConfig(const char *provider, const char *endpoint)
+{
+    PolishScenario scenario;
+    scenario.voice = TestConfig(true);
+    scenario.voice.polish_text = true;
+    scenario.ai.provider = provider;
+    scenario.ai.endpoints[provider] = endpoint;
+    scenario.ai.models[provider] = "test-model";
+    scenario.ai.tokens[provider] = "sk-test";
+    return scenario;
 }
 
 // Publishes a configuration the way a config reload does: the hooks follow the
@@ -491,6 +506,14 @@ VoiceInputConfig TestPolishConfig(const char *provider, const char *endpoint)
 void UseConfig(const VoiceInputConfig &config)
 {
     SetConfig(config);
+    SetAiServiceConfig({});
+    VoiceInput::RefreshInputHooks();
+}
+
+void UseConfig(const PolishScenario &scenario)
+{
+    SetConfig(scenario.voice);
+    SetAiServiceConfig(scenario.ai);
     VoiceInput::RefreshInputHooks();
 }
 
@@ -2312,11 +2335,11 @@ TEST_CASE(corrections_apply_to_partial_final_and_polished_text)
 TEST_CASE(polish_request_matches_the_selected_protocol)
 {
     ServiceFixture fixture;
-    const auto dictate = [](const VoiceInputConfig &config) {
+    const auto dictate = [](const PolishScenario &scenario) {
         ResetCommit();
         ResetPolish();
         SetPolishReply("润色后的文字");
-        UseConfig(config);
+        UseConfig(scenario);
         SetAsrText("口述的原文");
         StartRecordingDirectly();
         REQUIRE(InjectAudioFrames(4800));
@@ -2329,7 +2352,7 @@ TEST_CASE(polish_request_matches_the_selected_protocol)
     };
 
     // OpenAI-compatible: a bare /v1 base is completed, the token is passed on.
-    const VoiceInputConfig openai = TestPolishConfig("openai", " http://192.168.1.10:8000/v1 ");
+    const PolishScenario openai = TestPolishConfig("openai", " http://192.168.1.10:8000/v1 ");
     const PolishCall openai_call = dictate(openai);
     REQUIRE(openai_call.kind == ChatProtocol::Kind::OpenAi);
     REQUIRE_EQ(openai_call.endpoint, std::string("http://192.168.1.10:8000/v1/chat/completions"));
@@ -2339,8 +2362,8 @@ TEST_CASE(polish_request_matches_the_selected_protocol)
     REQUIRE(openai_call.force_direct);
 
     // 选「跟随全局」时不强制直连，由全局代理决定。
-    VoiceInputConfig follow_global = openai;
-    follow_global.polish_proxy_mode = "global";
+    PolishScenario follow_global = openai;
+    follow_global.ai.proxy_mode = "global";
     REQUIRE(!dictate(follow_global).force_direct);
     const nlohmann::json openai_body = nlohmann::json::parse(openai_call.payload);
     REQUIRE_EQ(openai_body.at("model").get<std::string>(), std::string("test-model"));
@@ -2348,7 +2371,7 @@ TEST_CASE(polish_request_matches_the_selected_protocol)
     REQUIRE_EQ(openai_body.at("messages").size(), std::size_t{2});
     REQUIRE_EQ(openai_body.at("messages").at(0).at("role").get<std::string>(), std::string("system"));
     REQUIRE_EQ(openai_body.at("messages").at(0).at("content").get<std::string>(),
-               VoiceInput::ResolvePolishSystemPrompt(openai));
+               VoiceInput::ResolvePolishSystemPrompt(openai.voice));
     REQUIRE_EQ(openai_body.at("messages").at(1).at("role").get<std::string>(), std::string("user"));
     REQUIRE_EQ(openai_body.at("messages").at(1).at("content").get<std::string>(),
                std::string("<asr_text>\n口述的原文\n</asr_text>"));
@@ -2358,12 +2381,12 @@ TEST_CASE(polish_request_matches_the_selected_protocol)
     REQUIRE(!openai_body.contains("enable_thinking"));
 
     // Claude: Messages API shape, its own slot; a placeholder token is not a token.
-    VoiceInputConfig claude = TestPolishConfig("claude", "http://10.0.0.8:8080");
-    claude.polish_tokens["claude"] = "<YOUR_POLISH_TOKEN>";
-    claude.polish_prompt_id = "faithful";
+    PolishScenario claude = TestPolishConfig("claude", "http://10.0.0.8:8080");
+    claude.ai.tokens["claude"] = "<YOUR_POLISH_TOKEN>";
+    claude.voice.polish_prompt_id = "faithful";
     // The other slot is filled too; it must not be the one that is used.
-    claude.polish_endpoints["openai"] = "http://192.168.1.10:8000/v1";
-    claude.polish_models["openai"] = "other-model";
+    claude.ai.endpoints["openai"] = "http://192.168.1.10:8000/v1";
+    claude.ai.models["openai"] = "other-model";
     const PolishCall claude_call = dictate(claude);
     REQUIRE(claude_call.kind == ChatProtocol::Kind::Claude);
     REQUIRE_EQ(claude_call.endpoint, std::string("http://10.0.0.8:8080/v1/messages"));
@@ -2371,7 +2394,7 @@ TEST_CASE(polish_request_matches_the_selected_protocol)
     const nlohmann::json claude_body = nlohmann::json::parse(claude_call.payload);
     REQUIRE_EQ(claude_body.at("model").get<std::string>(), std::string("test-model"));
     REQUIRE_EQ(claude_body.at("stream").get<bool>(), false);
-    REQUIRE_EQ(claude_body.at("system").get<std::string>(), VoiceInput::ResolvePolishSystemPrompt(claude));
+    REQUIRE_EQ(claude_body.at("system").get<std::string>(), VoiceInput::ResolvePolishSystemPrompt(claude.voice));
     REQUIRE_EQ(claude_body.at("max_tokens").get<int>(), VoiceInput::PolishMaxTokens("口述的原文"));
     REQUIRE_EQ(claude_body.at("messages").size(), std::size_t{1});
     REQUIRE_EQ(claude_body.at("messages").at(0).at("role").get<std::string>(), std::string("user"));
@@ -2385,9 +2408,9 @@ TEST_CASE(polish_request_matches_the_selected_protocol)
 TEST_CASE(polish_is_skipped_or_falls_back_to_recognized_text)
 {
     ServiceFixture fixture;
-    const auto dictate = [](const VoiceInputConfig &config) {
+    const auto dictate = [](const PolishScenario &scenario) {
         ResetCommit();
-        UseConfig(config);
+        UseConfig(scenario);
         SetAsrText("识别原文");
         StartRecordingDirectly();
         REQUIRE(InjectAudioFrames(4800));
@@ -2397,29 +2420,29 @@ TEST_CASE(polish_is_skipped_or_falls_back_to_recognized_text)
     };
 
     SetPolishReply("不应该出现");
-    VoiceInputConfig off = TestPolishConfig("openai", "http://127.0.0.1:9/v1");
-    off.polish_text = false;
+    PolishScenario off = TestPolishConfig("openai", "http://127.0.0.1:9/v1");
+    off.voice.polish_text = false;
     REQUIRE_EQ(dictate(off), std::wstring(L"识别原文"));
 
-    VoiceInputConfig no_endpoint = TestPolishConfig("openai", "");
+    PolishScenario no_endpoint = TestPolishConfig("openai", "");
     REQUIRE_EQ(dictate(no_endpoint), std::wstring(L"识别原文"));
 
     // Not an http(s) address: there is nothing to fall back to, so no request.
-    VoiceInputConfig bad_endpoint = TestPolishConfig("openai", "192.168.1.10:8000/v1");
+    PolishScenario bad_endpoint = TestPolishConfig("openai", "192.168.1.10:8000/v1");
     REQUIRE_EQ(dictate(bad_endpoint), std::wstring(L"识别原文"));
 
-    VoiceInputConfig no_model = TestPolishConfig("claude", "http://127.0.0.1:9");
-    no_model.polish_models["claude"].clear();
+    PolishScenario no_model = TestPolishConfig("claude", "http://127.0.0.1:9");
+    no_model.ai.models["claude"].clear();
     REQUIRE_EQ(dictate(no_model), std::wstring(L"识别原文"));
 
     // The selected slot is empty even though the other one is filled.
-    VoiceInputConfig other_slot = TestPolishConfig("openai", "http://127.0.0.1:9/v1");
-    other_slot.polish_provider = "claude";
+    PolishScenario other_slot = TestPolishConfig("openai", "http://127.0.0.1:9/v1");
+    other_slot.ai.provider = "claude";
     REQUIRE_EQ(dictate(other_slot), std::wstring(L"识别原文"));
     REQUIRE(PolishCalls().empty());
 
     // The request was made and failed.
-    const VoiceInputConfig usable = TestPolishConfig("openai", "http://127.0.0.1:9/v1");
+    const PolishScenario usable = TestPolishConfig("openai", "http://127.0.0.1:9/v1");
     for (const ChatCompletions::Failure failure :
          {ChatCompletions::Failure::Network, ChatCompletions::Failure::Timeout, ChatCompletions::Failure::Status,
           ChatCompletions::Failure::NoContent})
@@ -2564,6 +2587,12 @@ VoiceInputConfig GetConfiguredVoiceInput()
         g_config_cv.notify_all();
     }
     return snapshot;
+}
+
+AiServiceConfig GetConfiguredAiService()
+{
+    std::lock_guard<std::mutex> lock(g_config_mutex);
+    return g_ai_config;
 }
 
 namespace CommonUtils

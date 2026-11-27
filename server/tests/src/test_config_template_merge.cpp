@@ -312,8 +312,8 @@ TEST_CASE(config_merge_keeps_existing_user_values_even_when_new_default_changed)
 }
 
 // SPEC2 §5：拿真实的 v0.15.0 出厂模板（= 基线提交 6c587f6f）构造「用户改过若干项」的配置，升级合并到本版
-// 模板后逐键断言：用户改过的键保留改后的值，没改过的键保留 v0.15.0 的值（不被新默认翻掉），本轮新增的
-// 两个键（ai_assistant.proxy_mode、voice_input.polish_proxy_mode）取新默认 none。
+// 模板后逐键断言：用户改过的键保留改后的值，没改过的键保留 v0.15.0 的值（不被新默认翻掉），每功能代理键
+// （ai_assistant.proxy_mode 与本轮新增的 ai_service.proxy_mode）取新默认 none。
 TEST_CASE(upgrade_from_v0_15_0_keeps_user_values_and_adds_per_feature_proxy_keys)
 {
     std::ifstream old_in(MSIME_V0_15_0_CONFIG_PATH, std::ios::binary);
@@ -323,13 +323,13 @@ TEST_CASE(upgrade_from_v0_15_0_keeps_user_values_and_adds_per_feature_proxy_keys
     REQUIRE(static_cast<bool>(new_in));
     const std::string installed((std::istreambuf_iterator<char>(new_in)), {});
 
-    // v0.15.0 出厂模板里没有本轮新增的两个每功能代理键；新版模板里有。
+    // v0.15.0 出厂模板里没有 ai_assistant.proxy_mode，也没有 [ai_service] 段；新版模板里有。
     const auto v0150_tbl = toml::parse(v0150);
     REQUIRE(!v0150_tbl["ai_assistant"].as_table()->contains("proxy_mode"));
-    REQUIRE(!v0150_tbl["voice_input"].as_table()->contains("polish_proxy_mode"));
+    REQUIRE(!v0150_tbl.contains("ai_service"));
     const auto installed_tbl = toml::parse(installed);
     REQUIRE_EQ(installed_tbl["ai_assistant"]["proxy_mode"].value_or(std::string()), std::string("none"));
-    REQUIRE_EQ(installed_tbl["voice_input"]["polish_proxy_mode"].value_or(std::string()), std::string("none"));
+    REQUIRE_EQ(installed_tbl["ai_service"]["proxy_mode"].value_or(std::string()), std::string("none"));
 
     // 用户在 v0.15.0 上改过若干项（锚点字符串在模板里唯一）。
     const std::pair<std::string, std::string> edits[] = {
@@ -376,9 +376,9 @@ TEST_CASE(upgrade_from_v0_15_0_keeps_user_values_and_adds_per_feature_proxy_keys
             REQUIRE_EQ(after.value_or(false), before.value_or(true));
     }
 
-    // 本轮新增的两个每功能代理键：取新默认 none。
+    // 每功能代理键：取新默认 none（ai_assistant.proxy_mode 旧轮已加；ai_service.proxy_mode 本轮新增）。
     REQUIRE_EQ(merged["ai_assistant"]["proxy_mode"].value_or(std::string()), std::string("none"));
-    REQUIRE_EQ(merged["voice_input"]["polish_proxy_mode"].value_or(std::string()), std::string("none"));
+    REQUIRE_EQ(merged["ai_service"]["proxy_mode"].value_or(std::string()), std::string("none"));
 }
 
 // 0.10.0 把这些键的出厂值改成了新装用户的默认。从 0.9.5 升级上来、一直用着旧默认值的用户，升级后
@@ -446,13 +446,13 @@ TEST_CASE(config_merge_drops_keys_and_sections_absent_from_template)
 
 TEST_CASE(config_merge_keeps_all_user_values_without_a_baseline)
 {
-    // 从没有 config.base.toml 的旧版本升级时，无法区分「用户改的」和「旧默认值」。
+    // 从没有 config.base.toml 的旧版本升级时，无法区分「用户改的」和「旧默认值」。接口凭证现在在 [ai_service]。
     const std::string template_text =
-        "[voice_input]\npolish_token_openai = \"<YOUR_POLISH_TOKEN_OPENAI>\"\nlanguage = \"zh-cn\"\n";
-    const std::string user_text = "[voice_input]\npolish_token_openai = \"sk-real-token\"\nlanguage = \"en\"\n";
+        "[ai_service]\ntoken_openai = \"<YOUR_POLISH_TOKEN_OPENAI>\"\nmodel_openai = \"\"\n";
+    const std::string user_text = "[ai_service]\ntoken_openai = \"sk-real-token\"\nmodel_openai = \"qwen3\"\n";
 
     REQUIRE_EQ(MergeConfigIntoTemplate(template_text, user_text, std::string()),
-               "[voice_input]\npolish_token_openai = \"sk-real-token\"\nlanguage = \"en\"\n");
+               "[ai_service]\ntoken_openai = \"sk-real-token\"\nmodel_openai = \"qwen3\"\n");
 }
 
 TEST_CASE(config_merge_handles_multiline_string_values)
@@ -500,9 +500,9 @@ TEST_CASE(config_merge_ignores_commented_out_keys)
 
 TEST_CASE(configured_voice_input_is_handed_out_as_a_snapshot)
 {
-    // LoadImeConfig rewrites the whole voice config on the IPC worker thread (the polish slot maps are cleared and
-    // refilled) while the voice control thread and the low-level keyboard hook read it. Handing out a reference lets
-    // those readers walk strings and maps that are being rewritten, so this accessor must return a snapshot by value.
+    // LoadImeConfig rewrites the whole voice config on the IPC worker thread while the voice control thread and the
+    // low-level keyboard hook read it. Handing out a reference lets those readers walk strings that are being
+    // rewritten, so this accessor must return a snapshot by value.
     REQUIRE(!std::is_reference_v<decltype(GetConfiguredVoiceInput())>);
     REQUIRE((std::is_same_v<decltype(GetConfiguredVoiceInput()), VoiceInputConfig>));
 
@@ -559,6 +559,56 @@ TEST_CASE(shipped_template_drops_removed_translation_settings_on_upgrade)
     }
 }
 
+// [ai_service] 迁移：从 v0.15.1 那种「polish_* 在 [voice_input]」的配置升级，接口配置逐项搬进 [ai_service]，
+// 旧键在 [voice_input] 消失；Token 的明文与密文两种形态都原样搬（密文不在合并时解密）；全新安装得到模板默认。
+TEST_CASE(config_merge_moves_voice_polish_interface_into_ai_service)
+{
+    std::ifstream input(MSIME_DEFAULT_CONFIG_PATH, std::ios::binary);
+    REQUIRE(static_cast<bool>(input));
+    const std::string installed((std::istreambuf_iterator<char>(input)), {});
+
+    // v0.15.1 风格：provider、每服务商的地址 / 模型 / Token（claude 用密文、openai 用明文）、每功能代理，
+    // 全在 [voice_input]，并保留润色开关和提示词。
+    const std::string user =
+        "[voice_input]\nvoice_input = true\npolish_text = true\npolish_prompt_id = \"faithful\"\n"
+        "polish_provider = \"claude\"\npolish_proxy_mode = \"global\"\n"
+        "polish_endpoint_openai = \"http://192.168.1.10:8000/v1\"\npolish_model_openai = \"qwen3\"\n"
+        "polish_token_openai = \"sk-openai-plain\"\n"
+        "polish_endpoint_claude = \"http://10.0.0.8:8080/v1/messages\"\npolish_model_claude = \"claude-model\"\n"
+        "polish_token_claude = \"dpapi:CIPHERTEXT\"\n";
+    for (const auto &baseline : {std::string(), user, installed})
+    {
+        const std::string merged_text = MergeConfigIntoTemplate(installed, user, baseline);
+        const auto merged = toml::parse(merged_text);
+        // 逐项搬到 [ai_service]。
+        REQUIRE_EQ(merged["ai_service"]["provider"].value_or(std::string()), std::string("claude"));
+        REQUIRE_EQ(merged["ai_service"]["proxy_mode"].value_or(std::string()), std::string("global"));
+        REQUIRE_EQ(merged["ai_service"]["endpoint_openai"].value_or(std::string()),
+                   std::string("http://192.168.1.10:8000/v1"));
+        REQUIRE_EQ(merged["ai_service"]["model_openai"].value_or(std::string()), std::string("qwen3"));
+        REQUIRE_EQ(merged["ai_service"]["token_openai"].value_or(std::string()), std::string("sk-openai-plain"));
+        REQUIRE_EQ(merged["ai_service"]["endpoint_claude"].value_or(std::string()),
+                   std::string("http://10.0.0.8:8080/v1/messages"));
+        REQUIRE_EQ(merged["ai_service"]["model_claude"].value_or(std::string()), std::string("claude-model"));
+        // 密文原样搬，不在合并时解密。
+        REQUIRE_EQ(merged["ai_service"]["token_claude"].value_or(std::string()), std::string("dpapi:CIPHERTEXT"));
+        // 开关和提示词留在 [voice_input]；接口键在 [voice_input] 消失。
+        REQUIRE(merged["voice_input"]["polish_text"].value_or(false));
+        REQUIRE_EQ(merged["voice_input"]["polish_prompt_id"].value_or(std::string()), std::string("faithful"));
+        for (const char *gone :
+             {"polish_provider", "polish_proxy_mode", "polish_endpoint_openai", "polish_model_openai",
+              "polish_token_openai", "polish_endpoint_claude", "polish_model_claude", "polish_token_claude"})
+            REQUIRE(!merged["voice_input"].as_table()->contains(gone));
+    }
+
+    // 全新安装（没有旧配置）：[ai_service] 就是模板默认（provider openai、各槽空、proxy none）。
+    const auto fresh = toml::parse(MergeConfigIntoTemplate(installed, "", ""));
+    REQUIRE_EQ(fresh["ai_service"]["provider"].value_or(std::string()), std::string("openai"));
+    REQUIRE_EQ(fresh["ai_service"]["proxy_mode"].value_or(std::string()), std::string("none"));
+    REQUIRE_EQ(fresh["ai_service"]["endpoint_openai"].value_or(std::string("x")), std::string());
+    REQUIRE_EQ(fresh["ai_service"]["token_claude"].value_or(std::string("x")), std::string());
+}
+
 // 模板漂移：新模板意外漏掉了某个 token 键。用户填过的真 token 不能因此被丢弃，
 // 必须被重新写回它所属的分节。
 TEST_CASE(config_merge_reappends_real_credentials_absent_from_template)
@@ -610,6 +660,7 @@ TEST_CASE(shipped_credentials_survive_template_upgrade)
     REQUIRE(static_cast<bool>(input));
     const std::string installed((std::istreambuf_iterator<char>(input)), {});
 
+    // v0.15.1 风格的用户配置：润色 Token 在 [voice_input] 的 polish_token_*，升级后搬进 [ai_service]。
     const std::string configured = "[voice_input]\npolish_token_openai = \"real-polish-openai\"\n"
                                    "polish_token_claude = \"real-polish-claude\"\n"
                                    // 云端识别与旧润色服务商的凭证已经退役：不再随升级带过去。
@@ -620,11 +671,11 @@ TEST_CASE(shipped_credentials_survive_template_upgrade)
     for (const auto &baseline : {std::string(), installed})
     {
         const auto merged = toml::parse(MergeConfigIntoTemplate(installed, configured, baseline));
-        REQUIRE_EQ(merged["voice_input"]["polish_token_openai"].value_or(std::string()),
-                   std::string("real-polish-openai"));
-        REQUIRE_EQ(merged["voice_input"]["polish_token_claude"].value_or(std::string()),
-                   std::string("real-polish-claude"));
-        for (const char *retired : {"asr_token", "asr_token_doubao", "polish_token_deepseek"})
+        // 润色 Token 搬进 [ai_service]，不再留在 [voice_input]。
+        REQUIRE_EQ(merged["ai_service"]["token_openai"].value_or(std::string()), std::string("real-polish-openai"));
+        REQUIRE_EQ(merged["ai_service"]["token_claude"].value_or(std::string()), std::string("real-polish-claude"));
+        for (const char *retired :
+             {"asr_token", "asr_token_doubao", "polish_token_deepseek", "polish_token_openai", "polish_token_claude"})
             REQUIRE(!merged["voice_input"].as_table()->contains(retired));
         REQUIRE_EQ(merged["ai_assistant"]["token"].value_or(std::string()), std::string("real-ai"));
         REQUIRE_EQ(merged["ai_assistant"]["token_openai"].value_or(std::string()), std::string("real-ai-openai"));

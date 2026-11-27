@@ -83,10 +83,10 @@ TEST_CASE(voice_page_has_no_cloud_recognition)
     for (const wchar_t *gone : {L"豆包", L"ASR API", L"SiliconFlow", L"Groq", L"DeepSeek", L"思考强度", L"Access Token",
                                 L"API Key", L"Resource ID", L"热词", L"服务提供商", L"鉴权方式"})
         REQUIRE(!scene.LabelContaining(gone));
-    // 只有文本润色还有接口地址和连接测试。
-    REQUIRE(scene.LabelVisible(L"接口地址（必填）"));
+    // 润色的接口地址、模型、Token、测试连接都搬到了「AI 服务」页：语音页上不再有它们。
+    REQUIRE(!scene.LabelVisible(L"接口地址（必填）"));
     REQUIRE(!scene.LabelVisible(L"接口地址"));
-    REQUIRE(scene.FindPlainButton(L"测试连接") != nullptr);
+    REQUIRE(scene.FindPlainButton(L"测试连接") == nullptr);
     REQUIRE(scene.FindPlainButton(L"测试配置") == nullptr);
     scene.onScreen = false;
 }
