@@ -6,6 +6,7 @@
 #include "ipc/ipc.h"
 #include "ime_windows.h"
 #include "window/floating_toolbar_presenter.h"
+#include "meeting/meeting_minutes_service.h"
 #include "defines/defines.h"
 #include "defines/globals.h"
 #include <algorithm>
@@ -27,7 +28,7 @@ int ConfiguredFloatingToolbarWidth()
 {
     const FloatingToolbarItemsConfig &items = GetConfiguredFloatingToolbarItems();
     const int optional_item_count = static_cast<int>(items.fullwidth) + static_cast<int>(items.punctuation) +
-                                    static_cast<int>(items.character_set) + static_cast<int>(items.emoji) +
+                                    static_cast<int>(items.minutes) + static_cast<int>(items.voice) +
                                     static_cast<int>(items.screen_keyboard) + static_cast<int>(items.settings);
     // 59 DIPs covers the drag handle, divider, borders, mandatory CN/EN button and
     // container padding. Each optional button adds 24 DIPs plus the 6-DIP gap.
@@ -47,7 +48,7 @@ int ConfiguredFloatingToolbarHeight()
 bool FloatingToolbarItemsEqual(const FloatingToolbarItemsConfig &left, const FloatingToolbarItemsConfig &right)
 {
     return left.fullwidth == right.fullwidth && left.punctuation == right.punctuation &&
-           left.character_set == right.character_set && left.emoji == right.emoji &&
+           left.minutes == right.minutes && left.voice == right.voice &&
            left.screen_keyboard == right.screen_keyboard && left.settings == right.settings;
 }
 } // namespace ime_windows_detail
@@ -324,8 +325,9 @@ void PollFloatingToolbarAutoHide()
     const ULONGLONG now = GetTickCount64();
     // Hover is interaction. A toolbar that is still cloaked would make the
     // hide a no-op, so the countdown only runs on a settled toolbar.
+    // 会议纪要正在录制 / 整理时不进入自动隐藏：点亮的「纪」充当「正在录音」指示。
     if (IsCursorOverFloatingToolbar() || !FloatingToolbarPresenter::Instance().IsBound() ||
-        IsHostWindowCloaked(::global_hwnd_ftb))
+        IsHostWindowCloaked(::global_hwnd_ftb) || MeetingMinutes::CurrentPhase() != MeetingMinutes::Phase::Idle)
     {
         CancelFloatingToolbarAutoHideFade();
         g_ftb_auto_hide_deadline = now + FloatingToolbarAutoHideDelayMs();
@@ -354,7 +356,7 @@ void StepFloatingToolbarAutoHideFade()
         return;
     }
     const ULONGLONG now = GetTickCount64();
-    if (IsCursorOverFloatingToolbar())
+    if (IsCursorOverFloatingToolbar() || MeetingMinutes::CurrentPhase() != MeetingMinutes::Phase::Idle)
     {
         CancelFloatingToolbarAutoHideFade();
         g_ftb_auto_hide_deadline = now + FloatingToolbarAutoHideDelayMs();

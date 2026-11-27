@@ -622,8 +622,8 @@ bool LoadImeConfig()
         }
         g_floating_toolbar_items.fullwidth = tbl["general"]["floating_toolbar_fullwidth"].value_or(true);
         g_floating_toolbar_items.punctuation = tbl["general"]["floating_toolbar_punctuation"].value_or(true);
-        g_floating_toolbar_items.character_set = tbl["general"]["floating_toolbar_character_set"].value_or(true);
-        g_floating_toolbar_items.emoji = tbl["general"]["floating_toolbar_emoji"].value_or(true);
+        g_floating_toolbar_items.minutes = tbl["general"]["floating_toolbar_minutes"].value_or(true);
+        g_floating_toolbar_items.voice = tbl["general"]["floating_toolbar_voice"].value_or(true);
         g_floating_toolbar_items.screen_keyboard = tbl["general"]["floating_toolbar_screen_keyboard"].value_or(false);
         g_floating_toolbar_items.settings = tbl["general"]["floating_toolbar_settings"].value_or(true);
         {

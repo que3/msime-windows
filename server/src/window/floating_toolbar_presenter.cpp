@@ -7,13 +7,18 @@
 #include "ipc/event_listener.h"
 #include "ipc/ipc.h"
 #include "log/ftb_diag_log.h"
+#include "meeting/meeting_minutes_service.h"
 #include "settings/settings_launcher.h"
 #include "skin/candidate_skin_catalog.h"
 #include "utils/common_utils.h"
 #include "utils/window_utils.h"
+#include "voice-input/voice_input_service.h"
+#include "window/ime_windows.h"
 #include "window/small_windows.h"
+#include "window/floating_toolbar_bar_scene.h"
 #include "window/floating_toolbar_image_layout.h"
 #include "window/floating_toolbar_skin.h"
+#include "window/toolbar_bubble.h"
 
 #include "msimeui/Controls.h"
 #include "msimeui/DeviceResources.h"
@@ -31,6 +36,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -60,32 +66,44 @@ constexpr float kToolbarStrokeWidth = 1.4f;
 // fringe, or the window edge clips the border.
 constexpr float kNoShadowPad = 1.0f;
 static_assert(kNoShadowPad >= kToolbarStrokeWidth * 0.5f);
-constexpr float kToolbarGlyphFontSizeFactor = 0.82f;
-constexpr float kToolbarUnderlinedTextFontSizeFactor = 0.58f;
 // 工具栏 HWND 上的动图帧定时器。宿主自己的定时器编号见 ime_windows_internal.h（2–14），这里避开它们。
 constexpr UINT_PTR kToolbarAnimationTimerId = 0x0A12;
-// Every toolbar icon carries a text fallback: "Segoe Fluent Icons" ships with
-// Windows 11 only, and the Windows 10 build of "Segoe MDL2 Assets" may predate
-// some of the IME-specific codepoints below. DirectWrite substitutes a font
-// silently rather than failing, so without this the button renders as a blank
-// box (issue #232).
-struct ToolbarIcon
+// 整理阶段「纪」按钮呼吸动画的重绘定时器（条形模式没有图片动画，和它不冲突）。
+constexpr UINT_PTR kToolbarBreathTimerId = 0x0A13;
+// 工具栏收到录音状态 / 纪要阶段变化时，监听者（任意线程）投来的消息，UI 线程据此重建按钮。
+constexpr UINT kMsgVoiceRecordingState = WM_APP + 0x51;
+constexpr UINT kMsgMinutesPhase = WM_APP + 0x52;
+
+// 气泡锚点快照：工具栏布局时记下「纪」「麦」按钮的屏幕矩形（像素）与可见性，供气泡（任意线程）读取。
+struct BubbleAnchorSnapshot
 {
-    wchar_t codepoint;
-    const wchar_t *fallbackText;
+    std::mutex mutex;
+    bool minutesValid = false;
+    RECT minutes{};
+    bool voiceValid = false;
+    RECT voice{};
 };
 
-constexpr ToolbarIcon kIconCn = {0xE982, L"中"};
-constexpr ToolbarIcon kIconEn = {0xE983, L"英"};
-constexpr ToolbarIcon kIconHalfWidth = {0xEC46, L"半"};
-constexpr ToolbarIcon kIconFullWidth = {0xF138, L"全"};
-constexpr ToolbarIcon kIconPuncEn = {0xF110, L","};
-constexpr ToolbarIcon kIconPuncCn = {0xF111, L"。"};
-constexpr ToolbarIcon kIconSimplified = {0xE88D, L"简"};
-constexpr ToolbarIcon kIconTraditional = {0xE88C, L"繁"};
-constexpr ToolbarIcon kIconEmoji = {0xE76E, L"表"};
-constexpr ToolbarIcon kIconKeyboard = {0xE765, L"键"};
-constexpr ToolbarIcon kIconSettings = {0xE713, L"设"};
+BubbleAnchorSnapshot &Anchors()
+{
+    static BubbleAnchorSnapshot snapshot;
+    return snapshot;
+}
+
+std::optional<RECT> ReadAnchor(ToolbarBubble::Anchor anchor)
+{
+    BubbleAnchorSnapshot &a = Anchors();
+    std::lock_guard<std::mutex> lock(a.mutex);
+    if (anchor == ToolbarBubble::Anchor::MinutesButton && a.minutesValid)
+    {
+        return a.minutes;
+    }
+    if (anchor == ToolbarBubble::Anchor::VoiceButton && a.voiceValid)
+    {
+        return a.voice;
+    }
+    return std::nullopt;
+}
 
 float ToolbarUserScale()
 {
@@ -95,369 +113,11 @@ float ToolbarUserScale()
     return combined > 0.05f ? combined : 1.0f;
 }
 
-class ToolbarIconButton : public msimeui::Visual
-{
-  public:
-    using ClickHandler = std::function<void()>;
-
-    ToolbarIconButton(wchar_t glyph, std::wstring glyphFamily, std::wstring text, float width, float height)
-        : glyph_(glyph), glyphFamily_(std::move(glyphFamily)), text_(std::move(text)), width_(width), height_(height),
-          size_((std::min)(width, height)), glyphSize_(size_ * kToolbarGlyphFontSizeFactor)
-    {
-        SetWidth(width_);
-        SetHeight(height_);
-    }
-
-    // 皮肤单独指定的图标字号，不跟按钮框走。
-    void SetGlyphSize(float size)
-    {
-        glyphSize_ = size;
-        InvalidateVisual();
-    }
-
-    // 皮肤给的按钮图，铺在按钮框里（等比）；空路径画回矢量图标。
-    void SetImage(const std::wstring &path)
-    {
-        image_.reset();
-        if (!path.empty())
-        {
-            image_ = std::make_shared<msimeui::Image>(path);
-            image_->SetStretch(msimeui::ImageStretch::Uniform);
-        }
-        InvalidateVisual();
-    }
-
-    // 皮肤给的按钮底图（如圆底），拉满按钮框，画在按钮图或图标下面；空路径不画。
-    void SetBackground(const std::wstring &path)
-    {
-        background_.reset();
-        if (!path.empty())
-        {
-            background_ = std::make_shared<msimeui::Image>(path);
-            background_->SetStretch(msimeui::ImageStretch::Fill);
-        }
-        InvalidateVisual();
-    }
-
-    void SetOnClick(ClickHandler handler)
-    {
-        onClick_ = std::move(handler);
-    }
-
-    void SetColors(const D2D1_COLOR_F &glyph, const D2D1_COLOR_F &hover, float hoverRadius)
-    {
-        glyphColor_ = glyph;
-        hoverFill_ = hover;
-        hoverRadius_ = hoverRadius;
-        InvalidateVisual();
-    }
-
-    void SetUnderline(bool underline)
-    {
-        underline_ = underline;
-        InvalidateVisual();
-    }
-
-    SizeF Measure(const SizeF &availableSize) override
-    {
-        (void)availableSize;
-        return {width_, height_};
-    }
-
-    void Arrange(const msimeui::RectF &finalRect) override
-    {
-        bounds_ = finalRect;
-        for (const auto &layer : {background_, image_})
-        {
-            if (layer)
-            {
-                layer->Arrange(finalRect);
-            }
-        }
-    }
-
-    void Render(msimeui::DeviceResources &deviceResources) override
-    {
-        ID2D1RenderTarget *target = deviceResources.GetRenderTarget();
-        if (!target)
-        {
-            return;
-        }
-        if (background_)
-        {
-            background_->Render(deviceResources);
-        }
-        if (image_)
-        {
-            // 贴图按钮的悬停底色盖在图上：图通常不透明，垫在下面就看不见了。
-            image_->Render(deviceResources);
-            FillHover(deviceResources, target);
-            return;
-        }
-        FillHover(deviceResources, target);
-
-        IDWriteFactory *factory = deviceResources.GetDWriteFactory();
-        ID2D1SolidColorBrush *brush = deviceResources.GetSolidColorBrush(glyphColor_);
-        if (!factory || !brush)
-        {
-            return;
-        }
-
-        const bool useGlyph = glyph_ != 0 && !glyphFamily_.empty();
-        const std::wstring family = useGlyph ? glyphFamily_ : std::wstring(msimeui::UiFontFamily());
-        // 带下划线的 "En" 比图标字形小一号，比例跟着图标字号走。
-        const float fontSize =
-            underline_ ? glyphSize_ * (kToolbarUnderlinedTextFontSizeFactor / kToolbarGlyphFontSizeFactor) : glyphSize_;
-        IDWriteTextFormat *format =
-            deviceResources.GetTextFormat(family, fontSize, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER,
-                                          DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
-        if (!format)
-        {
-            return;
-        }
-
-        wchar_t glyphText[2] = {glyph_, L'\0'};
-        const wchar_t *drawText = useGlyph ? glyphText : text_.c_str();
-        const UINT32 length = useGlyph ? 1u : static_cast<UINT32>(text_.size());
-        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-        if (FAILED(factory->CreateTextLayout(drawText, length, format, bounds_.width, bounds_.height, &layout)))
-        {
-            return;
-        }
-        target->DrawTextLayout(D2D1::Point2F(bounds_.x, bounds_.y), layout.Get(), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-
-        if (underline_ && bounds_.width > 4.0f)
-        {
-            const float inset = bounds_.width * 0.08f;
-            const float y = bounds_.y + bounds_.height - std::max(2.0f, size_ * 0.12f);
-            target->DrawLine(D2D1::Point2F(bounds_.x + inset, y), D2D1::Point2F(bounds_.x + bounds_.width - inset, y),
-                             brush, std::max(1.0f, size_ * 0.06f));
-        }
-    }
-
-    bool HitTest(const msimeui::PointF &point) const override
-    {
-        return point.x >= bounds_.x && point.x < bounds_.x + bounds_.width && point.y >= bounds_.y &&
-               point.y < bounds_.y + bounds_.height;
-    }
-
-    bool OnMouseDown(const POINT &point, WPARAM keyState) override
-    {
-        (void)keyState;
-        if (!window_)
-        {
-            return false;
-        }
-        pressed_ = HitTest(window_->ClientPixelsToDips(point));
-        InvalidateVisual();
-        return pressed_;
-    }
-
-    bool OnMouseUp(const POINT &point, WPARAM keyState) override
-    {
-        (void)keyState;
-        if (!window_ || !pressed_)
-        {
-            return false;
-        }
-        const bool shouldClick = HitTest(window_->ClientPixelsToDips(point));
-        pressed_ = false;
-        InvalidateVisual();
-        if (shouldClick && onClick_)
-        {
-            // A handler may tear down the visual that owns onClick_ while it runs.
-            const auto handler = onClick_;
-            handler();
-        }
-        return true;
-    }
-
-    void OnMouseEnter() override
-    {
-        hovered_ = true;
-        InvalidateVisual();
-    }
-
-    void OnMouseLeave() override
-    {
-        hovered_ = false;
-        pressed_ = false;
-        InvalidateVisual();
-    }
-
-  private:
-    void FillHover(msimeui::DeviceResources &deviceResources, ID2D1RenderTarget *target)
-    {
-        if (!hovered_ && !pressed_)
-        {
-            return;
-        }
-        if (ID2D1SolidColorBrush *hover = deviceResources.GetSolidColorBrush(hoverFill_))
-        {
-            const float radius = std::min(hoverRadius_, size_ * 0.5f);
-            const auto rounded = D2D1::RoundedRect(
-                D2D1::RectF(bounds_.x, bounds_.y, bounds_.x + bounds_.width, bounds_.y + bounds_.height), radius,
-                radius);
-            target->FillRoundedRectangle(rounded, hover);
-        }
-    }
-
-    wchar_t glyph_ = 0;
-    std::wstring glyphFamily_;
-    std::wstring text_;
-    float width_ = 24.0f;
-    float height_ = 24.0f;
-    // 按钮框的短边；悬停底色的圆角与下划线粗细按它算。
-    float size_ = 24.0f;
-    float glyphSize_ = 24.0f * kToolbarGlyphFontSizeFactor;
-    bool underline_ = false;
-    bool hovered_ = false;
-    bool pressed_ = false;
-    D2D1_COLOR_F glyphColor_ = D2D1::ColorF(0xFFFFFF);
-    D2D1_COLOR_F hoverFill_ = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f);
-    float hoverRadius_ = 6.0f;
-    ClickHandler onClick_;
-    std::shared_ptr<msimeui::Image> image_;
-    std::shared_ptr<msimeui::Image> background_;
-};
-
-class ToolbarDragHandle : public msimeui::Visual
-{
-  public:
-    ToolbarDragHandle(float width, float slotHeight, float barWidth, float barHeight, D2D1_COLOR_F color)
-        : width_(width), slotHeight_(slotHeight), barWidth_(barWidth), barHeight_(barHeight), color_(color)
-    {
-        SetWidth(width_);
-    }
-
-    SizeF Measure(const SizeF &availableSize) override
-    {
-        (void)availableSize;
-        return {width_, slotHeight_};
-    }
-
-    void Arrange(const msimeui::RectF &finalRect) override
-    {
-        bounds_ = finalRect;
-    }
-
-    void Render(msimeui::DeviceResources &deviceResources) override
-    {
-        ID2D1RenderTarget *target = deviceResources.GetRenderTarget();
-        ID2D1SolidColorBrush *brush = deviceResources.GetSolidColorBrush(color_);
-        if (!target || !brush)
-        {
-            return;
-        }
-        const float x = bounds_.x + (bounds_.width - barWidth_) * 0.5f;
-        const float y = bounds_.y + (bounds_.height - barHeight_) * 0.5f;
-        const float radius = std::max(1.0f, barWidth_ * 0.8f);
-        const auto rounded = D2D1::RoundedRect(D2D1::RectF(x, y, x + barWidth_, y + barHeight_), radius, radius);
-        target->FillRoundedRectangle(rounded, brush);
-    }
-
-    bool OnMouseDown(const POINT &point, WPARAM keyState) override
-    {
-        (void)point;
-        (void)keyState;
-        return false;
-    }
-
-    HCURSOR GetCursor() const override
-    {
-        return LoadCursor(nullptr, IDC_SIZEALL);
-    }
-
-  private:
-    float width_ = 10.0f;
-    float slotHeight_ = 35.0f;
-    float barWidth_ = 2.5f;
-    float barHeight_ = 14.0f;
-    D2D1_COLOR_F color_ = ColorFromRgb(0x8E8CD8);
-};
-
-class ToolbarDivider : public msimeui::Visual
-{
-  public:
-    ToolbarDivider(float width, float height, D2D1_COLOR_F color) : width_(width), height_(height), color_(color)
-    {
-        SetWidth(width_);
-    }
-
-    SizeF Measure(const SizeF &availableSize) override
-    {
-        (void)availableSize;
-        return {width_, height_};
-    }
-
-    void Arrange(const msimeui::RectF &finalRect) override
-    {
-        bounds_ = finalRect;
-    }
-
-    void Render(msimeui::DeviceResources &deviceResources) override
-    {
-        ID2D1RenderTarget *target = deviceResources.GetRenderTarget();
-        ID2D1SolidColorBrush *brush = deviceResources.GetSolidColorBrush(color_);
-        if (!target || !brush || bounds_.height <= 0.0f)
-        {
-            return;
-        }
-        target->FillRectangle(D2D1::RectF(bounds_.x, bounds_.y, bounds_.x + bounds_.width, bounds_.y + bounds_.height),
-                              brush);
-    }
-
-  private:
-    float width_ = 1.2f;
-    float height_ = 35.0f;
-    D2D1_COLOR_F color_ = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.15f);
-};
-
 void SendWorker(UINT type)
 {
     SendToTsfWorkerThreadViaNamedpipe(type, L"");
 }
 
-// 工具栏上的一个按钮：皮肤里的按钮键与当前状态名（见 CandidateSkinCatalog::ToolbarButtonStates），
-// 以及没有贴图时画的图标。条形模式按顺序排成一行，图片模式按皮肤给的坐标摆。
-struct ToolbarButtonSpec
-{
-    std::string key;
-    std::string state;
-    // 图标字体里的字形；为 0 时画 text。
-    wchar_t codepoint = 0;
-    std::wstring text;
-    bool underline = false;
-    ToolbarIconButton::ClickHandler click;
-};
-
-ToolbarButtonSpec GlyphSpec(std::string key, std::string state, const ToolbarIcon &icon,
-                            ToolbarIconButton::ClickHandler click)
-{
-    return {std::move(key), std::move(state), icon.codepoint, icon.fallbackText, false, std::move(click)};
-}
-
-ToolbarButtonSpec TextSpec(std::string key, std::string state, std::wstring text, bool underline,
-                           ToolbarIconButton::ClickHandler click)
-{
-    return {std::move(key), std::move(state), 0, std::move(text), underline, std::move(click)};
-}
-
-// 图标字体缺字时退回文字（见 ToolbarIcon）。
-std::shared_ptr<ToolbarIconButton> MakeToolbarButton(const ToolbarButtonSpec &spec, float width, float height)
-{
-    if (spec.codepoint != 0)
-    {
-        const msimeui::IconGlyph resolved = msimeui::ResolveIconGlyph(spec.codepoint);
-        if (resolved.family)
-        {
-            return std::make_shared<ToolbarIconButton>(resolved.codepoint, resolved.family, L"", width, height);
-        }
-    }
-    auto button = std::make_shared<ToolbarIconButton>(0, L"", spec.text, width, height);
-    button->SetUnderline(spec.underline);
-    return button;
-}
 } // namespace
 
 struct FloatingToolbarPresenter::Impl
@@ -475,10 +135,18 @@ struct FloatingToolbarPresenter::Impl
     D2D1_COLOR_F hover = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f);
     D2D1_COLOR_F divider = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.15f);
     D2D1_COLOR_F handle = ColorFromRgb(0x8E8CD8);
+    // 会议纪要 / 语音输入按钮点亮状态的底色与图标色。
+    D2D1_COLOR_F active = ColorFromRgb(0x6B69D6);
+    D2D1_COLOR_F activeIcon = ColorFromRgb(0xFFFFFF);
     float radius = 8.0f;
     float iconRadius = 6.0f;
     bool light = false;
     bool shadow = false;
+    // 会议纪要阶段与语音录音状态（由监听者投消息到 UI 线程后更新），决定按钮点亮与呼吸。
+    MeetingMinutes::Phase minutesPhase = MeetingMinutes::Phase::Idle;
+    bool voiceRecording = false;
+    // 整理阶段的呼吸动画是否在跑（kToolbarBreathTimerId 已安装）。
+    bool breathing = false;
     float cardHeightDip = 0.0f;
     float opacity = 1.0f;
     // 皮肤 candidate_window.backdrop 要亚克力或云母、系统开着透明效果时，条形工具栏的卡片下面垫一层系统材质
@@ -502,6 +170,9 @@ struct FloatingToolbarPresenter::Impl
     CandidateSkinCatalog::Package imagePackage;
     // 图片模式下摆出来的按钮：落在它们上面的点不算拖动区。
     std::vector<std::shared_ptr<ToolbarIconButton>> imageButtons;
+    // 会议纪要 / 语音输入按钮，用于气泡锚点定位（当前显示时取其屏幕矩形）。
+    std::shared_ptr<ToolbarIconButton> minutesButton;
+    std::shared_ptr<ToolbarIconButton> voiceButton;
     // v2 皮肤的动图才播放，与候选窗一致。
     bool skinAnimates = false;
     // 换了皮肤图或强制重载过，图片缓存与形状都要重读。
@@ -552,8 +223,33 @@ bool FloatingToolbarPresenter::Bind(HWND hwnd)
     impl_->window = std::make_unique<msimeui::Window>(L"metasequoiaime_windows", L"ftb", 1, 1);
     impl_->window->AdoptExistingHwnd(hwnd);
     impl_->window->SetStealFocusOnClick(false);
+    // 当前录音 / 纪要阶段，建场景前先同步，避免首帧漏了点亮态。
+    impl_->voiceRecording = VoiceInput::IsRecording();
+    impl_->minutesPhase = MeetingMinutes::CurrentPhase();
     bound_ = impl_->resources.EnsureForComposition(hwnd);
+    // 录音状态 / 纪要阶段变化时投消息到工具栏 UI 线程重建按钮。监听者在任意线程被回调，
+    // 这里读 Instance().hwnd_（随重新绑定更新），为空时 PostMessage 无害地失败。只注册一次。
+    static bool listeners_registered = false;
+    if (!listeners_registered)
+    {
+        listeners_registered = true;
+        VoiceInput::SetRecordingStateListener([](bool active) {
+            if (HWND h = FloatingToolbarPresenter::Instance().hwnd_)
+            {
+                PostMessageW(h, kMsgVoiceRecordingState, active ? 1 : 0, 0);
+            }
+        });
+        MeetingMinutes::SetPhaseListener([](MeetingMinutes::Phase phase) {
+            if (HWND h = FloatingToolbarPresenter::Instance().hwnd_)
+            {
+                PostMessageW(h, kMsgMinutesPhase, static_cast<WPARAM>(phase), 0);
+            }
+        });
+        // 气泡锚点：读工具栏布局时记下的按钮屏幕矩形快照（线程安全）。
+        ToolbarBubble::SetAnchorProvider([](ToolbarBubble::Anchor anchor) { return ReadAnchor(anchor); });
+    }
     ApplyTheme();
+    UpdateBreathingTimer();
     FTB_DIAG_LOGF(L"ftb-d2d bind hwnd={:#x} composition={}", reinterpret_cast<uintptr_t>(hwnd), bound_ ? 1 : 0);
     return bound_;
 }
@@ -636,24 +332,23 @@ void FloatingToolbarPresenter::RebuildScene()
             }));
         }
     }
-    if (items.character_set)
+    if (items.minutes)
     {
-        const bool traditional = GetConfiguredCharacterSet() == "traditional";
-        specs.push_back(GlyphSpec("character_set", traditional ? "traditional" : "simplified",
-                                  traditional ? kIconTraditional : kIconSimplified, []() {
-                                      const std::string next =
-                                          GetConfiguredCharacterSet() == "traditional" ? "simplified" : "traditional";
-                                      if (!SetConfiguredCharacterSet(next))
-                                          return;
-                                      if (next == "traditional")
-                                          ChineseConverter::PreloadInBackground();
-                                      // 组字途中切换时，候选列表由任务线程按新字形换写法。
-                                      FanyNamedPipe::EnqueueRefreshCandidatePageTask();
-                                  }));
+        const MeetingMinutes::Phase phase = impl_->minutesPhase;
+        const char *state = phase == MeetingMinutes::Phase::Recording
+                                ? "recording"
+                                : (phase == MeetingMinutes::Phase::Processing ? "processing" : "idle");
+        ToolbarButtonSpec spec = TextSpec("minutes", state, L"纪", false, []() { MeetingMinutes::Toggle(); });
+        spec.lit = phase != MeetingMinutes::Phase::Idle;
+        spec.breathing = phase == MeetingMinutes::Phase::Processing;
+        specs.push_back(std::move(spec));
     }
-    if (items.emoji)
+    if (items.voice)
     {
-        specs.push_back(GlyphSpec("emoji", "", kIconEmoji, []() { OpenEmojiPanelApplication(); }));
+        ToolbarButtonSpec spec = GlyphSpec("voice", impl_->voiceRecording ? "recording" : "idle", kIconMic,
+                                           []() { VoiceInput::ToggleRecording(); });
+        spec.lit = impl_->voiceRecording;
+        specs.push_back(std::move(spec));
     }
     if (items.screen_keyboard)
     {
@@ -665,6 +360,8 @@ void FloatingToolbarPresenter::RebuildScene()
     }
 
     impl_->imageButtons.clear();
+    impl_->minutesButton.reset();
+    impl_->voiceButton.reset();
     if (impl_->imageMode)
     {
         // 背景图铺满，按钮按 LayoutToolbarImageButtons 摆在上面（与设置页的预览同一份规则）。窗口按背景图与
@@ -689,6 +386,8 @@ void FloatingToolbarPresenter::RebuildScene()
             auto button =
                 MakeToolbarButton(*spec, static_cast<float>(slot.widthDip) * s, static_cast<float>(slot.heightDip) * s);
             button->SetColors(impl_->glyph, impl_->hover, iconRadius);
+            button->SetActiveColors(impl_->active, impl_->activeIcon, iconRadius);
+            button->SetActive(spec->lit, spec->breathing, SystemAnimationsEnabled());
             button->SetOnClick(std::move(spec->click));
             if (slot.iconSizeDip > 0.0)
             {
@@ -703,6 +402,10 @@ void FloatingToolbarPresenter::RebuildScene()
                 button->SetImage(impl_->packageRoot + string_to_wstring(slot.image));
             }
             root->AddChildAt(button, static_cast<float>(slot.xDip) * s, static_cast<float>(slot.yDip) * s);
+            if (spec->key == "minutes")
+                impl_->minutesButton = button;
+            else if (spec->key == "voice")
+                impl_->voiceButton = button;
             impl_->imageButtons.push_back(button);
         }
         impl_->card.reset();
@@ -736,7 +439,13 @@ void FloatingToolbarPresenter::RebuildScene()
     {
         auto button = MakeToolbarButton(spec, iconSize, iconSize);
         button->SetColors(impl_->glyph, impl_->hover, iconRadius);
+        button->SetActiveColors(impl_->active, impl_->activeIcon, iconRadius);
+        button->SetActive(spec.lit, spec.breathing, SystemAnimationsEnabled());
         button->SetOnClick(std::move(spec.click));
+        if (spec.key == "minutes")
+            impl_->minutesButton = button;
+        else if (spec.key == "voice")
+            impl_->voiceButton = button;
         icons->AddChild(button);
     }
 
@@ -809,6 +518,7 @@ void FloatingToolbarPresenter::ApplyTheme()
     {
         ApplyFloatingToolbarSkinOverrides(skin, *package, light);
     }
+    FinalizeToolbarActiveColors(skin);
     impl_->imageMode = package && package->toolbarMode == "image";
     impl_->skinAnimates = impl_->imageMode && package->schemaVersion >= 2;
     impl_->imagePackage = {};
@@ -864,6 +574,8 @@ void FloatingToolbarPresenter::ApplyTheme()
     impl_->hover = skin.hover;
     impl_->divider = skin.divider;
     impl_->handle = skin.handle;
+    impl_->active = skin.active;
+    impl_->activeIcon = skin.activeIcon;
     impl_->radius = skin.radius;
     impl_->iconRadius = skin.iconRadius;
     impl_->light = light;
@@ -940,6 +652,7 @@ void FloatingToolbarPresenter::RelayoutHost(FLOAT scaleOverride, const RECT *sug
         impl_->captionRect = {0.0f, card.y, limit.x + limit.width, card.height};
     }
     Present();
+    UpdateBubbleAnchors();
 }
 
 bool FloatingToolbarPresenter::HitCaptionDrag(POINT clientPoint) const
@@ -1162,6 +875,66 @@ void FloatingToolbarPresenter::StopAnimationFrames()
     }
 }
 
+void FloatingToolbarPresenter::UpdateBreathingTimer()
+{
+    if (!hwnd_ || !impl_)
+    {
+        return;
+    }
+    // 只有在「整理中」且系统开着动画效果时才呼吸；关闭动画时按钮固定约 70% 不透明，不需要重绘。
+    const bool want = impl_->minutesPhase == MeetingMinutes::Phase::Processing && SystemAnimationsEnabled();
+    if (want && !impl_->breathing)
+    {
+        impl_->breathing = true;
+        SetCoalescableTimer(hwnd_, kToolbarBreathTimerId, 40, nullptr, 4);
+    }
+    else if (!want && impl_->breathing)
+    {
+        impl_->breathing = false;
+        KillTimer(hwnd_, kToolbarBreathTimerId);
+    }
+}
+
+void FloatingToolbarPresenter::UpdateBubbleAnchors()
+{
+    BubbleAnchorSnapshot &a = Anchors();
+    std::lock_guard<std::mutex> lock(a.mutex);
+    a.minutesValid = false;
+    a.voiceValid = false;
+    if (!bound_ || !hwnd_ || !impl_ || !IsWindowVisible(hwnd_) || impl_->opacity <= 0.05f)
+    {
+        return;
+    }
+    RECT host{};
+    if (!GetWindowRect(hwnd_, &host))
+    {
+        return;
+    }
+    FLOAT scale = GetWindowScale(hwnd_);
+    if (scale <= 0.0f)
+    {
+        scale = 1.0f;
+    }
+    const auto capture = [&](const std::shared_ptr<ToolbarIconButton> &button, bool &valid, RECT &out) {
+        if (!button)
+        {
+            return;
+        }
+        const RectF b = button->GetBounds();
+        if (b.width <= 0.0f || b.height <= 0.0f)
+        {
+            return;
+        }
+        out.left = host.left + static_cast<LONG>(std::lround(b.x * scale));
+        out.top = host.top + static_cast<LONG>(std::lround(b.y * scale));
+        out.right = host.left + static_cast<LONG>(std::lround((b.x + b.width) * scale));
+        out.bottom = host.top + static_cast<LONG>(std::lround((b.y + b.height) * scale));
+        valid = true;
+    };
+    capture(impl_->minutesButton, a.minutesValid, a.minutes);
+    capture(impl_->voiceButton, a.voiceValid, a.voice);
+}
+
 void FloatingToolbarPresenter::SetOpacity(float opacity)
 {
     if (!impl_)
@@ -1183,11 +956,38 @@ bool FloatingToolbarPresenter::HandleMessage(UINT message, WPARAM wParam, LPARAM
     {
         return false;
     }
+    if (message == kMsgVoiceRecordingState)
+    {
+        impl_->voiceRecording = wParam != 0;
+        ApplyAppearance();
+        return true;
+    }
+    if (message == kMsgMinutesPhase)
+    {
+        impl_->minutesPhase = static_cast<MeetingMinutes::Phase>(wParam);
+        ApplyAppearance();
+        UpdateBreathingTimer();
+        if (impl_->minutesPhase != MeetingMinutes::Phase::Idle)
+        {
+            // 录制 / 整理期间工具栏不自动隐藏；若此前已被自动隐藏，重新显示出来当作「正在录音」指示。
+            RevealAutoHiddenFloatingToolbar(L"meeting-minutes active");
+        }
+        return true;
+    }
     switch (message)
     {
     case WM_ERASEBKGND:
         return true;
     case WM_TIMER:
+        if (wParam == kToolbarBreathTimerId)
+        {
+            // 周期性重绘让「纪」按钮底色呼吸；定时器一直开到整理结束（见 UpdateBreathingTimer）。
+            if (IsWindowVisible(hwnd_))
+            {
+                Present();
+            }
+            return true;
+        }
         if (wParam != kToolbarAnimationTimerId)
         {
             return false;

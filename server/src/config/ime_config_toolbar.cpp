@@ -78,10 +78,10 @@ bool SetConfiguredFloatingToolbarItemEnabled(const std::string &item, bool enabl
         target = &g_floating_toolbar_items.fullwidth;
     else if (item == "punctuation")
         target = &g_floating_toolbar_items.punctuation;
-    else if (item == "character_set")
-        target = &g_floating_toolbar_items.character_set;
-    else if (item == "emoji")
-        target = &g_floating_toolbar_items.emoji;
+    else if (item == "minutes")
+        target = &g_floating_toolbar_items.minutes;
+    else if (item == "voice")
+        target = &g_floating_toolbar_items.voice;
     else if (item == "screen_keyboard")
         target = &g_floating_toolbar_items.screen_keyboard;
     else if (item == "settings")

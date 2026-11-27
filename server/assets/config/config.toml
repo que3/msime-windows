@@ -25,8 +25,8 @@ caret_state_indicator_position = "top-left"
 # 悬浮工具栏组件（中英文切换始终显示）
 floating_toolbar_fullwidth = true
 floating_toolbar_punctuation = true
-floating_toolbar_character_set = true
-floating_toolbar_emoji = true
+floating_toolbar_minutes = true
+floating_toolbar_voice = true
 floating_toolbar_screen_keyboard = false
 floating_toolbar_settings = true
 # 悬浮工具栏用户缩放（相对系统 DPI），可选：0.75 / 1.0 / 1.25 / 1.5

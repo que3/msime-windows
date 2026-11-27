@@ -44,6 +44,10 @@ class FloatingToolbarPresenter
     // Animated skin images: one timer per frame while the toolbar is on screen.
     void ScheduleAnimationFrame();
     void StopAnimationFrames();
+    // 整理阶段「纪」按钮缓慢呼吸：按是否在整理态、以及系统动画开关，启停重绘定时器。
+    void UpdateBreathingTimer();
+    // 记下「纪」「麦」按钮当前屏幕矩形（供气泡锚点用），工具栏不可见时标记为无效。
+    void UpdateBubbleAnchors();
 
     struct Impl;
     std::unique_ptr<Impl> impl_;
