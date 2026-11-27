@@ -153,6 +153,14 @@ void SendFocusSessionReady(const PipeClientActivation &activation)
     // endpoint used for candidate commits. The activation request id is a TSF
     // focus token and is echoed verbatim; unlike the Server-only epoch, it lets
     // TSF reject a buffered marker from an older focus session.
+    //
+    // 这颗包就是 DLL 在焦点切换后放行延后按键的那条「闸门」（见 windows 侧
+    // _HasDeferredKeyBarrier / FocusSessionReady）。切窗后头一两个字母慢或不进输入法时，
+    // 这行时间戳与 TSF 诊断日志里的 deferred-key-queue / 握手事件对照，就能把「Server 回应晚」
+    // 和「DLL 自己放行给了应用」分清楚。只在 [general] diagnostic_log 开着时写，走的是读包的
+    // 主管道线程，和候选渲染不在一条线程上，正常输入不受影响。
+    CAND_DIAG_LOGF(L"focus-session-ready sent client={} epoch={} focus_token={}", activation.client_id,
+                   activation.epoch, activation.focus_token);
     SendToTsfWorkerThreadClientViaNamedpipe(activation.client_id, activation.epoch,
                                             Global::DataFromServerMsgTypeToTsfWorkerThread::FocusSessionReady,
                                             std::to_wstring(activation.focus_token));
