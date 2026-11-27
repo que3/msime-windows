@@ -120,6 +120,7 @@ VisualPtr BuildScreenKeyboardPage(PageContext &context);
 VisualPtr BuildHandwritingPage(PageContext &context);
 VisualPtr BuildToolsPage(PageContext &context);
 VisualPtr BuildAiPage(PageContext &context);
+VisualPtr BuildAiServicePage(PageContext &context);
 VisualPtr BuildFloatingToolbarPage(PageContext &context);
 VisualPtr BuildStatsPage(PageContext &context);
 VisualPtr BuildAdvancedPage(PageContext &context);

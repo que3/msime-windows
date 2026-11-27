@@ -47,40 +47,6 @@ constexpr std::string_view kCasualPrompt =
 
 只输出整理后的文本。)PROMPT";
 
-std::string Lower(std::string_view value)
-{
-    std::string result(value);
-    for (char &ch : result)
-    {
-        if (ch >= 'A' && ch <= 'Z')
-            ch = static_cast<char>(ch - 'A' + 'a');
-    }
-    return result;
-}
-
-std::string Trimmed(std::string_view value)
-{
-    const auto is_space = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; };
-    while (!value.empty() && is_space(value.front()))
-        value.remove_prefix(1);
-    while (!value.empty() && is_space(value.back()))
-        value.remove_suffix(1);
-    return std::string(value);
-}
-
-std::string Lookup(const std::map<std::string, std::string> &values, const std::string &provider)
-{
-    const auto found = values.find(provider);
-    return found == values.end() ? std::string() : Trimmed(found->second);
-}
-
-std::string SlotKey(std::string_view prefix, std::string_view provider)
-{
-    const std::string id = Lower(provider);
-    if (!ChatProtocol::IsKnownProvider(id))
-        return {};
-    return std::string(prefix) + id;
-}
 } // namespace
 
 bool IsPlaceholderToken(std::string_view token)
@@ -178,48 +144,6 @@ bool IsCustomHotkeyMode(HotkeyMode mode)
     return mode == HotkeyMode::CustomToggle || mode == HotkeyMode::CustomHold;
 }
 
-const std::vector<std::string_view> &PolishProviders()
-{
-    static const std::vector<std::string_view> kProviders{ChatProtocol::kProviderOpenAi, ChatProtocol::kProviderClaude};
-    return kProviders;
-}
-
-std::string NormalizePolishProvider(std::string_view provider)
-{
-    return ChatProtocol::NormalizeProvider(Lower(Trimmed(provider)));
-}
-
-std::string PolishEndpointKey(std::string_view provider)
-{
-    return SlotKey("polish_endpoint_", provider);
-}
-
-std::string PolishModelKey(std::string_view provider)
-{
-    return SlotKey("polish_model_", provider);
-}
-
-std::string PolishTokenKey(std::string_view provider)
-{
-    return SlotKey("polish_token_", provider);
-}
-
-PolishSlot ResolvePolishSlot(const VoiceInputConfig &config)
-{
-    PolishSlot slot;
-    slot.provider = NormalizePolishProvider(config.polish_provider);
-    slot.kind = ChatProtocol::KindOfProvider(slot.provider);
-    slot.endpoint = ChatProtocol::NormalizeEndpoint(slot.kind, Lookup(config.polish_endpoints, slot.provider));
-    slot.model = Lookup(config.polish_models, slot.provider);
-    slot.token = UsableToken(Lookup(config.polish_tokens, slot.provider));
-    return slot;
-}
-
-bool IsPolishSlotUsable(const PolishSlot &slot)
-{
-    return !slot.endpoint.empty() && !slot.model.empty();
-}
-
 const std::vector<PolishPromptPreset> &BuiltinPolishPromptPresets()
 {
     static const std::vector<PolishPromptPreset> presets = {
@@ -286,13 +210,14 @@ int PolishMaxTokens(std::string_view asr_text)
     return static_cast<int>(budget < kCeiling ? budget : kCeiling);
 }
 
-std::string BuildPolishRequestBody(const PolishSlot &slot, const VoiceInputConfig &config, const std::string &asr_text)
+std::string BuildPolishRequestBody(ChatProtocol::Kind kind, const std::string &model, const VoiceInputConfig &config,
+                                   const std::string &asr_text)
 {
     ChatProtocol::Request request;
-    request.model = slot.model;
+    request.model = model;
     request.system = ResolvePolishSystemPrompt(config);
     request.user = WrapAsrUserMessage(asr_text);
     request.max_tokens = PolishMaxTokens(asr_text);
-    return ChatProtocol::BuildBody(slot.kind, request);
+    return ChatProtocol::BuildBody(kind, request);
 }
 } // namespace VoiceInput
