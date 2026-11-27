@@ -538,8 +538,28 @@ void DownloadThread(const ModelEntry *model)
     long long done = 0;
     for (const Task &task : tasks)
     {
-        const fs::path part = DownloadDirectory() / (std::string(task.file->name) + ".part");
         std::string error;
+        // 组件的压缩包 / 文件已经放在模型目录里（用户自己拷进来、或装第一个模型时随手放的）：校验通过就
+        // 直接从本地装，不走网络。坏了（大小对但哈希不对）再退回下载。
+        const fs::path local = local_asr::InstalledArchiveFile(*task.file);
+        if (!local.empty())
+        {
+            Handle file(OpenLocked(local));
+            if (file.valid() && Matches(file.get(), task.file->size, task.file->sha256))
+            {
+                SetState(State::Extracting, 0);
+                if (Install(task, file.get(), true, error))
+                {
+                    done += task.file->size;
+                    continue;
+                }
+                std::error_code cleanup;
+                fs::remove_all(DownloadDirectory(), cleanup);
+                Finish(id, error.empty() ? "安装失败" : error);
+                return;
+            }
+        }
+        const fs::path part = DownloadDirectory() / (std::string(task.file->name) + ".part");
         SetState(State::Downloading, static_cast<int>(done * 100 / total));
         const bool downloaded = DownloadFile(
             *task.file, part,
@@ -684,12 +704,46 @@ std::map<std::string, ModelStatus> GetStatuses()
             status.state = "ready";
             status.progress = 100;
         }
+        else if (!local_asr::InstalledModelArchiveFile(model).empty())
+        {
+            // 没解压的压缩包就放在模型目录里：显示「已找到压缩包」，给一个「安装」按钮走导入 / 解压流程。
+            status.state = "archive";
+        }
         else
         {
             status.state = "absent";
             status.detail = MissingDetail(model);
         }
         statuses[model.id] = std::move(status);
+    }
+
+    // 用户自己放进目录的自定义模型（custom:<目录名>）。每次看磁盘：目录增删，列表跟着变。
+    for (const local_asr::ModelEntry *custom : local_asr::DiscoverCustomModels())
+    {
+        ModelStatus status;
+        status.model_installed = local_asr::ModelFilesInstalled(*custom);
+        if (const auto found = errors.find(custom->id); found != errors.end())
+        {
+            status.state = "error";
+            status.error = found->second;
+        }
+        else if (local_asr::HasLoadCrashMarker(*custom))
+        {
+            // 上次加载它导致进程异常退出：不再自动加载，设置页提示用户处理。
+            status.state = "crashed";
+        }
+        else if (local_asr::ModelReady(*custom))
+        {
+            status.state = "ready";
+            status.progress = 100;
+        }
+        else
+        {
+            // 模型文件在，但共用的运行库 / 断句模型还没装：先下载一个内置模型把它们带上。
+            status.state = "absent";
+            status.detail = MissingDetail(*custom);
+        }
+        statuses[custom->id] = std::move(status);
     }
     return statuses;
 }

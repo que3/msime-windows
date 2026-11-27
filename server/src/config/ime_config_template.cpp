@@ -342,8 +342,10 @@ LegacyVoiceMigration LegacyVoiceInputMigration(const std::map<std::string, std::
             if (on && chosen.empty())
                 chosen = hotkey.mode;
         }
-        if (any_present)
-            set("hotkey_mode", EscapeTomlBasicString(chosen.empty() ? std::string("ralt") : chosen));
+        // 四个全关的旧配置没有对应的新取值：不写 hotkey_mode，让模板默认（新出厂的鼠标中键单击）补上，
+        // 与「完全没有这些旧键」的全新配置一致，不再凭空落到 ralt。
+        if (any_present && !chosen.empty())
+            set("hotkey_mode", EscapeTomlBasicString(chosen));
     }
 
     // 润色：旧版只有一个 polish_endpoint / polish_model，Token 按旧服务商分槽。非空的 polish_endpoint

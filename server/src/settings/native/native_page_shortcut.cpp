@@ -1,10 +1,13 @@
 #include "settings/native/native_settings_pages.h"
 
+#include "voice-input/voice_hotkey_chord.h"
+
 #include "msimeui/DeviceResources.h"
 #include "msimeui/Window.h"
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <regex>
 
 // partials/shortcut.html + modules/shortcut.ts + modules/shortcut-recorder.ts +
@@ -1009,6 +1012,350 @@ bool ParseMetadata(const Json &value, ShortcutMetadata &out)
     }
     return true;
 }
+
+// ---------------------------------------------------------------------------------
+// 语音输入分区（从语音页挪过来的「录音快捷键」整块 + 两种自定义触发方式与录键框）
+// ---------------------------------------------------------------------------------
+
+// 触发方式，顺序与 VoiceInput::HotkeyModeIds() 一致。
+struct VoiceHotkeyChoice
+{
+    const char *id;
+    const wchar_t *label;
+};
+constexpr VoiceHotkeyChoice kVoiceHotkeyChoices[] = {
+    {"ralt", L"长按右 Alt，松开结束"},
+    {"ctrl_f9", L"按 Ctrl + F9 开始，再按一次结束"},
+    {"ctrl_win", L"长按 Ctrl + Win，松开结束"},
+    {"rctrl_ralt", L"长按右 Ctrl + 右 Alt，松开结束"},
+    {"mouse_middle_toggle", L"单击鼠标中键开始，再单击结束"},
+    {"mouse_middle_hold", L"按住鼠标中键，松开结束"},
+    {"custom_toggle", L"按一下自定义快捷键开始，再按一下结束"},
+    {"custom_hold", L"按住自定义快捷键录音，松开结束"},
+};
+
+bool IsCustomVoiceMode(const std::string &mode)
+{
+    return mode == "custom_toggle" || mode == "custom_hold";
+}
+
+bool IsModifierVk(WPARAM vk)
+{
+    switch (vk)
+    {
+    case VK_CONTROL:
+    case VK_LCONTROL:
+    case VK_RCONTROL:
+    case VK_SHIFT:
+    case VK_LSHIFT:
+    case VK_RSHIFT:
+    case VK_MENU:
+    case VK_LMENU:
+    case VK_RMENU:
+    case VK_LWIN:
+    case VK_RWIN:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// 语音分区的状态单例（与 RecorderState 同一套做法：页面重建时清零）。
+struct VoiceHotkeyState
+{
+    PageContext *context = nullptr;
+    RadioGroup modeGroup;
+    std::shared_ptr<Hideable> recorderBox; // 只有自定义方式才显示录键框
+    std::shared_ptr<RecordButton> record;
+    std::shared_ptr<ActionButton> clear;
+    std::shared_ptr<Label> status;
+    std::shared_ptr<Hideable> statusBox;
+    std::shared_ptr<Label> unsetWarn;
+    std::shared_ptr<Hideable> unsetBox;
+    std::string mode = "mouse_middle_toggle";
+    std::string chord; // 当前 voice_input.hotkey_custom
+    std::vector<VoiceHotkeyChord::Reserved> reserved;
+    bool recording = false;
+    int localWrites = 0;
+};
+
+VoiceHotkeyState &VoiceHotkey()
+{
+    static VoiceHotkeyState state;
+    return state;
+}
+
+void VoiceHotkeyWrite(const std::string &path, Json value)
+{
+    VoiceHotkeyState &s = VoiceHotkey();
+    ++s.localWrites;
+    s.context->model.Update(path, std::move(value));
+    --s.localWrites;
+}
+
+void VoiceHotkeySetStatus(const std::wstring &message)
+{
+    VoiceHotkeyState &s = VoiceHotkey();
+    s.status->SetText(message);
+    s.statusBox->SetVisible(!message.empty());
+    s.status->InvalidateMeasure();
+}
+
+// 录键框上显示的文字：录制中 / 已设 / 未设。
+void VoiceHotkeyRefreshButton()
+{
+    VoiceHotkeyState &s = VoiceHotkey();
+    if (s.recording)
+    {
+        s.record->SetText(L"请按下快捷键…");
+        return;
+    }
+    const std::wstring label = VoiceHotkeyChord::DisplayLabel(s.chord);
+    s.record->SetText(label.empty() ? L"点此录制快捷键" : label);
+}
+
+// 自定义方式选中、却还没录快捷键时，明确提示「还没有设置快捷键」。
+void VoiceHotkeyRefreshUnset()
+{
+    VoiceHotkeyState &s = VoiceHotkey();
+    const bool show = IsCustomVoiceMode(s.mode) && s.chord.empty() && !s.recording;
+    s.unsetBox->SetVisible(show);
+}
+
+void VoiceHotkeyFinishRecording(const std::wstring &message = {})
+{
+    VoiceHotkeyState &s = VoiceHotkey();
+    s.recording = false;
+    VoiceHotkeyRefreshButton();
+    VoiceHotkeySetStatus(message);
+    VoiceHotkeyRefreshUnset();
+}
+
+void VoiceHotkeySaveChord(const std::string &canonical)
+{
+    VoiceHotkeyState &s = VoiceHotkey();
+    s.chord = canonical;
+    VoiceHotkeyWrite("voice_input.hotkey_custom", canonical);
+}
+
+bool VoiceHotkeyOnKey(WPARAM vk, LPARAM lparam)
+{
+    VoiceHotkeyState &s = VoiceHotkey();
+    if (!s.recording)
+        return false;
+    if (vk == VK_TAB)
+    {
+        // Tab 离开录键框，结束录制（不改已有快捷键）。
+        VoiceHotkeyFinishRecording();
+        return false;
+    }
+    if (vk == VK_ESCAPE)
+    {
+        VoiceHotkeyFinishRecording();
+        return true;
+    }
+    if (IsModifierVk(vk))
+        return true; // 还在按修饰键，等主键
+    if ((lparam & (1 << 30)) != 0)
+        return true; // 自动重复
+    unsigned mods = 0;
+    if (GetKeyState(VK_CONTROL) & 0x8000)
+        mods |= VoiceHotkeyChord::Ctrl;
+    if (GetKeyState(VK_MENU) & 0x8000)
+        mods |= VoiceHotkeyChord::Alt;
+    if (GetKeyState(VK_SHIFT) & 0x8000)
+        mods |= VoiceHotkeyChord::Shift;
+    if (((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0)
+        mods |= VoiceHotkeyChord::Win;
+    const std::string code = VoiceHotkeyChord::CodeOf(static_cast<unsigned>(vk));
+    if (code.empty())
+    {
+        VoiceHotkeySetStatus(L"这个键不能作为快捷键，换一个试试。");
+        return true;
+    }
+    const std::optional<VoiceHotkeyChord::Chord> chord = VoiceHotkeyChord::FromCode(code, mods);
+    if (!chord)
+    {
+        VoiceHotkeySetStatus(L"这个键不能作为快捷键，换一个试试。");
+        return true;
+    }
+    const std::string canonical = VoiceHotkeyChord::Format(*chord);
+    const VoiceHotkeyChord::Validation validation = VoiceHotkeyChord::Validate(canonical, s.reserved);
+    if (!validation.ok)
+    {
+        // 继续处于录制状态，让用户直接再按一个别的组合。
+        VoiceHotkeySetStatus(validation.reason);
+        return true;
+    }
+    VoiceHotkeySaveChord(canonical);
+    VoiceHotkeyFinishRecording(L"已设为 " + VoiceHotkeyChord::DisplayLabel(canonical) + L"。");
+    return true;
+}
+
+void VoiceHotkeyStartRecording()
+{
+    VoiceHotkeyState &s = VoiceHotkey();
+    if (s.recording)
+    {
+        VoiceHotkeyFinishRecording();
+        return;
+    }
+    s.recording = true;
+    VoiceHotkeyRefreshButton();
+    VoiceHotkeySetStatus(L"按下要用的组合键：Ctrl / Alt / Shift / Win 加一个键，或单独的 F1–F24；Esc 取消，Tab 离开。");
+    VoiceHotkeyRefreshUnset();
+}
+
+// 按当前快照刷新：单选值、录键框是否显示、已录的快捷键、冲突名单。
+void VoiceHotkeySync()
+{
+    VoiceHotkeyState &s = VoiceHotkey();
+    if (s.localWrites > 0)
+        return;
+    const SettingsModel &model = s.context->model;
+    s.mode = model.GetString("voice_input.hotkey_mode", "mouse_middle_toggle");
+    s.chord = model.GetString("voice_input.hotkey_custom");
+    s.modeGroup.SetValue(s.mode);
+    s.recorderBox->SetVisible(IsCustomVoiceMode(s.mode));
+    if (!s.recording)
+        VoiceHotkeyRefreshButton();
+
+    // 冲突名单：输入法自己已占用的快捷键。先取「输入状态切换」那几条用户可改的（含系统保留的 Ctrl+Space
+    // 等），再补上语音预设与几个固定的全局快捷键。全部规范化成统一的串形式再比对。
+    s.reserved.clear();
+    const auto addCanonical = [&s](const std::string &binding, const std::wstring &label) {
+        if (const std::optional<VoiceHotkeyChord::Chord> chord = VoiceHotkeyChord::Parse(binding);
+            chord && !chord->empty())
+            s.reserved.push_back({VoiceHotkeyChord::Format(*chord), label});
+    };
+    const auto addCode = [&s](const char *code, unsigned mods, const wchar_t *label) {
+        if (const std::optional<VoiceHotkeyChord::Chord> chord = VoiceHotkeyChord::FromCode(code, mods))
+            s.reserved.push_back({VoiceHotkeyChord::Format(*chord), label});
+    };
+    if (const Json *value = model.Find("keybindings.input_state_shortcuts"); value)
+    {
+        ShortcutMetadata metadata;
+        if (ParseMetadata(*value, metadata))
+        {
+            for (const ShortcutRule &rule : metadata.reserved)
+                addCanonical(rule.binding, rule.label.empty() ? L"系统快捷键" : rule.label);
+            for (const ShortcutAction &action : metadata.actions)
+                addCanonical(action.binding, action.label.empty() ? L"输入法快捷键" : action.label);
+        }
+    }
+    using namespace VoiceHotkeyChord;
+    addCode("F9", Ctrl, L"语音录音（预设）");
+    addCode("KeyE", Ctrl | Shift, L"切换英文候选模式");
+    addCode("KeyF", Ctrl | Shift, L"简繁切换");
+    addCode("Period", Ctrl, L"中英文标点切换");
+    addCode("KeyK", Ctrl | Shift | Win, L"打开屏幕键盘");
+    addCode("KeyC", Ctrl | Shift | Alt, L"清除引擎缓存");
+    addCode("KeyR", Ctrl | Shift | Alt, L"重启输入法服务");
+    addCode("KeyT", Ctrl | Shift | Alt, L"退出输入法服务");
+    for (char digit = '1'; digit <= '8'; ++digit)
+    {
+        const std::string code = std::string("Digit") + digit;
+        addCode(code.c_str(), Ctrl | Shift | Alt, L"删除候选项");
+    }
+    VoiceHotkeyRefreshUnset();
+}
+
+VisualPtr BuildVoiceHotkeySection(PageContext &context)
+{
+    VoiceHotkeyState &state = VoiceHotkey();
+    state = VoiceHotkeyState{};
+    state.context = &context;
+
+    auto column = std::make_shared<Column>(0.0f);
+    column->Add(Heading(L"语音输入", L"录音触发方式、空格锁定、自定义快捷键", std::make_shared<Badge>(L"语音")));
+
+    // 单选触发方式。
+    auto options = std::make_shared<Column>(0.0f);
+    options->SetPadding({24.0f, 0.0f, 24.0f, 4.0f});
+    options->SetMargin({0.0f, 2.0f, 0.0f, 0.0f});
+    for (size_t i = 0; i < std::size(kVoiceHotkeyChoices); ++i)
+    {
+        if (i > 0)
+            options->Add(std::make_shared<Divider>(Divider::Kind::Option));
+        auto option = state.modeGroup.Add(kVoiceHotkeyChoices[i].label, kVoiceHotkeyChoices[i].id);
+        option->SetInnerPadding({0.0f, 6.0f, 0.0f, 6.0f});
+        IndexSettingTitle(std::make_shared<Label>(kVoiceHotkeyChoices[i].label, Font(kFontBody)),
+                          kVoiceHotkeyChoices[i].label);
+        options->Add(option);
+    }
+    state.modeGroup.SetValue("mouse_middle_toggle");
+    state.modeGroup.SetOnChanged([&context](const std::string &value) {
+        VoiceHotkeyState &s = VoiceHotkey();
+        s.mode = value;
+        VoiceHotkeyWrite("voice_input.hotkey_mode", value);
+        s.recorderBox->SetVisible(IsCustomVoiceMode(value));
+        if (s.recording)
+            VoiceHotkeyFinishRecording();
+        VoiceHotkeyRefreshUnset();
+    });
+    column->Add(options);
+
+    // 录键框（只在自定义方式下显示）。
+    state.record = std::make_shared<RecordButton>(L"点此录制快捷键");
+    state.record->SetOnClick([]() { VoiceHotkeyStartRecording(); });
+    state.record->SetOnKey([](WPARAM key, LPARAM lParam) { return VoiceHotkeyOnKey(key, lParam); });
+    state.record->SetOnBlur([]() {
+        if (VoiceHotkey().recording)
+            VoiceHotkeyFinishRecording();
+    });
+    state.clear = std::make_shared<ActionButton>(L"清空");
+    state.clear->SetOnClick([]() {
+        VoiceHotkeySaveChord("");
+        VoiceHotkeyFinishRecording();
+    });
+    auto recorderButtons = std::make_shared<Row>(6.0f);
+    recorderButtons->SetWrap(true, 6.0f);
+    recorderButtons->SetAlign(Row::Align::Start);
+    recorderButtons->Add(state.record);
+    recorderButtons->Add(state.clear);
+    state.status =
+        std::make_shared<Label>(L"", Font(kFontCaption, DWRITE_FONT_WEIGHT_NORMAL, 0.0f, true), TextRole::Muted);
+    state.statusBox = std::make_shared<Hideable>(state.status, false);
+    state.statusBox->SetMargin({0.0f, 6.0f, 0.0f, 0.0f});
+    state.unsetWarn =
+        std::make_shared<Label>(L"还没有设置快捷键：请点上面的「录制」录入一个，否则这种方式不会生效。",
+                                Font(kFontCaption, DWRITE_FONT_WEIGHT_NORMAL, 0.0f, true), TextRole::Danger);
+    state.unsetBox = std::make_shared<Hideable>(state.unsetWarn, false);
+    state.unsetBox->SetMargin({0.0f, 6.0f, 0.0f, 0.0f});
+    auto recorder = std::make_shared<Column>(0.0f);
+    recorder->SetPadding({24.0f, 10.0f, 24.0f, 0.0f});
+    recorder->Add(std::make_shared<Label>(L"自定义快捷键", Font(kFontCaption, DWRITE_FONT_WEIGHT_SEMI_BOLD),
+                                          TextRole::Secondary));
+    auto recorderHint =
+        MakeDescription(L"至少一个修饰键（Ctrl / Alt / Shift / Win）加一个主键，或者单独的功能键 F1–F24；"
+                        L"不能用单独的字母、数字、空格、回车、退格、Tab、Esc，也不能和输入法已有的快捷键冲突。");
+    recorderHint->SetMargin({0.0f, 2.0f, 0.0f, 8.0f});
+    recorder->Add(recorderHint);
+    recorder->Add(recorderButtons);
+    recorder->Add(state.statusBox);
+    recorder->Add(state.unsetBox);
+    state.recorderBox = std::make_shared<Hideable>(recorder, false);
+    column->Add(state.recorderBox);
+
+    // 空格锁定 + Esc 说明。
+    auto divider = std::make_shared<Divider>(Divider::Kind::Option);
+    divider->SetMargin({0.0f, 8.0f, 0.0f, 4.0f});
+    column->Add(divider);
+    auto lockRow = std::make_shared<Column>(0.0f);
+    lockRow->SetPadding({24.0f, 0.0f, 24.0f, 4.0f});
+    lockRow->Add(BindCheck(context, L"录音时按空格锁定", "voice_input.hotkey_hold_space_lock"));
+    column->Add(lockRow);
+    auto lockNote = MakeDescription(L"只对「长按」「按住」类方式有效（含自定义的按住方式）："
+                                    L"锁定后松手不会停止，再按一次快捷键才结束。");
+    lockNote->SetMargin({24.0f, -2.0f, 24.0f, 0.0f});
+    column->Add(lockNote);
+    auto escapeNote = MakeDescription(L"录音中按 Esc 取消本次录音。");
+    escapeNote->SetMargin({24.0f, 8.0f, 24.0f, 2.0f});
+    column->Add(escapeNote);
+
+    context.OnConfig([]() { VoiceHotkeySync(); });
+    return std::make_shared<FlatSection>(column);
+}
 } // namespace
 
 VisualPtr BuildShortcutPage(PageContext &context)
@@ -1100,6 +1447,9 @@ VisualPtr BuildShortcutPage(PageContext &context)
             }
         });
     }
+
+    // 语音输入（从语音页挪过来的录音快捷键整块 + 自定义快捷键）
+    page.AddRaw(BuildVoiceHotkeySection(context), 18.0f);
 
     // 提交
     {

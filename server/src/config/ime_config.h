@@ -20,7 +20,10 @@ struct VoiceInputConfig
     // 录音触发方式，单选：ralt | ctrl_f9 | ctrl_win | rctrl_ralt | mouse_middle_toggle | mouse_middle_hold
     // （voice-input/voice_providers.h 的 HotkeyMode）。所有方式下录音中按 Esc 取消本次录音。
     std::string hotkey_mode = "mouse_middle_toggle";
-    // 长按类方式（ralt / ctrl_win / rctrl_ralt / mouse_middle_hold）录音时按空格锁定，松手不停止。
+    // 自定义触发方式（custom_toggle / custom_hold）用的快捷键，串格式见 voice-input/voice_hotkey_chord.h
+    // （如 "Ctrl+Shift+KeyK"、"F13"）。空 = 还没设置，后台不安装无效的监听、也不会从空快捷键开始录音。
+    std::string hotkey_custom;
+    // 长按类方式（ralt / ctrl_win / rctrl_ralt / mouse_middle_hold / custom_hold）录音时按空格锁定，松手不停止。
     bool hotkey_hold_space_lock = true;
     // 语音识别只在本机做。使用的本地模型 id（voice-input/local_asr_catalog.h）；空 = 未选择。
     std::string local_asr_model = "x-asr-zh-en-streaming";

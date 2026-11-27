@@ -23,6 +23,7 @@
 #include "engine/contracts/input_state_shortcuts.h"
 #include "statistics/stats_store.h"
 #include "voice-input/local_asr_catalog.h"
+#include "voice-input/voice_hotkey_chord.h"
 #include "voice-input/voice_providers.h"
 #include "ai/ai_assistant_settings.h"
 #include "ai/chat_protocol.h"
@@ -881,6 +882,10 @@ bool LoadImeConfig()
         voice.hotkey_mode = tbl["voice_input"]["hotkey_mode"].value_or(std::string(VoiceInput::kDefaultHotkeyMode));
         if (!VoiceInput::IsValidHotkeyMode(voice.hotkey_mode))
             voice.hotkey_mode = std::string(VoiceInput::kDefaultHotkeyMode);
+        // 自定义快捷键：存不下来的畸形串当成「没设」，不让钩子按一个解析不出来的串去匹配。
+        voice.hotkey_custom = tbl["voice_input"]["hotkey_custom"].value_or(std::string());
+        if (!voice.hotkey_custom.empty() && !VoiceHotkeyChord::Parse(voice.hotkey_custom).has_value())
+            voice.hotkey_custom.clear();
         voice.hotkey_hold_space_lock = tbl["voice_input"]["hotkey_hold_space_lock"].value_or(true);
         voice.local_asr_model = tbl["voice_input"]["local_asr_model"].value_or(std::string("x-asr-zh-en-streaming"));
         voice.local_asr_model_dir =

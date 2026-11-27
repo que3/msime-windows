@@ -884,9 +884,11 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
                         FormatEndHelpcodeTriggersWorkerPayload());
                 }
                 const VoiceInputConfig &voice_input = GetConfiguredVoiceInput();
-                // 装哪些低级钩子只取决于总开关和触发方式；其余语音配置每次录音时现读。
+                // 装哪些低级钩子取决于总开关、触发方式，以及自定义方式下所用的快捷键串（换了组合键要让钩子
+                // 重新解析并匹配新的键）；其余语音配置每次录音时现读。
                 if (previous_voice_input.enabled != voice_input.enabled ||
-                    previous_voice_input.hotkey_mode != voice_input.hotkey_mode)
+                    previous_voice_input.hotkey_mode != voice_input.hotkey_mode ||
+                    previous_voice_input.hotkey_custom != voice_input.hotkey_custom)
                 {
                     VoiceInput::RefreshInputHooks();
                 }
