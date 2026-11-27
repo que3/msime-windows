@@ -23,7 +23,7 @@ bool SetConfiguredVoiceInputString(const std::string &key, const std::string &va
         return false;
     if (key == "language" && value != "zh-cn" && value != "en" && value != "auto")
         return false;
-    if (key == "commit_mode" && value != "tsf" && value != "sendinput" && value != "ctrl_v")
+    if (key == "commit_mode" && value != "tsf" && value != "sendinput" && value != "ctrl_v" && value != "live")
         return false;
     if (key == "polish_prompt_id" && !VoiceInput::IsValidPolishPromptId(value))
         return false;

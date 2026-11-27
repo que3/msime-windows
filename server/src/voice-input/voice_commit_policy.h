@@ -47,8 +47,13 @@ struct VoiceCommitContext
     bool same_target = false;
     // Inline preedit streaming was enabled for this session.
     bool stream_inline_this_session = false;
-    // The final target still is the inline composition owner (SameTarget of the
-    // start-time owner and the final target). Meaningless when streaming is off.
+    // The final target still is the inline composition owner (SameCompositionOwner
+    // of the start-time owner and the final target: same window / route / UIA
+    // runtime id, ignoring the focus generation that a Win+. round-trip or a
+    // Chromium accessibility warm-up bumps while the DLL keeps the composition).
+    // The live route is still re-checked separately via has_bound_route, so
+    // ignoring the focus generation here never relaxes safety. Meaningless when
+    // streaming is off.
     bool inline_owner_matches = false;
     // The final target carries a bound TSF route that is still current at this
     // moment. Only relevant for Tsf-mode commit; SendInput/cut modes ignore it.

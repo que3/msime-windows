@@ -920,7 +920,8 @@ bool LoadImeConfig()
         voice.mute_system_audio = tbl["voice_input"]["mute_system_audio"].value_or(false);
         voice.stream_inline_preedit = tbl["voice_input"]["stream_inline_preedit"].value_or(false);
         voice.commit_mode = tbl["voice_input"]["commit_mode"].value_or(std::string("tsf"));
-        if (voice.commit_mode != "tsf" && voice.commit_mode != "sendinput" && voice.commit_mode != "ctrl_v")
+        if (voice.commit_mode != "tsf" && voice.commit_mode != "sendinput" && voice.commit_mode != "ctrl_v" &&
+            voice.commit_mode != "live")
         {
             voice.commit_mode = "tsf";
         }

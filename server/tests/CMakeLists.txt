@@ -67,6 +67,15 @@ target_compile_features(test_voice_corrections PRIVATE cxx_std_17)
 target_compile_definitions(test_voice_corrections PRIVATE NOMINMAX UNICODE _UNICODE)
 add_test(NAME voice_corrections COMMAND test_voice_corrections)
 
+# 边说边打字的增量打字规划（纯头文件，无依赖）。
+add_executable(test_voice_live_typing
+    portable/main.cpp
+    src/test_voice_live_typing.cpp)
+target_include_directories(test_voice_live_typing PRIVATE "${CMAKE_SOURCE_DIR}" ../src "${MSIME_REPO_ROOT}")
+target_compile_features(test_voice_live_typing PRIVATE cxx_std_17)
+target_compile_definitions(test_voice_live_typing PRIVATE NOMINMAX UNICODE _UNICODE)
+add_test(NAME voice_live_typing COMMAND test_voice_live_typing)
+
 # 本地语音模型安装器：网络会话换成总是失败的桩，覆盖导入识别、错误态与删除；解压用系统 tar.exe。
 add_executable(test_local_asr_download src/test_local_asr_download.cpp ../src/settings/local_asr_download.cpp)
 target_include_directories(test_local_asr_download PRIVATE ../src "${MSIME_REPO_ROOT}")

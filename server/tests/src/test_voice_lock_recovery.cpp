@@ -225,7 +225,7 @@ std::wstring OverlayTranscript()
 
 // The partial-result callback of the streaming session that is currently alive.
 // Guarded by g_asr_mutex.
-std::function<void(const std::string &)> g_partial_callback;
+std::function<void(const std::string &, const std::string &)> g_partial_callback;
 const void *g_partial_owner = nullptr;
 
 void SetAsrText(const std::string &text)
@@ -244,14 +244,15 @@ std::string AsrText()
 // worker thread would.
 bool EmitPartial(const std::string &text)
 {
-    std::function<void(const std::string &)> callback;
+    std::function<void(const std::string &, const std::string &)> callback;
     {
         std::lock_guard<std::mutex> lock(g_asr_mutex);
         callback = g_partial_callback;
     }
     if (!callback)
         return false;
-    callback(text);
+    // 测试替身里把「整段」和「已定稿」当作同一串：这些用例不验证增量打字，只验证会话与锁的时序。
+    callback(text, text);
     return true;
 }
 
@@ -259,6 +260,8 @@ bool EmitPartial(const std::string &text)
 // SetWindowsHookEx, so no global hook is ever installed by this binary.
 std::atomic<int> g_keyboard_hooks{0};
 std::atomic<int> g_mouse_hooks{0};
+// 钩子现在装在专用钩子线程上：记下替身被调用时所在的线程 id，用来证明安装没跑在主线程上。
+std::atomic<DWORD> g_hook_install_thread{0};
 std::atomic<int> g_injected_key_ups{0};
 
 // Notices the service raised (missing model and the like).
@@ -2238,6 +2241,49 @@ TEST_CASE(polish_is_skipped_or_falls_back_to_recognized_text)
     }
 }
 
+// 低级键盘/鼠标钩子装在一条专用钩子线程上，不在主线程：Initialize/RefreshInputHooks/Shutdown 都经那条
+// 线程装卸，Shutdown 之后不留任何钩子句柄。替身不装真钩子，只记安装所在线程与计数。
+TEST_CASE(hooks_run_on_dedicated_thread_and_leave_none_behind)
+{
+    const int keyboard_before = g_keyboard_hooks.load();
+    const DWORD main_thread = GetCurrentThreadId();
+    {
+        g_hook_install_thread.store(0);
+        ServiceFixture fixture; // Initialize：键盘钩子（ralt 方式）装在钩子线程上
+        REQUIRE_EQ(g_keyboard_hooks.load(), keyboard_before + 1);
+        REQUIRE_EQ(g_mouse_hooks.load(), 0);
+        const DWORD install_thread = g_hook_install_thread.load();
+        REQUIRE(install_thread != 0);
+        REQUIRE(install_thread != main_thread); // 不是主线程
+
+        // RefreshInputHooks 也经钩子线程先卸再装。
+        g_hook_install_thread.store(0);
+        VoiceInput::RefreshInputHooks();
+        REQUIRE_EQ(g_keyboard_hooks.load(), keyboard_before + 1); // 卸 1 装 1，净不变
+        REQUIRE(g_hook_install_thread.load() != 0);
+        REQUIRE(g_hook_install_thread.load() != main_thread);
+    }
+    // Shutdown 之后不留钩子句柄。
+    REQUIRE_EQ(g_keyboard_hooks.load(), keyboard_before);
+    REQUIRE_EQ(g_mouse_hooks.load(), 0);
+}
+
+// 鼠标中键方式下，鼠标钩子也装在同一条钩子线程上，Shutdown 后同样不留句柄。
+TEST_CASE(mouse_hook_also_runs_on_the_hook_thread)
+{
+    const int keyboard_before = g_keyboard_hooks.load();
+    const DWORD main_thread = GetCurrentThreadId();
+    {
+        g_hook_install_thread.store(0);
+        ServiceFixture fixture(true, "mouse_middle_toggle");
+        REQUIRE_EQ(g_keyboard_hooks.load(), keyboard_before + 1); // 键盘钩子（Esc/空格）也要
+        REQUIRE_EQ(g_mouse_hooks.load(), 1);                      // 鼠标钩子
+        REQUIRE(g_hook_install_thread.load() != main_thread);
+    }
+    REQUIRE_EQ(g_keyboard_hooks.load(), keyboard_before);
+    REQUIRE_EQ(g_mouse_hooks.load(), 0);
+}
+
 namespace test
 {
 std::vector<TestCase> &registry()
@@ -2381,6 +2427,7 @@ void ControlQueueCheckpoint(bool idle)
 // hook argument, and nothing here ever reaches SetWindowsHookEx.
 HHOOK InstallLowLevelHook(int id, HOOKPROC procedure)
 {
+    g_hook_install_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
     if (id == WH_KEYBOARD_LL && procedure == KeyboardHookProc)
     {
         ++g_keyboard_hooks;
@@ -2630,6 +2677,11 @@ std::string ReadinessError(const std::string &model_id)
 }
 
 bool SupportsStreaming(const std::string &model_id)
+{
+    return model_id == "fake-streaming";
+}
+
+bool IsTrueStreaming(const std::string &model_id)
 {
     return model_id == "fake-streaming";
 }

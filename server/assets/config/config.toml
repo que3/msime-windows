@@ -478,7 +478,7 @@ voice_input = true
 #   mouse_middle_toggle  单击鼠标中键开始，再单击结束
 #   mouse_middle_hold    按住鼠标中键录音，松开结束
 # 任何方式下，录音中按 Esc 都会取消本次录音。
-hotkey_mode = "ralt"
+hotkey_mode = "mouse_middle_toggle"
 # 长按类方式（ralt / ctrl_win / rctrl_ralt / mouse_middle_hold）录音时按空格锁定，松手不停止。
 hotkey_hold_space_lock = true
 # 使用的本地模型:
@@ -521,7 +521,11 @@ mute_system_audio = false
 # 边说边出字的模型（Fun-ASR-Nano 以外的本地模型）识别时，将已识别文本显示在输入框 inline preedit 中，
 # 结束录音后上屏。仅在 commit_mode = "tsf" 时生效。
 stream_inline_preedit = false
-# 上屏方式: tsf | sendinput | ctrl_v
+# 上屏方式:
+#   tsf       经输入法提交（开 stream_inline_preedit 时说话过程中带下划线预览，结束后上屏）
+#   sendinput 结束后一次性模拟键盘打入
+#   ctrl_v    结束后经剪贴板粘贴
+#   live      边说边打字：说话过程中直接把字打进输入框，结束即完成、不经过语音润色
 commit_mode = "tsf"
 
 #

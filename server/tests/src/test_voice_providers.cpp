@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <set>
 #include <string>
 
@@ -22,7 +23,10 @@ TEST_CASE(voice_hotkey_modes_round_trip)
         REQUIRE(seen.insert(mode).second);
         REQUIRE_EQ(VoiceInput::HotkeyModeId(mode), id);
     }
-    REQUIRE_EQ(ids.front(), VoiceInput::kDefaultHotkeyMode);
+    // 出厂默认（鼠标中键单击）必须是一个合法且在列表里的取值；它在列表中的位置不作约定。
+    REQUIRE(VoiceInput::IsValidHotkeyMode(VoiceInput::kDefaultHotkeyMode));
+    REQUIRE(std::find(ids.begin(), ids.end(), VoiceInput::kDefaultHotkeyMode) != ids.end());
+    REQUIRE_EQ(std::string(VoiceInput::kDefaultHotkeyMode), std::string("mouse_middle_toggle"));
     REQUIRE_EQ(VoiceInputConfig().hotkey_mode, std::string(VoiceInput::kDefaultHotkeyMode));
 
     for (const char *unknown : {"", "RALT", "hotkey_ralt", "mouse_middle", "ctrl_f10"})

@@ -274,10 +274,61 @@ std::string FilePath(const ModelEntry &model, const ModelPaths &paths, const cha
     return {};
 }
 
+bool IsCustomModel(const ModelEntry &model)
+{
+    return std::string_view(model.id).rfind(local_asr::kCustomIdPrefix, 0) == 0;
+}
+
+// 自定义模型加载崩溃护栏。sherpa-onnx C API 文档说错误配置返回 NULL（CreateRecognizer 已处理），但实测
+// 某些坏配置（文件损坏、onnx 元数据不符）会让 onnxruntime/sherpa 直接 exit() 掉整个进程——内置模型都
+// 经过下载校验、不会这样，自己放进目录的自定义模型则可能。护栏做法：建识别器之前在模型目录写一个
+// .load-crashed 标记并刷盘，正常返回（无论成功还是返回 NULL）就删掉它；进程若在建识别器中途被 exit()
+// 掉，标记留在盘上，下次 ReadinessError 看到它就拒绝自动加载并提示用户。
+fs::path CustomCrashMarker(const ModelEntry &model)
+{
+    return ModelDirectory(model) / ".load-crashed";
+}
+
+bool CustomCrashMarkerPresent(const ModelEntry &model)
+{
+    std::error_code error;
+    return IsCustomModel(model) && fs::exists(CustomCrashMarker(model), error) && !error;
+}
+
+struct CustomLoadCrashGuard
+{
+    explicit CustomLoadCrashGuard(const ModelEntry &model) : model_(model), armed_(IsCustomModel(model))
+    {
+        if (!armed_)
+            return;
+        const fs::path path = CustomCrashMarker(model_);
+        HANDLE file =
+            CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file != INVALID_HANDLE_VALUE)
+        {
+            FlushFileBuffers(file); // 刷盘，硬退出也留得住
+            CloseHandle(file);
+        }
+    }
+    ~CustomLoadCrashGuard()
+    {
+        if (!armed_)
+            return;
+        std::error_code error;
+        fs::remove(CustomCrashMarker(model_), error);
+    }
+    CustomLoadCrashGuard(const CustomLoadCrashGuard &) = delete;
+    CustomLoadCrashGuard &operator=(const CustomLoadCrashGuard &) = delete;
+    const ModelEntry &model_;
+    bool armed_;
+};
+
 std::shared_ptr<LoadedRecognizer> CreateRecognizer(const SherpaApi &api, const ModelEntry &model,
                                                    const ModelPaths &paths, const std::string &language,
                                                    std::string &error)
 {
+    // 自定义模型建识别器前后围一道崩溃护栏（内置模型 armed_=false，是空操作）。
+    CustomLoadCrashGuard crash_guard(model);
     auto loaded = std::make_shared<LoadedRecognizer>();
     loaded->api = &api;
     loaded->model = &model;
@@ -579,6 +630,12 @@ class OnlineDecoder
         return JoinSegments(all);
     }
 
+    // 已经断句定稿、不会再改的前缀（不含正在识别的这一段）。流式模型每 0.1 秒断一次句，这个前缀逐字增长。
+    std::string Finalized() const
+    {
+        return JoinSegments(segments_);
+    }
+
     std::string Finish()
     {
         // 尾部补 1.2 秒静音，让最后一块音频越过 encoder 的前瞻再结束输入；松手即停的按住说话没有句末停顿，
@@ -722,6 +779,12 @@ class OfflineSegmenter
         return JoinSegments(all);
     }
 
+    // 已经断句定稿、不会再改的句子（不含草稿）。边说边打字的整句模型只打这一段。
+    std::string Finalized() const
+    {
+        return JoinSegments(segments_);
+    }
+
     std::string Finish()
     {
         if (audio_.size() > fed_)
@@ -819,6 +882,10 @@ std::string ReadinessError(const std::string &model_id)
         return "请先在设置的“语音输入”里选择一个本地语音模型";
     if (!ModelFilesInstalled(*model))
         return std::string("本地语音模型“") + model->title + "”尚未下载，请在设置的“语音输入”里下载";
+    // 上次加载这个自定义模型时进程异常退出：不再自动加载，让用户先查/删模型文件。
+    if (CustomCrashMarkerPresent(*model))
+        return std::string("自定义模型“") + model->title +
+               "”上次加载时导致程序异常退出，已跳过；请检查模型文件是否完整，或删除该目录后重试";
     if (!RuntimeInstalled())
         return "本地识别运行库尚未下载，请在设置的“语音输入”里重新点一次下载";
     if (NeedsVad(*model) && !VadInstalled())
@@ -860,6 +927,12 @@ bool SupportsStreaming(const std::string &model_id)
     const ModelEntry *model = FindModel(model_id);
     return model && (model->kind == ModelKind::OnlineTransducer || model->kind == ModelKind::OfflineSenseVoice ||
                      model->kind == ModelKind::OfflineTransducer || model->kind == ModelKind::OfflineParaformer);
+}
+
+bool IsTrueStreaming(const std::string &model_id)
+{
+    const ModelEntry *model = FindModel(model_id);
+    return model && model->kind == ModelKind::OnlineTransducer;
 }
 
 StreamingSession::StreamingSession(std::string model_id, std::string language, PartialCallback on_partial)
@@ -947,13 +1020,15 @@ bool StreamingSession::HasPending() const
     return !pending_.empty() || finishing_;
 }
 
-void StreamingSession::Publish(const std::string &text, std::string &shown)
+void StreamingSession::Publish(const std::string &full, const std::string &finalized, std::string &shown)
 {
-    const std::string tidy = TidyTranscript(text);
+    const std::string tidy = TidyTranscript(full);
+    // shown 以 full 为准判断「有没有变」：草稿一变就回调，边说边显示才跟得上。finalized 单独整理后一并
+    // 送出，供边说边打字的整句模型只打已定稿的部分。
     if (tidy != shown && !tidy.empty() && on_partial_)
     {
         shown = tidy;
-        on_partial_(tidy);
+        on_partial_(tidy, TidyTranscript(finalized));
     }
 }
 
@@ -994,7 +1069,7 @@ void StreamingSession::Run()
             if (!chunk.empty())
             {
                 decoder.Accept(chunk.data(), chunk.size());
-                Publish(decoder.Text(), shown);
+                Publish(decoder.Text(), decoder.Finalized(), shown);
             }
             if (finishing)
             {
@@ -1023,7 +1098,10 @@ void StreamingSession::Run()
             }
             // 草稿要整句重算，比定稿贵；后面还有音频排着时先去切句定稿，追上了再算草稿。
             if (!HasPending())
-                Publish(segmenter.Text(segmenter.Draft()), shown);
+            {
+                const std::string finalized = segmenter.Finalized();
+                Publish(segmenter.Text(segmenter.Draft()), finalized, shown);
+            }
         }
     }
     recognizer->Touch();

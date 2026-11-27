@@ -502,3 +502,35 @@ TEST_CASE(voice_page_snapshot_keeps_text_being_typed)
     REQUIRE(scene.LabelVisible(L"下载中 7%"));
     scene.onScreen = false;
 }
+
+// 「其他」分区的上屏方式：选中「边说边打字」时，下拉下方显示提示；语音润色开着再补一句；切回其他方式
+// 或两项任一改动都随快照即时刷新。
+TEST_CASE(voice_page_live_commit_mode_notice)
+{
+    auto &scene = VoicePageScene::Create();
+
+    // tsf 方式（出厂默认）：不显示「边说边打字」的提示。
+    scene.Snapshot(DefaultVoice());
+    REQUIRE(!scene.LabelContaining(L"这种方式不经过语音润色：说什么就直接打什么。"));
+
+    // live 方式、润色关着：显示第一句，不显示第二句。
+    Json live = DefaultVoice();
+    live["commit_mode"] = "live";
+    live["polish_text"] = false;
+    scene.Snapshot(live);
+    REQUIRE(scene.LabelContaining(L"这种方式不经过语音润色：说什么就直接打什么。"));
+    REQUIRE(!scene.LabelContaining(L"语音润色已开启，但在这种方式下不会生效"));
+
+    // live 方式、润色开着：两句都显示。
+    Json livePolish = DefaultVoice();
+    livePolish["commit_mode"] = "live";
+    livePolish["polish_text"] = true;
+    scene.Snapshot(livePolish);
+    REQUIRE(scene.LabelContaining(L"这种方式不经过语音润色：说什么就直接打什么。"));
+    REQUIRE(scene.LabelContaining(L"语音润色已开启，但在这种方式下不会生效。"));
+
+    // 切回 tsf：提示消失。
+    scene.Snapshot(DefaultVoice());
+    REQUIRE(!scene.LabelContaining(L"这种方式不经过语音润色：说什么就直接打什么。"));
+    scene.onScreen = false;
+}

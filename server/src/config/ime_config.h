@@ -19,7 +19,7 @@ struct VoiceInputConfig
     bool enabled = false;
     // 录音触发方式，单选：ralt | ctrl_f9 | ctrl_win | rctrl_ralt | mouse_middle_toggle | mouse_middle_hold
     // （voice-input/voice_providers.h 的 HotkeyMode）。所有方式下录音中按 Esc 取消本次录音。
-    std::string hotkey_mode = "ralt";
+    std::string hotkey_mode = "mouse_middle_toggle";
     // 长按类方式（ralt / ctrl_win / rctrl_ralt / mouse_middle_hold）录音时按空格锁定，松手不停止。
     bool hotkey_hold_space_lock = true;
     // 语音识别只在本机做。使用的本地模型 id（voice-input/local_asr_catalog.h）；空 = 未选择。
@@ -51,7 +51,7 @@ struct VoiceInputConfig
     bool mute_system_audio = false;
     // 边说边出字的本地模型识别时，把识别中的文字显示成输入框里的 TSF inline 预编辑。
     bool stream_inline_preedit = false;
-    // tsf | sendinput | ctrl_v
+    // tsf | sendinput | ctrl_v | live（live = 边说边打字：录音时直接把识别出的字打进输入框，不润色）
     std::string commit_mode = "tsf";
 };
 
@@ -655,7 +655,7 @@ VoiceInputConfig GetConfiguredVoiceInput();
 // 立即切换 local_asr::Root()）、polish_provider（openai | claude）、
 // polish_endpoint_openai / polish_model_openai / polish_token_openai、
 // polish_endpoint_claude / polish_model_claude / polish_token_claude、polish_prompt_id、polish_prompt、
-// polish_prompt_custom_1..3、language（zh-cn | en | auto）、commit_mode（tsf | sendinput | ctrl_v）。
+// polish_prompt_custom_1..3、language（zh-cn | en | auto）、commit_mode（tsf | sendinput | ctrl_v | live）。
 bool SetConfiguredVoiceInputString(const std::string &key, const std::string &value);
 // 布尔键：voice_input（总开关）、hotkey_hold_space_lock、polish_text、start_sound、end_sound、
 // mute_system_audio、stream_inline_preedit，以及旧设置页的 notification_sound（同时写两个提示音）。

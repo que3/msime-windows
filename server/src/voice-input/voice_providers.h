@@ -32,7 +32,8 @@ enum class HotkeyMode
     MouseMiddleHold,   // mouse_middle_hold：按住鼠标中键录音，松开结束
 };
 
-inline constexpr std::string_view kDefaultHotkeyMode = "ralt";
+// 出厂默认：单击鼠标中键开始、再单击结束。只影响新安装；已有用户的值按升级规则原样保留。
+inline constexpr std::string_view kDefaultHotkeyMode = "mouse_middle_toggle";
 
 // 六个取值，顺序即设置页单选组的顺序。
 const std::vector<std::string_view> &HotkeyModeIds();

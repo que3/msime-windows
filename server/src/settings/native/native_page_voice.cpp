@@ -349,6 +349,8 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
     std::shared_ptr<StatusText> directoryStatus;
     std::string pendingDirectoryRequest;
     Notice selectionWarning;
+    // 选中「边说边打字」时在上屏方式下拉下面显示的提示（这种方式不经过语音润色）。
+    Notice commitModeNotice;
     std::shared_ptr<Column> modelList;
     std::vector<ModelRow> modelRows;
     std::string selectedModel;
@@ -1105,7 +1107,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
             return;
         const SettingsModel &model = context.model;
         enabled->SetChecked(model.GetBool("voice_input.enabled"));
-        hotkeyGroup.SetValue(model.GetString("voice_input.hotkey_mode", "ralt"));
+        hotkeyGroup.SetValue(model.GetString("voice_input.hotkey_mode", "mouse_middle_toggle"));
         SyncModels();
 
         if (const Json *raw = model.Find("voice_input.polish_presets"); raw && raw->is_array())
@@ -1155,6 +1157,9 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         boolOf(start, startSound);
         boolOf(end, endSound);
         soundMaster->SetChecked(startSound->IsChecked() || endSound->IsChecked());
+
+        // 上屏方式 / 语音润色任一改了，快照回来都会重跑 Sync，这里据此刷新「边说边打字」的提示。
+        SyncCommitModeNotice(model.GetString("voice_input.commit_mode", "tsf"));
     }
 
     // ---- 搭界面 ----
@@ -1180,7 +1185,7 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
         auto column = std::make_shared<Column>(0.0f);
         column->Add(Heading(L"录音快捷键", L"右 Alt、Ctrl+F9、Ctrl+Win、右 Ctrl+右 Alt、鼠标中键"));
         column->Add(SectionDescription(L"选一种开始录音的方式，同一时间只用一种。"));
-        hotkeyGroup.SetValue("ralt");
+        hotkeyGroup.SetValue("mouse_middle_toggle");
         for (const HotkeyChoice &choice : kHotkeyChoices)
         {
             auto option = hotkeyGroup.Add(choice.label, choice.id);
@@ -1599,12 +1604,41 @@ struct VoicePage : std::enable_shared_from_this<VoicePage>
                                  L"识别中的文字直接出现在输入框里，说完再上屏。用边说边出字的模型、"
                                  L"并且上屏方式是「TSF 上屏」时有效。",
                                  "voice_input.stream_inline_preedit"));
-        column->Add(BasicRow(
-            RowText(L"识别结果上屏方式", L"TSF、SendInput、Ctrl+V"),
-            BindDropdown(context, "voice_input.commit_mode",
-                         Options({{"tsf", L"TSF 上屏"}, {"sendinput", L"SendInput"}, {"ctrl_v", L"Ctrl+V 上屏"}}),
-                         narrow)));
+        std::weak_ptr<VoicePage> weakCommit = shared_from_this();
+        column->Add(BasicRow(RowText(L"识别结果上屏方式", L"TSF、模拟键入、Ctrl+V、边说边打字"),
+                             BindDropdown(context, "voice_input.commit_mode",
+                                          Options({{"tsf", L"TSF 上屏"},
+                                                   {"sendinput", L"模拟键入"},
+                                                   {"ctrl_v", L"粘贴（Ctrl+V）"},
+                                                   {"live", L"边说边打字"}}),
+                                          narrow, ValueKind::String, [weakCommit](const std::string &value) {
+                                              if (auto page = weakCommit.lock())
+                                                  page->SyncCommitModeNotice(value);
+                                          })));
+        // 四种方式各一句大白话。
+        column->Add(MakeDescription(
+            L"TSF 上屏：经输入法提交；开上面的「边说边显示」时，说话过程中以带下划线的预览显示，结束后上屏。\n"
+            L"模拟键入：结束后一次性模拟键盘把文字打进去。\n"
+            L"粘贴（Ctrl+V）：结束后经剪贴板粘贴进去。\n"
+            L"边说边打字：说话过程中直接把字打进输入框，结束即完成、不经过语音润色。"));
+        commitModeNotice = MakeNotice({0.0f, 6.0f, 0.0f, 0.0f});
+        column->Add(commitModeNotice.box);
         page.AddSection(column);
+    }
+
+    // 选中「边说边打字」时在上屏方式下拉下面显示提示；切回其他方式时消失。开着语音润色再补一句。
+    void SyncCommitModeNotice(const std::string &commitMode)
+    {
+        if (!commitModeNotice.box)
+            return;
+        std::wstring text;
+        if (commitMode == "live")
+        {
+            text = L"这种方式不经过语音润色：说什么就直接打什么。";
+            if (context.model.GetBool("voice_input.polish_text"))
+                text += L"\n语音润色已开启，但在这种方式下不会生效。";
+        }
+        commitModeNotice.Set(text, TextRole::Accent);
     }
 
     VisualPtr Build()

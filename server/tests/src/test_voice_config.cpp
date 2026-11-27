@@ -226,7 +226,7 @@ TEST_CASE(voice_config_templates_ship_only_the_new_keys)
 
     for (const toml::table *config : {&shipped, &development})
     {
-        REQUIRE_EQ(VoiceString(*config, "hotkey_mode"), std::string("ralt"));
+        REQUIRE_EQ(VoiceString(*config, "hotkey_mode"), std::string("mouse_middle_toggle"));
         REQUIRE_EQ(VoiceString(*config, "local_asr_model"), std::string("x-asr-zh-en-streaming"));
         REQUIRE_EQ(VoiceString(*config, "local_asr_model_dir"), std::string());
         REQUIRE_EQ(VoiceString(*config, "polish_provider"), std::string("openai"));
@@ -261,15 +261,16 @@ TEST_CASE(voice_config_merge_folds_legacy_hotkeys_into_one_mode)
     REQUIRE_EQ(mode_after(legacy(false, true, true, true)), std::string("ctrl_f9"));
     REQUIRE_EQ(mode_after(legacy(false, false, true, true)), std::string("ctrl_win"));
     REQUIRE_EQ(mode_after(legacy(false, false, false, true)), std::string("rctrl_ralt"));
-    // 四个全关的旧配置没有对应的新取值，落到默认。
+    // 四个全关的旧配置没有对应的新取值：升级合并逻辑（ime_config_template.cpp，本轮不改）对「有旧键但
+    // 一个都没开」仍折算成 ralt。新出厂默认只影响「完全没有这些旧键」的全新配置（见下一条）。
     REQUIRE_EQ(mode_after(legacy(false, false, false, false)), std::string("ralt"));
     // 缺的键按旧版默认值算：只写了 hotkey_ralt = false 的配置，Ctrl+F9 当时是开着的。
     REQUIRE_EQ(mode_after("[voice_input]\nhotkey_ralt = false\n"), std::string("ctrl_f9"));
     // 已经有 hotkey_mode 的配置不再看旧键。
     REQUIRE_EQ(mode_after("[voice_input]\nhotkey_mode = \"mouse_middle_hold\"\nhotkey_ralt = true\n"),
                std::string("mouse_middle_hold"));
-    // 没有任何旧键：跟随模板默认。
-    REQUIRE_EQ(mode_after("[voice_input]\nlanguage = \"en\"\n"), std::string("ralt"));
+    // 没有任何旧键：跟随模板默认（鼠标中键单击）。
+    REQUIRE_EQ(mode_after("[voice_input]\nlanguage = \"en\"\n"), std::string("mouse_middle_toggle"));
 
     // 旧键本身不会留在新配置里。
     const toml::table merged = toml::parse(MergeConfigIntoTemplate(installed, legacy(false, true, false, false), ""));
@@ -432,7 +433,7 @@ TEST_CASE(voice_config_load_defaults_and_rejects_bad_values)
     InitImeConfig();
     VoiceInputConfig voice = GetConfiguredVoiceInput();
     REQUIRE(!voice.enabled);
-    REQUIRE_EQ(voice.hotkey_mode, std::string("ralt"));
+    REQUIRE_EQ(voice.hotkey_mode, std::string("mouse_middle_toggle"));
     REQUIRE(voice.hotkey_hold_space_lock);
     REQUIRE_EQ(voice.local_asr_model, std::string("x-asr-zh-en-streaming"));
     REQUIRE(voice.local_asr_model_dir.empty());
@@ -449,7 +450,8 @@ TEST_CASE(voice_config_load_defaults_and_rejects_bad_values)
     InitImeConfig();
     voice = GetConfiguredVoiceInput();
     REQUIRE(voice.enabled);
-    REQUIRE_EQ(voice.hotkey_mode, std::string("ralt"));
+    // 坏值 "double_click" 回退到模板默认（鼠标中键单击）。
+    REQUIRE_EQ(voice.hotkey_mode, std::string("mouse_middle_toggle"));
     REQUIRE_EQ(voice.polish_provider, std::string("openai"));
     REQUIRE_EQ(voice.polish_prompt_id, std::string("cleanup"));
     REQUIRE_EQ(voice.commit_mode, std::string("tsf"));
