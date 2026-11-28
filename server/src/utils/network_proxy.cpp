@@ -120,6 +120,10 @@ void ApplyToCurl(CURL *curl, bool force_direct)
 {
     if (curl == nullptr)
         return;
+    // Schannel 默认要求证书吊销检查成功：CRL / OCSP 服务器连不上，整个 TLS 握手就失败。内网和受限网络里
+    // 那些吊销服务器正好是访问不到的，表现就是「接口明明通，HTTPS 却连不上」。证书链和主机名照常校验，
+    // 只是吊销信息取不到时不因此判失败（上游 #1475 / #1581）。放在最前面：直连分支同样需要它。
+    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, static_cast<long>(CURLSSLOPT_REVOKE_BEST_EFFORT));
     if (force_direct)
     {
         // 这次请求强制直连，和 none 模式一样：空串是 libcurl 约定的「显式不用代理」，连 HTTPS_PROXY 等
